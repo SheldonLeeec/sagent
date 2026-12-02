@@ -6,10 +6,11 @@ Nothing here knows how to call a model — that is the engine's job.
 
 from __future__ import annotations
 
+import re
 from enum import StrEnum
 from pathlib import Path
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from ..tools.registry import RiskLevel
 
@@ -103,12 +104,46 @@ class Proposal(BaseModel):
     confidence: int = 0
     need_tool: list[str] = Field(default_factory=list)
 
+    @field_validator("evidence", "risks", "need_tool", mode="before")
+    @classmethod
+    def _coerce_list(cls, value: object) -> list[str]:
+        """Models routinely write a single string where a list is expected.
+
+        Rejecting the whole proposal over that is our bug, not theirs.
+        """
+        if value is None:
+            return []
+        if isinstance(value, str):
+            return [value] if value.strip() else []
+        if isinstance(value, (list, tuple, set)):
+            return [str(item) for item in value if str(item).strip()]
+        return [str(value)]
+
+    @field_validator("confidence", mode="before")
+    @classmethod
+    def _coerce_int(cls, value: object) -> int:
+        try:
+            return int(value)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return 0
+
     def has_concrete_evidence(self) -> bool:
         """Evidence must point at something checkable, not at a feeling."""
         if not self.evidence:
             return False
+
         markers = ("/", "\\", ":", "line", "行", "test", "测试", "exit", "node", "page")
-        return any(any(m in e for m in markers) for e in self.evidence)
+        file_like = re.compile(
+            r"[\w-]+\.(py|md|json|txt|toml|ya?ml|ts|js|css|html|cfg|ini)\b", re.I
+        )
+
+        for item in self.evidence:
+            text = str(item)
+            if any(marker in text for marker in markers):
+                return True
+            if file_like.search(text):
+                return True
+        return False
 
 
 class TurnRecord(BaseModel):

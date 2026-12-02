@@ -16,6 +16,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from ..agent.core import Agent, AgentConfig
+from ..agent.session import Session
 from ..events import EventType
 from ..providers.base import Provider
 from ..tools.registry import Approver, ToolContext, ToolRegistry
@@ -41,37 +42,51 @@ SEAT_SYSTEM = """你是会议室里的一个席位：{seat_id}（{name}）。
 你的人格设定：{persona}
 
 输出规则：
-1. 只输出一个 JSON 对象。不要 Markdown 代码块，不要任何解释性文字。
+1. 你最后一条消息必须是一个 JSON 对象。不要 Markdown 代码块，不要解释性文字。
 2. 字段固定为：claim, evidence, risks, next_step, confidence, need_tool
 3. evidence 必须是具体可核对的东西：文件路径、行号、命令输出、测试结果。
    禁止「根据经验」「一般来说」「应该可以」这类表述。
 4. confidence 是 0-100 的整数。
 5. 你不参与裁决，只提供事实和判断。
+6. 需要看代码就直接调用工具看，**不要说「我先去看看」然后停下**。
+   最多调用 3 次工具，看到关键信息就够了。看完立刻输出那个 JSON。
+   你的回复里不允许出现「我将要…」「我准备…」这种空转。
 
 附加要求：{contract}
 """
 
-_JSON_BLOCK = re.compile(r"\{.*\}", re.S)
+_FENCED = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.S)
+_JSON_BLOCK = re.compile(r"(\{.*\})", re.S)
 _ALLOWED_FIELDS = {"claim", "evidence", "risks", "next_step", "confidence", "need_tool"}
 
 
 def parse_proposal(text: str, seat_id: str):
     from .models import Proposal
 
-    match = _JSON_BLOCK.search(text or "")
-    if not match:
-        return Proposal(seat_id=seat_id)
-    try:
-        data = json.loads(match.group(0))
-    except json.JSONDecodeError:
-        return Proposal(seat_id=seat_id)
-    if not isinstance(data, dict):
-        return Proposal(seat_id=seat_id)
-    clean = {k: v for k, v in data.items() if k in _ALLOWED_FIELDS}
-    try:
-        return Proposal(seat_id=seat_id, **clean)
-    except Exception:  # noqa: BLE001 - a malformed proposal is just an empty one
-        return Proposal(seat_id=seat_id)
+    raw = (text or "").strip()
+    candidates: list[str] = []
+
+    fenced = _FENCED.search(raw)
+    if fenced:
+        candidates.append(fenced.group(1))
+    plain = _JSON_BLOCK.search(raw)
+    if plain:
+        candidates.append(plain.group(1))
+
+    for chunk in candidates:
+        try:
+            data = json.loads(chunk)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(data, dict):
+            continue
+        clean = {k: v for k, v in data.items() if k in _ALLOWED_FIELDS}
+        try:
+            return Proposal(seat_id=seat_id, **clean)
+        except Exception:  # noqa: BLE001 - fall through to the next candidate
+            continue
+
+    return Proposal(seat_id=seat_id)
 
 
 class CouncilEngine:
@@ -294,6 +309,17 @@ class CouncilEngine:
 
         for assignment in agenda.assignments:
             seat = self.spec.seat(assignment.seat_id)
+
+            # tell the UI a seat is working, otherwise the room looks frozen
+            # for the 20-40s a real model takes to answer
+            self.store.log.append(
+                self.spec.room_id,
+                EventType.TURN_THINKING,
+                round=round_no,
+                seat=seat.id,
+                name=seat.name,
+            )
+
             provider = self.provider_factory(seat)
             agent = Agent(
                 config=AgentConfig(
@@ -306,7 +332,8 @@ class CouncilEngine:
                         contract=seat.output_contract or "无",
                     ),
                     tools=seat.tools,
-                    max_turns=2,
+                    max_turns=6,
+                    max_tool_calls=4,
                     max_tokens=seat.max_tokens_per_turn,
                 ),
                 provider=provider,
@@ -316,10 +343,23 @@ class CouncilEngine:
                 approver=self.approver,
                 data_dir=self.store.dir / "sessions",
             )
-            result = agent.run(self._seat_prompt(agenda, assignment.question), None)
-            self._tokens += result.tokens_in + result.tokens_out
-
+            session = Session()
+            result = agent.run(self._seat_prompt(agenda, assignment.question), session)
+            tokens = result.tokens_in + result.tokens_out
             proposal = parse_proposal(result.output, seat.id)
+
+            if not proposal.claim:
+                # the model spent its turns reading files and never closed with
+                # the JSON. Ask once, explicitly, on the same session.
+                followup = agent.run(
+                    "停止调用工具。基于你刚才看到的内容，立刻只输出那个 JSON 对象。",
+                    session,
+                )
+                tokens += followup.tokens_in + followup.tokens_out
+                result = followup
+                proposal = parse_proposal(followup.output, seat.id)
+
+            self._tokens += tokens
             turn = TurnRecord(seat_id=seat.id, proposal=proposal)
 
             self.store.log.append(
@@ -331,6 +371,7 @@ class CouncilEngine:
                 claim=proposal.claim[:300],
                 evidence=proposal.evidence[:3],
                 confidence=proposal.confidence,
+                raw=result.output[:1200],
             )
 
             if not proposal.has_concrete_evidence():

@@ -30,6 +30,9 @@ class AgentConfig(BaseModel):
     tools: list[str] | None = None  # None means every registered tool
     max_turns: int = 40
     max_tokens: int = 200_000
+    # 0 = unlimited. A seat in a meeting gets a small number so it stops
+    # reading files and actually answers.
+    max_tool_calls: int = 0
 
 
 class AgentResult(BaseModel):
@@ -117,6 +120,16 @@ class Agent:
                 break
 
             for call in response.tool_calls:
+                if self.config.max_tool_calls and tool_calls_made >= self.config.max_tool_calls:
+                    session.messages.append(
+                        Message.tool_result(
+                            call.id,
+                            "工具调用次数已达上限。不要再请求工具，立即基于已有信息给出结论。",
+                            call.name,
+                        )
+                    )
+                    continue
+
                 tool_calls_made += 1
                 tools_used.append(call.name)
                 observation = self._execute(session.id, call.id, call.name, call.arguments)

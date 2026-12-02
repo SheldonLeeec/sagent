@@ -53,13 +53,13 @@ class RuleHost:
         assignments = [
             Assignment(
                 seat_id=seat.id,
-                question=f"围绕「{current.desc}」，{seat.name}，你掌握的具体事实是什么？",
+                question=f"关于「{current.desc}」，{seat.name}，你看到的具体情况是什么？",
             )
             for seat in picked
         ]
         return Agenda(
             subgoal_id=current.id,
-            question=f"要推进「{current.desc}」，当前确切的事实是什么？",
+            question=f"关于「{current.desc}」，现在确切的情况是什么？",
             assignments=assignments,
         )
 

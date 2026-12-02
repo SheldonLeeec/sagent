@@ -33,6 +33,7 @@ class EventType(StrEnum):
     ROOM_CREATED = "room.created"
     ROUND_STARTED = "round.started"
     AGENDA_SET = "agenda.set"
+    TURN_THINKING = "turn.thinking"
     TURN_SPOKEN = "turn.spoken"
     TURN_REJECTED = "turn.rejected"
     DECISION_MADE = "decision.made"

@@ -792,7 +792,7 @@ function ensureRound(n, question) {
   return state;
 }
 
-function addSpeech(n, name, claim, rejected) {
+function addSpeech(n, name, claim, rejected, raw) {
   const state = ensureRound(n);
 
   const row = document.createElement("div");
@@ -804,7 +804,17 @@ function addSpeech(n, name, claim, rejected) {
 
   const what = document.createElement("div");
   what.className = "speech-claim";
-  what.textContent = claim || "（空）";
+
+  if (claim) {
+    what.textContent = claim;
+  } else if (raw) {
+    // the model answered something we could not parse — show it instead of
+    // pretending the seat said nothing
+    what.classList.add("raw");
+    what.textContent = "未按格式输出：" + raw.slice(0, 160);
+  } else {
+    what.textContent = "（空）";
+  }
 
   row.appendChild(who);
   row.appendChild(what);
@@ -819,6 +829,11 @@ function addSpeech(n, name, claim, rejected) {
   state.card.appendChild(row);
   const body = $("#councilBody");
   body.scrollTop = body.scrollHeight;
+}
+
+function seatLabel(id) {
+  const found = roleCache.find((role) => role.id === id);
+  return found ? found.name : id;
 }
 function renderVerdict(n) {
   const state = councilRounds.get(n);
@@ -897,13 +912,18 @@ function handleCouncil(payload) {
       break;
     }
 
+    case "turn.thinking":
+      highlightSeat(p.seat, p.name);
+      $("#councilMeta").textContent = (p.name || "席位") + " 正在思考…";
+      break;
+
     case "turn.spoken":
-      addSpeech(p.round, p.name || p.seat, p.claim || "");
+      addSpeech(p.round, p.name || p.seat, p.claim || "", false, p.raw);
       highlightSeat(p.seat, p.name);
       break;
 
     case "turn.rejected":
-      addSpeech(p.round, p.seat, "（未给出可核对的证据）", true);
+      addSpeech(p.round, seatLabel(p.seat), "证据不足：" + (p.reason || ""), true);
       break;
 
     case "decision.made": {

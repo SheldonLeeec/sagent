@@ -1013,3 +1013,15 @@ body[data-mode="council"] .view-flow { display: none; }
   border-color: #33415c;
   color: var(--text);
 }
+
+.speech-claim.raw {
+  color: var(--faint);
+  font-style: italic;
+  font-size: 11.5px;
+}
+
+.speech-claim.raw {
+  color: var(--faint);
+  font-style: italic;
+  font-size: 11.5px;
+}
