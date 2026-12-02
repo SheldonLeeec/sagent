@@ -736,12 +736,15 @@ document.querySelectorAll(".mode").forEach((btn) => {
   btn.addEventListener("click", () => switchMode(btn.dataset.mode));
 });
 
+const MODE_TITLES = { council: "会议室", flow: "流水线" };
+
 function switchMode(next) {
   document.body.dataset.mode = next;
   document.querySelectorAll(".mode").forEach((b) => {
     b.classList.toggle("active", b.dataset.mode === next);
   });
-  $("#chatTitle").textContent = next === "chat" ? currentTitle || "新对话" : "会议室";
+  $("#chatTitle").textContent =
+    next === "chat" ? currentTitle || "新对话" : MODE_TITLES[next] || "Sagent";
   if (next === "chat") refreshSessions();
 }
 
@@ -970,3 +973,169 @@ $("#councilObjective").addEventListener("keydown", (event) => {
 });
 
 document.body.dataset.mode = "chat";
+
+/* ------------------------------------------------------------------ flow */
+
+let flowBusy = false;
+let flowList = null;
+const flowNodeMap = new Map();
+
+function ensureFlowList() {
+  if (flowList && flowList.parentNode) return flowList;
+  flowList = document.createElement("div");
+  flowList.className = "node-list";
+  $("#flowBody").appendChild(flowList);
+  return flowList;
+}
+
+function ensureNode(id) {
+  if (flowNodeMap.has(id)) return flowNodeMap.get(id);
+
+  const list = ensureFlowList();
+  const card = document.createElement("div");
+  card.className = "node-card";
+
+  const dot = document.createElement("div");
+  dot.className = "node-dot";
+
+  const name = document.createElement("div");
+  name.className = "node-name";
+  name.textContent = id;
+
+  const stateText = document.createElement("div");
+  stateText.className = "node-state";
+  stateText.textContent = "等待";
+
+  const reason = document.createElement("div");
+  reason.className = "node-reason";
+
+  card.appendChild(dot);
+  card.appendChild(name);
+  card.appendChild(stateText);
+  card.appendChild(reason);
+  list.appendChild(card);
+
+  const entry = { card, stateText, reason };
+  flowNodeMap.set(id, entry);
+  return entry;
+}
+
+function setNode(id, state, text, reason) {
+  const node = ensureNode(id);
+  node.card.className = "node-card " + state;
+  node.stateText.textContent = text;
+  node.reason.textContent = reason || "";
+}
+
+function handleFlow(payload) {
+  const p = payload.payload || {};
+
+  switch (payload.type) {
+    case "flow.started":
+      $("#flowMeta").textContent = "运行中";
+      break;
+
+    case "node.started":
+      setNode(p.node, "running", "执行中", "");
+      break;
+
+    case "node.passed":
+      setNode(p.node, "passed", "通过", p.reason || "");
+      break;
+
+    case "node.failed":
+      setNode(p.node, "failed", "第 " + p.attempt + "/" + p.limit + " 次未过", p.reason || "");
+      break;
+
+    case "node.escalated":
+      setNode(p.node, "escalated", "超限转审", "转给 " + (p.escalated_to || "额外审查"));
+      break;
+
+    case "gate.opened":
+      $("#flowMeta").textContent = "并行检查 " + (p.parallel || []).length + " 项";
+      break;
+
+    case "gate.closed":
+      $("#flowMeta").textContent =
+        "检查结果 " + p.passed + " 通过 / " + p.failed + " 未过";
+      break;
+
+    case "flow.result": {
+      const names = { done: "完成", partial: "部分完成", failed: "失败" };
+      $("#flowMeta").textContent =
+        (names[p.status] || p.status) + " · " + (p.tokens || 0).toLocaleString() + " tokens";
+      const note = document.createElement("div");
+      note.className = "node-list";
+      const box = document.createElement("div");
+      box.className = "verdict";
+      box.style.borderRadius = "9px";
+      box.style.border = "1px solid var(--border-soft)";
+      box.textContent = "报告：" + p.report;
+      note.appendChild(box);
+      $("#flowBody").appendChild(note);
+      break;
+    }
+
+    case "error":
+      $("#flowMeta").textContent = "出错";
+      const note = document.createElement("div");
+      note.className = "node-list";
+      const box = document.createElement("div");
+      box.className = "verdict";
+      box.style.color = "#e3a1a1";
+      box.textContent = p.message || "出错了";
+      note.appendChild(box);
+      $("#flowBody").appendChild(note);
+      break;
+
+    case "done":
+      flowBusy = false;
+      $("#flowStart").disabled = false;
+      $("#flowStart").textContent = "开工";
+      break;
+  }
+}
+
+async function startFlow() {
+  const objective = $("#flowObjective").value.trim();
+  if (!objective || flowBusy) return;
+
+  flowBusy = true;
+  flowNodeMap.clear();
+  flowList = null;
+  $("#flowBody").innerHTML = "";
+  $("#flowStart").disabled = true;
+  $("#flowStart").textContent = "开工中";
+  $("#flowMeta").textContent = "准备中";
+
+  try {
+    const response = await fetch("/api/flow/start", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ objective, provider: providerSelect.value }),
+    });
+    const data = await response.json();
+
+    const source = new EventSource("/api/stream/" + data.task_id);
+    source.onmessage = (event) => {
+      let parsed;
+      try {
+        parsed = JSON.parse(event.data);
+      } catch (err) {
+        return;
+      }
+      handleFlow(parsed);
+      if (parsed.type === "done") source.close();
+    };
+  } catch (err) {
+    $("#flowMeta").textContent = "无法连接本地服务";
+    flowBusy = false;
+    $("#flowStart").disabled = false;
+    $("#flowStart").textContent = "开工";
+  }
+}
+
+$("#flowStart").addEventListener("click", startFlow);
+$("#flowObjective").addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.isComposing) startFlow();
+});

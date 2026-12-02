@@ -20,6 +20,9 @@ from ..config import load_app_config, load_settings, save_app_config, user_data_
 from ..council.demo import build_demo
 from ..council.engine import CouncilEngine
 from ..events import Event, EventLog
+from ..flow.demo import build_demo as build_flow_demo
+from ..flow.engine import FlowEngine
+from ..flow.templates import build_simple_flow
 from ..providers import PRESETS, get_provider
 from ..providers.base import Message
 from ..providers.mock import MockProvider
@@ -182,6 +185,69 @@ def _run_council(task: runtime.Task, objective: str, provider_name: str | None) 
             },
         )
     except Exception as exc:  # noqa: BLE001 - surfaced to the user verbatim
+        task.emit("error", {"message": f"{type(exc).__name__}: {exc}"})
+    finally:
+        task.emit("done")
+
+
+# ----------------------------------------------------------------------- flow
+
+
+def start_flow(objective: str, provider_name: str | None) -> str:
+    task_id, task = runtime.create()
+    threading.Thread(
+        target=_run_flow, args=(task, objective, provider_name), daemon=True
+    ).start()
+    return task_id
+
+
+def _run_flow(task: runtime.Task, objective: str, provider_name: str | None) -> None:
+    resolved = provider_name or load_app_config().provider or "mock"
+
+    try:
+        settings = load_settings()
+        settings.ensure_dirs()
+        flow_id = f"flow_{uuid.uuid4().hex[:6]}"
+
+        if resolved == "mock":
+            # the scripted demo only makes sense for its own objective
+            spec, scripts = build_flow_demo(settings.workspace)
+            spec.flow_id = flow_id
+            spec.objective = objective
+            providers = {
+                actor_id: MockProvider(script=list(items))
+                for actor_id, items in scripts.items()
+            }
+
+            def factory(actor):  # noqa: ANN001
+                return providers.get(actor.id) or MockProvider()
+        else:
+            spec = build_simple_flow(objective, settings.workspace, flow_id)
+
+            def factory(actor):  # noqa: ANN001
+                return get_provider(resolved)
+
+        engine = FlowEngine(
+            spec=spec,
+            registry=build_default_registry(),
+            provider_factory=factory,
+            root=settings.data_dir / "flows",
+            on_event=lambda event: task.queue.put(_to_client(event)),
+        )
+        result = engine.run()
+        task.emit(
+            "flow.result",
+            {
+                "flow_id": result.flow_id,
+                "status": str(result.status),
+                "stopped": result.stopped_reason,
+                "tokens": result.tokens,
+                "elapsed": result.elapsed_seconds,
+                "report": result.report_path,
+                "nodes": {k: str(v) for k, v in result.node_states.items()},
+            },
+        )
+    except Exception as exc:  # noqa: BLE001 - surfaced verbatim
         task.emit("error", {"message": f"{type(exc).__name__}: {exc}"})
     finally:
         task.emit("done")

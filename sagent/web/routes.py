@@ -76,6 +76,20 @@ def start_council(request: CouncilRequest) -> dict[str, str]:
     return {"task_id": task_id}
 
 
+# ---------------------------------------------------------------------- flow
+
+
+class FlowRequest(BaseModel):
+    objective: str
+    provider: str | None = None
+
+
+@router.post("/api/flow/start")
+def start_flow(request: FlowRequest) -> dict[str, str]:
+    task_id = services.start_flow(request.objective, request.provider)
+    return {"task_id": task_id}
+
+
 # ----------------------------------------------------------------- approvals
 
 
