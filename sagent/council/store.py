@@ -13,20 +13,23 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from ..events import EventLog
+from ..events import Event, EventLog
 from .models import RoomSpec
 
 
 class RoomStore:
-    def __init__(self, root: Path, room_id: str) -> None:
+    def __init__(
+        self, root: Path, room_id: str, on_event: Callable[[Event], None] | None = None
+    ) -> None:
         self.dir = root / room_id
         self.artifacts = self.dir / "artifacts"
         self.dir.mkdir(parents=True, exist_ok=True)
         self.artifacts.mkdir(parents=True, exist_ok=True)
-        self.log = EventLog(self.dir / "events.jsonl")
+        self.log = EventLog(self.dir / "events.jsonl", on_event=on_event)
 
     @property
     def spec_path(self) -> Path:

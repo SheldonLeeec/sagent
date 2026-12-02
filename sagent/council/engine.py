@@ -83,6 +83,7 @@ class CouncilEngine:
         approver: Approver | None = None,
         root: Path | None = None,
         host: HostPolicy | None = None,
+        on_event: Callable[[object], None] | None = None,
     ) -> None:
         assert_valid(spec)
         self.spec = spec
@@ -91,7 +92,7 @@ class CouncilEngine:
         self.approver = approver
         self.host = host or RuleHost()
         self.root = root or (spec.workspace / ".sagent" / "rooms")
-        self.store = RoomStore(self.root, spec.room_id)
+        self.store = RoomStore(self.root, spec.room_id, on_event=on_event)
         self.ctx = ToolContext(workspace=spec.workspace)
 
         self._tokens = 0
@@ -313,6 +314,17 @@ class CouncilEngine:
 
             proposal = parse_proposal(result.output, seat.id)
             turn = TurnRecord(seat_id=seat.id, proposal=proposal)
+
+            self.store.log.append(
+                self.spec.room_id,
+                EventType.TURN_SPOKEN,
+                round=round_no,
+                seat=seat.id,
+                name=seat.name,
+                claim=proposal.claim[:300],
+                evidence=proposal.evidence[:3],
+                confidence=proposal.confidence,
+            )
 
             if not proposal.has_concrete_evidence():
                 turn.rejected = True

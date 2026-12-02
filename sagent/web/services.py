@@ -11,14 +11,18 @@ from __future__ import annotations
 import json
 import re
 import threading
+import uuid
 from typing import Any
 
 from ..agent.core import Agent, AgentConfig
 from ..agent.session import Session
 from ..config import load_app_config, load_settings, save_app_config, user_data_dir
+from ..council.demo import build_demo
+from ..council.engine import CouncilEngine
 from ..events import Event, EventLog
 from ..providers import PRESETS, get_provider
 from ..providers.base import Message
+from ..providers.mock import MockProvider
 from ..skills import SkillStore, build_distill_prompt, parse_distilled
 from ..tools.builtin import build_default_registry
 from . import runtime
@@ -117,6 +121,67 @@ def _run_conversation(
                 daemon=True,
             ).start()
     except Exception as exc:  # noqa: BLE001
+        task.emit("error", {"message": f"{type(exc).__name__}: {exc}"})
+    finally:
+        task.emit("done")
+
+
+# -------------------------------------------------------------------- council
+
+
+def start_council(objective: str, provider_name: str | None) -> str:
+    task_id, task = runtime.create()
+    threading.Thread(
+        target=_run_council, args=(task, objective, provider_name), daemon=True
+    ).start()
+    return task_id
+
+
+def _run_council(task: runtime.Task, objective: str, provider_name: str | None) -> None:
+    resolved = provider_name or load_app_config().provider or "mock"
+
+    try:
+        settings = load_settings()
+        settings.ensure_dirs()
+
+        spec, scripts = build_demo(settings.workspace)
+        spec.objective = objective
+        spec.room_id = f"room_{uuid.uuid4().hex[:6]}"
+
+        if resolved == "mock":
+            providers = {
+                seat.id: MockProvider(script=list(scripts.get(seat.id, [])))
+                for seat in spec.seats
+            }
+
+            def factory(seat):  # noqa: ANN001
+                return providers[seat.id]
+        else:
+
+            def factory(seat):  # noqa: ANN001
+                return get_provider(resolved)
+
+        engine = CouncilEngine(
+            spec=spec,
+            registry=build_default_registry(),
+            provider_factory=factory,
+            root=settings.rooms_dir,
+            on_event=lambda event: task.queue.put(_to_client(event)),
+        )
+        result = engine.run()
+        task.emit(
+            "council.result",
+            {
+                "room_id": result.room_id,
+                "achieved": result.achieved,
+                "rounds": len(result.rounds),
+                "tokens": result.tokens_in,
+                "stopped": result.stopped_reason,
+                "report": result.report_path,
+                "subgoals": [{"desc": s.desc, "done": s.done} for s in result.subgoals],
+            },
+        )
+    except Exception as exc:  # noqa: BLE001 - surfaced to the user verbatim
         task.emit("error", {"message": f"{type(exc).__name__}: {exc}"})
     finally:
         task.emit("done")

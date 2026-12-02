@@ -726,3 +726,247 @@ updateMetrics();
 refreshSessions();
 syncProvider();
 input.focus();
+
+/* ---------------------------------------------------------------- council */
+
+let councilBusy = false;
+let councilRounds = new Map();
+
+document.querySelectorAll(".mode").forEach((btn) => {
+  btn.addEventListener("click", () => switchMode(btn.dataset.mode));
+});
+
+function switchMode(next) {
+  document.body.dataset.mode = next;
+  document.querySelectorAll(".mode").forEach((b) => {
+    b.classList.toggle("active", b.dataset.mode === next);
+  });
+  $("#chatTitle").textContent = next === "chat" ? currentTitle || "新对话" : "会议室";
+  if (next === "chat") refreshSessions();
+}
+
+function ensureRound(n, question) {
+  if (councilRounds.has(n)) return councilRounds.get(n);
+
+  const wrap = document.createElement("div");
+  wrap.className = "round";
+
+  const card = document.createElement("div");
+  card.className = "round-card";
+
+  const head = document.createElement("div");
+  head.className = "round-head";
+
+  const no = document.createElement("span");
+  no.className = "round-no";
+  no.textContent = "第 " + n + " 轮";
+
+  const q = document.createElement("span");
+  q.className = "round-q";
+  q.textContent = question || "";
+
+  head.appendChild(no);
+  head.appendChild(q);
+  card.appendChild(head);
+  wrap.appendChild(card);
+
+  const body = $("#councilBody");
+  body.appendChild(wrap);
+  body.scrollTop = body.scrollHeight;
+
+  const state = { card, adopted: "", files: [], delta: 0, reason: "", rendered: false };
+  councilRounds.set(n, state);
+  return state;
+}
+
+function addSpeech(n, name, claim, rejected) {
+  const state = ensureRound(n);
+
+  const row = document.createElement("div");
+  row.className = "speech" + (rejected ? " rejected" : "");
+
+  const who = document.createElement("div");
+  who.className = "seat-name";
+  who.textContent = name || "席位";
+
+  const what = document.createElement("div");
+  what.className = "speech-claim";
+  what.textContent = claim || "（空）";
+
+  row.appendChild(who);
+  row.appendChild(what);
+
+  if (rejected) {
+    const flag = document.createElement("div");
+    flag.className = "speech-flag";
+    flag.textContent = "证据不足";
+    row.appendChild(flag);
+  }
+
+  state.card.appendChild(row);
+  const body = $("#councilBody");
+  body.scrollTop = body.scrollHeight;
+}
+
+function renderVerdict(n) {
+  const state = councilRounds.get(n);
+  if (!state || state.rendered) return;
+  state.rendered = true;
+
+  const bar = document.createElement("div");
+  bar.className = "verdict";
+
+  if (state.adopted) {
+    const a = document.createElement("span");
+    a.className = "v-yes";
+    a.textContent = "采纳 " + state.adopted;
+    bar.appendChild(a);
+  }
+
+  if (state.files.length) {
+    const f = document.createElement("span");
+    f.textContent = "产物 " + state.files.join(", ");
+    bar.appendChild(f);
+  }
+
+  const d = document.createElement("span");
+  d.className = "v-num";
+  d.textContent = "进展 +" + state.delta;
+  bar.appendChild(d);
+
+  if (state.reason) {
+    const r = document.createElement("span");
+    r.className = "v-no";
+    r.textContent = state.reason;
+    bar.appendChild(r);
+  }
+
+  state.card.appendChild(bar);
+}
+
+function councilNote(text, color) {
+  const wrap = document.createElement("div");
+  wrap.className = "round";
+  const box = document.createElement("div");
+  box.className = "verdict";
+  box.style.borderRadius = "9px";
+  box.style.border = "1px solid var(--border-soft)";
+  if (color) box.style.color = color;
+  box.textContent = text;
+  wrap.appendChild(box);
+  $("#councilBody").appendChild(wrap);
+}
+
+function handleCouncil(payload) {
+  const p = payload.payload || {};
+
+  switch (payload.type) {
+    case "room.created":
+      $("#councilMeta").textContent = "运行中";
+      break;
+
+    case "agenda.set":
+      ensureRound(p.round, p.question);
+      break;
+
+    case "turn.spoken":
+      addSpeech(p.round, p.name || p.seat, p.claim || "");
+      break;
+
+    case "turn.rejected":
+      addSpeech(p.round, p.seat, "（未给出可核对的证据）", true);
+      break;
+
+    case "decision.made": {
+      const s = councilRounds.get(p.round);
+      if (s) s.adopted = p.adopted || "";
+      break;
+    }
+
+    case "artifact.changed": {
+      const s = councilRounds.get(p.round);
+      if (s) s.files = p.files || [];
+      break;
+    }
+
+    case "progress.scored": {
+      const s = councilRounds.get(p.round);
+      if (s) {
+        s.delta = p.delta || 0;
+        s.reason = p.reason || "";
+      }
+      renderVerdict(p.round);
+      break;
+    }
+
+    case "circuit.tripped":
+      $("#councilMeta").textContent = "已熔断：" + (p.reason || "");
+      break;
+
+    case "council.result":
+      $("#councilMeta").textContent = p.achieved
+        ? "达成 · " + p.rounds + " 轮 · " + (p.tokens || 0).toLocaleString() + " tokens"
+        : "未达成（" + p.stopped + "）";
+      councilNote(
+        p.achieved ? "完成，报告在 " + p.report : "停在 " + p.stopped + "，报告在 " + p.report,
+        p.achieved ? "var(--ok)" : "var(--muted)"
+      );
+      break;
+
+    case "error":
+      $("#councilMeta").textContent = "出错";
+      councilNote(p.message || "出错了", "#e3a1a1");
+      break;
+
+    case "done":
+      councilBusy = false;
+      $("#councilStart").disabled = false;
+      $("#councilStart").textContent = "开会";
+      break;
+  }
+}
+
+async function startCouncil() {
+  const objective = $("#councilObjective").value.trim();
+  if (!objective || councilBusy) return;
+
+  councilBusy = true;
+  councilRounds.clear();
+  $("#councilBody").innerHTML = "";
+  $("#councilStart").disabled = true;
+  $("#councilStart").textContent = "开会中";
+  $("#councilMeta").textContent = "准备中";
+
+  try {
+    const response = await fetch("/api/council/start", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ objective, provider: providerSelect.value }),
+    });
+    const data = await response.json();
+
+    const source = new EventSource("/api/stream/" + data.task_id);
+    source.onmessage = (event) => {
+      let parsed;
+      try {
+        parsed = JSON.parse(event.data);
+      } catch (err) {
+        return;
+      }
+      handleCouncil(parsed);
+      if (parsed.type === "done") source.close();
+    };
+  } catch (err) {
+    $("#councilMeta").textContent = "无法连接本地服务";
+    councilBusy = false;
+    $("#councilStart").disabled = false;
+    $("#councilStart").textContent = "开会";
+  }
+}
+
+$("#councilStart").addEventListener("click", startCouncil);
+$("#councilObjective").addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.isComposing) startCouncil();
+});
+
+document.body.dataset.mode = "chat";

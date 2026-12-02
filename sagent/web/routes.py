@@ -62,6 +62,20 @@ def stream(task_id: str) -> StreamingResponse:
     )
 
 
+# ------------------------------------------------------------------- council
+
+
+class CouncilRequest(BaseModel):
+    objective: str
+    provider: str | None = None
+
+
+@router.post("/api/council/start")
+def start_council(request: CouncilRequest) -> dict[str, str]:
+    task_id = services.start_council(request.objective, request.provider)
+    return {"task_id": task_id}
+
+
 # ----------------------------------------------------------------- approvals
 
 

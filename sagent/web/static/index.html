@@ -30,6 +30,10 @@
 <div class="app">
   <aside class="sidebar">
     <div class="side-top">
+      <div class="mode-switch">
+        <button class="mode active" data-mode="chat">对话</button>
+        <button class="mode" data-mode="council">会议室</button>
+      </div>
       <button id="newChat" class="new-chat">
         <svg viewBox="0 0 16 16" width="14" height="14"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
         新对话
@@ -68,7 +72,7 @@
       <div class="metrics" id="metrics"></div>
     </header>
 
-    <div class="thread" id="thread">
+    <div class="thread view-chat" id="thread">
       <div class="empty" id="empty">
         <div class="empty-mark">S</div>
         <div class="empty-title">说一句话，它去做</div>
@@ -81,7 +85,7 @@
       </div>
     </div>
 
-    <footer class="composer">
+    <footer class="composer view-chat">
       <div class="composer-inner">
         <textarea id="input" rows="1" placeholder="输入指令，Enter 发送，Shift + Enter 换行"></textarea>
         <button id="send" class="send" title="发送">
@@ -90,6 +94,32 @@
       </div>
       <div class="composer-hint">不可逆的操作会先征求你的同意</div>
     </footer>
+    <section class="council view-council" id="councilView">
+      <header class="council-head">
+        <div class="council-title">会议室</div>
+        <div class="council-meta" id="councilMeta">未开始</div>
+      </header>
+
+      <div class="council-body" id="councilBody">
+        <div class="council-empty" id="councilEmpty">
+          <div class="ce-title">让几个 AI 开个会</div>
+          <div class="ce-sub">主持人拆目标、分配议题、裁决分歧。产物落在 artifacts 里 —— 没有变化就算没有进展。</div>
+          <div class="ce-seats">
+            <span class="seat-chip">架构师 · 保守</span>
+            <span class="seat-chip">实现者 · 务实</span>
+            <span class="seat-chip">审查者 · 挑刺</span>
+          </div>
+        </div>
+      </div>
+
+      <footer class="council-composer">
+        <div class="council-input-row">
+          <input id="councilObjective" placeholder="要达成什么？例如：给登录接口加上 JWT 校验" />
+          <button id="councilStart" class="council-start">开会</button>
+        </div>
+        <div class="composer-hint">目标必须能被验收，否则会在创建时被拒绝</div>
+      </footer>
+    </section>
   </main>
 </div>
 
