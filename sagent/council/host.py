@@ -14,8 +14,8 @@ from __future__ import annotations
 import re
 from typing import Protocol
 
-from .models import Action, Agenda, Assignment, Decision, RoomSpec, Subgoal, TurnRecord
 from ..tools.registry import RiskLevel
+from .models import Action, Agenda, Assignment, Decision, RoomSpec, Subgoal, TurnRecord
 
 
 class HostPolicy(Protocol):

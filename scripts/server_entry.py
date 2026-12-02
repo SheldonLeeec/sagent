@@ -7,7 +7,6 @@ would import by string and miss the bundle.
 from __future__ import annotations
 
 import os
-import sys
 
 import uvicorn
 

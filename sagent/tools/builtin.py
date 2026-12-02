@@ -85,7 +85,9 @@ def build_default_registry() -> ToolRegistry:
             risk=RiskLevel.L0_READ,
             parameters={
                 "type": "object",
-                "properties": {"path": {"type": "string", "description": "Relative or absolute path"}},
+                "properties": {
+                    "path": {"type": "string", "description": "Relative or absolute path"}
+                },
                 "required": ["path"],
             },
         ),

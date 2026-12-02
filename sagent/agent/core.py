@@ -154,7 +154,13 @@ class Agent:
         self.log.append(session_id, EventType.TOOL_REQUESTED, tool=name, args=args, risk=str(risk))
 
         if risk.needs_approval:
-            self.log.append(session_id, EventType.GATE_REQUESTED, tool=name, args=args, risk=str(risk))
+            self.log.append(
+                session_id,
+                EventType.GATE_REQUESTED,
+                tool=name,
+                args=args,
+                risk=str(risk),
+            )
 
         result = self.registry.invoke(
             name, args, self.ctx, allowed=self.config.tools, approver=self.approver
@@ -162,7 +168,11 @@ class Agent:
 
         if risk.needs_approval:
             self.log.append(
-                session_id, EventType.GATE_RESOLVED, tool=name, approved=result.ok, denied=result.denied
+                session_id,
+                EventType.GATE_RESOLVED,
+                tool=name,
+                approved=result.ok,
+                denied=result.denied,
             )
 
         self.log.append(

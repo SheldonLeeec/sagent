@@ -1,0 +1,254 @@
+"""Application services.
+
+Everything that actually does work lives here: running a conversation,
+distilling skills, reading sessions. HTTP handlers only translate requests
+into calls and results into JSON — that boundary is what keeps the web layer
+from turning into a god object.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import threading
+from typing import Any
+
+from ..agent.core import Agent, AgentConfig
+from ..agent.session import Session
+from ..config import load_app_config, load_settings, save_app_config, user_data_dir
+from ..events import Event, EventLog
+from ..providers import PRESETS, get_provider
+from ..providers.base import Message
+from ..skills import SkillStore, build_distill_prompt, parse_distilled
+from ..tools.builtin import build_default_registry
+from . import runtime
+
+SESSION_ID = re.compile(r"^s_[0-9a-f]{8}$")
+MIN_TURNS_TO_DISTILL = 3
+MIN_TOOLS_TO_DISTILL = 2
+
+
+def skill_store() -> SkillStore:
+    return SkillStore(user_data_dir() / "skills")
+
+
+# --------------------------------------------------------------- conversation
+
+
+def start_conversation(message: str, provider_name: str | None, session_id: str | None) -> str:
+    task_id, task = runtime.create()
+    threading.Thread(
+        target=_run_conversation,
+        args=(task, message, provider_name, session_id),
+        daemon=True,
+    ).start()
+    return task_id
+
+
+def _to_client(event: Event) -> dict[str, Any]:
+    return {
+        "type": event.type.value,
+        "payload": event.payload,
+        "tokens_in": event.tokens_in,
+        "tokens_out": event.tokens_out,
+    }
+
+
+def _run_conversation(
+    task: runtime.Task,
+    message: str,
+    provider_name: str | None,
+    session_id: str | None,
+) -> None:
+    resolved = provider_name or load_app_config().provider or "mock"
+    try:
+        provider = get_provider(resolved)
+    except Exception as exc:  # noqa: BLE001 - surfaced to the user verbatim
+        task.emit("error", {"message": str(exc)})
+        task.emit("done")
+        return
+
+    settings = load_settings()
+    settings.ensure_dirs()
+
+    existing = None
+    if session_id and SESSION_ID.match(session_id):
+        path = settings.sessions_dir / f"{session_id}.json"
+        if path.exists():
+            existing = Session.load(path)
+
+    log = EventLog(
+        settings.data_dir / "events.jsonl",
+        on_event=lambda event: task.queue.put(_to_client(event)),
+    )
+    agent = Agent(
+        config=AgentConfig(model=resolved),
+        provider=provider,
+        registry=build_default_registry(),
+        workspace=settings.workspace,
+        log=log,
+        approver=task.make_approver(),
+        data_dir=settings.sessions_dir,
+        skills=skill_store(),
+    )
+
+    try:
+        result = agent.run(message, existing)
+        task.session_id = result.session_id
+        task.emit(
+            "result",
+            {
+                "output": result.output,
+                "turns": result.turns,
+                "tool_calls": result.tool_calls,
+                "tokens": result.tokens_in + result.tokens_out,
+                "stopped": result.stopped_reason,
+                "session_id": result.session_id,
+                "skills_used": result.skills_used,
+            },
+        )
+        if (
+            result.turns >= MIN_TURNS_TO_DISTILL
+            and result.tool_calls >= MIN_TOOLS_TO_DISTILL
+        ):
+            threading.Thread(
+                target=distill_skill,
+                args=(resolved, message, result.tools_used, result.output),
+                daemon=True,
+            ).start()
+    except Exception as exc:  # noqa: BLE001
+        task.emit("error", {"message": f"{type(exc).__name__}: {exc}"})
+    finally:
+        task.emit("done")
+
+
+# --------------------------------------------------------------------- skills
+
+
+def distill_skill(provider_name: str, task: str, tools: list[str], output: str) -> None:
+    """Turn a successful run into a reusable skill. Best effort, never raises."""
+    try:
+        provider = get_provider(provider_name)
+        response = provider.chat(
+            [
+                Message.system("你在整理可复用的操作经验。只输出要求的 markdown，不要多余的话。"),
+                Message.user(build_distill_prompt(task, tools, output)),
+            ]
+        )
+        parsed = parse_distilled(response.content)
+        if not parsed:
+            return
+        name, when, body = parsed
+        skill_store().save(name, when, body, tools)
+    except Exception:  # noqa: BLE001 - distillation must never break a conversation
+        return
+
+
+def list_skills() -> list[dict[str, Any]]:
+    return [
+        {
+            "name": skill.name,
+            "when": skill.when,
+            "tools": skill.tools,
+            "uses": skill.uses,
+            "created": skill.created,
+        }
+        for skill in skill_store().all()
+    ]
+
+
+# ------------------------------------------------------------------- sessions
+
+
+def list_sessions() -> list[dict[str, Any]]:
+    settings = load_settings()
+    if not settings.sessions_dir.exists():
+        return []
+
+    files = sorted(
+        settings.sessions_dir.glob("s_*.json"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )[:40]
+
+    items: list[dict[str, Any]] = []
+    for path in files:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        messages = data.get("messages") or []
+        first = next((m.get("content", "") for m in messages if m.get("role") == "user"), "")
+        items.append(
+            {
+                "id": data.get("id", path.stem),
+                "title": (first or "未命名对话")[:48],
+                "turns": data.get("turns", 0),
+                "mtime": path.stat().st_mtime,
+            }
+        )
+    return items
+
+
+def read_session(session_id: str) -> dict[str, Any] | None:
+    if not SESSION_ID.match(session_id):
+        return None
+    path = load_settings().sessions_dir / f"{session_id}.json"
+    if not path.exists():
+        return None
+
+    data = json.loads(path.read_text(encoding="utf-8"))
+    messages = [
+        {"role": m.get("role"), "content": m.get("content", "")}
+        for m in data.get("messages", [])
+        if m.get("role") in ("user", "assistant") and m.get("content")
+    ]
+    return {"id": data.get("id"), "turns": data.get("turns", 0), "messages": messages}
+
+
+# ------------------------------------------------------------------- settings
+
+
+def read_settings() -> dict[str, Any]:
+    from ..config import mask_secret
+
+    config = load_app_config()
+    return {
+        "provider": config.provider,
+        "models": config.models,
+        "keys": {name: mask_secret(config.keys.get(name, "")) for name in PRESETS},
+        "configured": {name: bool(config.keys.get(name)) for name in PRESETS},
+        "providers": list(PRESETS),
+        "defaults": {name: cfg["model"] for name, cfg in PRESETS.items()},
+    }
+
+
+def write_settings(
+    provider: str | None, keys: dict[str, str] | None, models: dict[str, str] | None
+) -> None:
+    config = load_app_config()
+
+    if provider:
+        config.provider = provider
+
+    for name, value in (keys or {}).items():
+        if name not in PRESETS:
+            continue
+        value = value.strip()
+        if not value:
+            continue  # empty string means "leave unchanged"
+        if value == "__clear__":
+            config.keys.pop(name, None)
+        else:
+            config.keys[name] = value
+
+    for name, value in (models or {}).items():
+        if name not in PRESETS:
+            continue
+        value = value.strip()
+        if value:
+            config.models[name] = value
+        else:
+            config.models.pop(name, None)
+
+    save_app_config(config)

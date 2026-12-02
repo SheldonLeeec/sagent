@@ -50,7 +50,9 @@ def validate_room(spec: RoomSpec) -> list[str]:
     if len(spec.seats) < 2:
         problems.append("至少需要两个席位，否则没有分歧可裁决")
 
-    if not any(any(k in s.persona for k in ("质疑", "反", "挑", "保守", "挑刺")) for s in spec.seats):
+    if not any(
+        any(k in s.persona for k in ("质疑", "反", "挑", "保守", "挑刺")) for s in spec.seats
+    ):
         problems.append("没有席位带有质疑倾向，容易互相附和")
 
     return problems

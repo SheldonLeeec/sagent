@@ -18,7 +18,7 @@ from pathlib import Path
 from ..agent.core import Agent, AgentConfig
 from ..events import EventType
 from ..providers.base import Provider
-from ..tools.registry import Approver, RiskLevel, ToolContext, ToolRegistry
+from ..tools.registry import Approver, ToolContext, ToolRegistry
 from .host import HostPolicy, RuleHost
 from .models import (
     Action,
@@ -208,7 +208,11 @@ class CouncilEngine:
             self._stagnant = 0 if verified else self._stagnant + 1
             if self._stagnant >= 2:
                 stopped = "stagnated"
-                log.append(self.spec.room_id, EventType.CIRCUIT_TRIPPED, reason="连续两轮无有效进展")
+                log.append(
+                    self.spec.room_id,
+                    EventType.CIRCUIT_TRIPPED,
+                    reason="连续两轮无有效进展",
+                )
                 break
         else:
             stopped = "max_rounds"
@@ -279,7 +283,6 @@ class CouncilEngine:
 
     def _speak(self, agenda: Agenda, round_no: int) -> list[TurnRecord]:
         turns: list[TurnRecord] = []
-        blackboard = self._blackboard()
 
         for assignment in agenda.assignments:
             seat = self.spec.seat(assignment.seat_id)
@@ -428,13 +431,20 @@ class CouncilEngine:
         for subgoal in result.subgoals:
             lines.append(f"| {subgoal.desc} | {'完成' if subgoal.done else '未完成'} |")
 
-        lines += ["", "## 每轮", "", "| 轮 | 议题 | 采纳 | 产物变化 | 进展 |", "|---|---|---|---|---|"]
+        lines += [
+            "",
+            "## 每轮",
+            "",
+            "| 轮 | 议题 | 采纳 | 产物变化 | 进展 |",
+            "|---|---|---|---|---|",
+        ]
         for record in result.rounds:
             question = record.agenda.question if record.agenda else "-"
             changed = "是" if record.artifact_changed else "否"
+            adopted = record.decision.adopted_seat if record.decision else "-"
             lines.append(
-                f"| {record.round} | {question} | {record.decision.adopted_seat if record.decision else '-'} "
-                f"| {changed} | {record.progress.delta} |"
+                f"| {record.round} | {question} | {adopted} | {changed} "
+                f"| {record.progress.delta} |"
             )
 
         lines += [

@@ -71,7 +71,6 @@ def chat(
 @app.command()
 def skills() -> None:
     """List skills the agent has learned from past runs."""
-    settings = load_settings()
     store = SkillStore(user_data_dir() / "skills")
     items = store.all()
 
@@ -205,7 +204,11 @@ def _print_result(result) -> None:
         )
 
     console.print(table)
-    status = "[green]达成[/green]" if result.achieved else f"[yellow]未达成（{result.stopped_reason}）[/yellow]"
+    status = (
+        "[green]达成[/green]"
+        if result.achieved
+        else f"[yellow]未达成（{result.stopped_reason}）[/yellow]"
+    )
     console.print(
         f"{status}  轮次 {len(result.rounds)}   tokens {result.tokens_in}   "
         f"耗时 {result.elapsed_seconds}s   报告 {result.report_path}"
