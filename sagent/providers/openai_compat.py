@@ -68,10 +68,22 @@ class OpenAICompatProvider(Provider):
         if preset not in PRESETS:
             raise ProviderError(f"未知的 provider: {preset}，可选：{', '.join(PRESETS)}")
         cfg = PRESETS[preset]
+
+        # settings panel wins, then environment, then preset default
+        from ..config import load_app_config
+
+        app = load_app_config()
+        api_key = app.keys.get(preset) or os.getenv(cfg["key_env"], "")
+        chosen = (
+            model
+            or app.models.get(preset)
+            or os.getenv(f"{preset.upper()}_MODEL")
+            or cfg["model"]
+        )
         return cls(
-            api_key=os.getenv(cfg["key_env"], ""),
+            api_key=api_key,
             base_url=os.getenv(f"{preset.upper()}_BASE_URL", cfg["base_url"]),
-            model=model or os.getenv(f"{preset.upper()}_MODEL", cfg["model"]),
+            model=chosen,
             **kwargs,
         )
 

@@ -22,9 +22,15 @@ from pydantic import BaseModel
 
 from ..agent.core import Agent, AgentConfig
 from ..agent.session import Session
-from ..config import load_dotenv, load_settings
+from ..config import (
+    load_app_config,
+    load_dotenv,
+    load_settings,
+    mask_secret,
+    save_app_config,
+)
 from ..events import Event, EventLog
-from ..providers import get_provider
+from ..providers import PRESETS, get_provider
 from ..tools.builtin import build_default_registry
 from ..tools.registry import ToolSpec
 
@@ -96,6 +102,56 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
+class SettingsPayload(BaseModel):
+    provider: str | None = None
+    keys: dict[str, str] | None = None
+    models: dict[str, str] | None = None
+
+
+@app.get("/api/settings")
+def read_settings() -> dict[str, Any]:
+    config = load_app_config()
+    return {
+        "provider": config.provider,
+        "models": config.models,
+        "keys": {name: mask_secret(config.keys.get(name, "")) for name in PRESETS},
+        "configured": {name: bool(config.keys.get(name)) for name in PRESETS},
+        "providers": list(PRESETS),
+        "defaults": {name: cfg["model"] for name, cfg in PRESETS.items()},
+    }
+
+
+@app.put("/api/settings")
+def write_settings(payload: SettingsPayload) -> dict[str, bool]:
+    config = load_app_config()
+
+    if payload.provider:
+        config.provider = payload.provider
+
+    for name, value in (payload.keys or {}).items():
+        if name not in PRESETS:
+            continue
+        value = value.strip()
+        if not value:
+            continue  # empty string means "leave unchanged"
+        if value == "__clear__":
+            config.keys.pop(name, None)
+        else:
+            config.keys[name] = value
+
+    for name, value in (payload.models or {}).items():
+        if name not in PRESETS:
+            continue
+        value = value.strip()
+        if value:
+            config.models[name] = value
+        else:
+            config.models.pop(name, None)
+
+    save_app_config(config)
+    return {"ok": True}
+
+
 @app.get("/api/sessions")
 def list_sessions() -> list[dict[str, Any]]:
     """Recent conversations, newest first. Titles come from the first user message."""
@@ -149,7 +205,7 @@ def read_session(session_id: str) -> dict[str, Any]:
 
 class ChatRequest(BaseModel):
     message: str
-    provider: str = "mock"
+    provider: str | None = None
     session_id: str | None = None
 
 
@@ -160,8 +216,9 @@ def start_chat(request: ChatRequest) -> dict[str, str]:
     TASKS[task_id] = task
 
     def run() -> None:
+        provider_name = request.provider or load_app_config().provider or "mock"
         try:
-            provider = get_provider(request.provider)
+            provider = get_provider(provider_name)
         except Exception as exc:  # noqa: BLE001 - shown to the user verbatim
             task.queue.put({"type": "error", "payload": {"message": str(exc)}})
             task.queue.put({"type": "done", "payload": {}})
@@ -181,7 +238,7 @@ def start_chat(request: ChatRequest) -> dict[str, str]:
             on_event=lambda event: task.queue.put(_to_client(event)),
         )
         agent = Agent(
-            config=AgentConfig(model=request.provider),
+            config=AgentConfig(model=provider_name),
             provider=provider,
             registry=build_default_registry(),
             workspace=settings.workspace,

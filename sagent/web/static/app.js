@@ -559,6 +559,170 @@ $("#newChat").addEventListener("click", () => {
   input.focus();
 });
 
+/* ---------------------------------------------------------------- settings */
+
+const settingsModal = $("#settingsModal");
+const settingsBody = $("#settingsBody");
+const settingsNote = $("#settingsNote");
+
+const PROVIDER_LABELS = { deepseek: "DeepSeek", openai: "OpenAI", moonshot: "Moonshot" };
+
+function fieldRow(labelText, control) {
+  const row = document.createElement("div");
+  row.className = "form-row";
+  const label = document.createElement("label");
+  label.textContent = labelText;
+  row.appendChild(label);
+  row.appendChild(control);
+  return row;
+}
+
+function renderSettings(data) {
+  settingsBody.innerHTML = "";
+
+  const providerSelectEl = document.createElement("select");
+  providerSelectEl.id = "setProvider";
+  ["mock", ...data.providers].forEach((name) => {
+    const option = document.createElement("option");
+    option.value = name;
+    option.textContent = name === "mock" ? "mock · 不花钱" : PROVIDER_LABELS[name] || name;
+    if (name === data.provider) option.selected = true;
+    providerSelectEl.appendChild(option);
+  });
+  settingsBody.appendChild(fieldRow("默认模型", providerSelectEl));
+
+  const keyLabel = document.createElement("div");
+  keyLabel.className = "section-label";
+  keyLabel.textContent = "API KEYS";
+  settingsBody.appendChild(keyLabel);
+
+  data.providers.forEach((name) => {
+    const row = document.createElement("div");
+    row.className = "key-row";
+
+    const label = document.createElement("div");
+    label.className = "key-label";
+    label.textContent = PROVIDER_LABELS[name] || name;
+
+    const input = document.createElement("input");
+    input.className = "key-input";
+    input.dataset.provider = name;
+    input.type = "password";
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    input.placeholder = data.configured[name] ? data.keys[name] : "未设置";
+
+    const clear = document.createElement("button");
+    clear.className = "key-clear";
+    clear.textContent = "清除";
+    clear.addEventListener("click", () => {
+      input.value = "";
+      input.dataset.clear = "1";
+      input.placeholder = "保存后清除";
+    });
+
+    row.appendChild(label);
+    row.appendChild(input);
+    row.appendChild(clear);
+    settingsBody.appendChild(row);
+  });
+
+  const modelLabel = document.createElement("div");
+  modelLabel.className = "section-label";
+  modelLabel.textContent = "模型名（留空使用默认）";
+  settingsBody.appendChild(modelLabel);
+
+  data.providers.forEach((name) => {
+    const row = document.createElement("div");
+    row.className = "key-row";
+
+    const label = document.createElement("div");
+    label.className = "key-label";
+    label.textContent = PROVIDER_LABELS[name] || name;
+
+    const input = document.createElement("input");
+    input.className = "model-input";
+    input.dataset.provider = name;
+    input.placeholder = data.defaults[name];
+    input.value = data.models[name] || "";
+    input.spellcheck = false;
+
+    const spacer = document.createElement("div");
+
+    row.appendChild(label);
+    row.appendChild(input);
+    row.appendChild(spacer);
+    settingsBody.appendChild(row);
+  });
+}
+
+async function openSettings() {
+  try {
+    const data = await fetch("/api/settings").then((r) => r.json());
+    renderSettings(data);
+    settingsNote.textContent = "";
+    settingsModal.hidden = false;
+  } catch (err) {
+    addError("读取设置失败，确认本地服务在运行。");
+  }
+}
+
+function closeSettings() {
+  settingsModal.hidden = true;
+}
+
+async function saveSettings() {
+  const payload = {
+    provider: $("#setProvider").value,
+    keys: {},
+    models: {},
+  };
+
+  settingsBody.querySelectorAll(".key-input").forEach((input) => {
+    const name = input.dataset.provider;
+    const value = input.value.trim();
+    if (value) payload.keys[name] = value;
+    else if (input.dataset.clear === "1") payload.keys[name] = "__clear__";
+  });
+
+  settingsBody.querySelectorAll(".model-input").forEach((input) => {
+    payload.models[input.dataset.provider] = input.value.trim();
+  });
+
+  try {
+    const response = await fetch("/api/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!response.ok) throw new Error("save failed");
+
+    providerSelect.value = payload.provider;
+    settingsNote.textContent = "已保存";
+    setTimeout(closeSettings, 450);
+  } catch (err) {
+    settingsNote.textContent = "保存失败";
+  }
+}
+
+async function syncProvider() {
+  try {
+    const data = await fetch("/api/settings").then((r) => r.json());
+    if (data.provider) providerSelect.value = data.provider;
+  } catch (err) {
+    /* keep the default */
+  }
+}
+
+$("#openSettings").addEventListener("click", openSettings);
+$("#closeSettings").addEventListener("click", closeSettings);
+$("#cancelSettings").addEventListener("click", closeSettings);
+$("#saveSettings").addEventListener("click", saveSettings);
+settingsModal.addEventListener("click", (event) => {
+  if (event.target === settingsModal) closeSettings();
+});
+
 updateMetrics();
 refreshSessions();
+syncProvider();
 input.focus();

@@ -57,3 +57,43 @@ class Settings(BaseModel):
 
 def load_settings(**overrides) -> Settings:
     return Settings(**overrides)
+
+
+class AppConfig(BaseModel):
+    """User-facing configuration, edited from the app's settings panel.
+
+    Deliberately separate from .env: keys are entered in the UI, stored under
+    .sagent/ (git-ignored), and never echoed back in full.
+    """
+
+    provider: str = "mock"
+    keys: dict[str, str] = Field(default_factory=dict)
+    models: dict[str, str] = Field(default_factory=dict)
+
+
+def app_config_path() -> Path:
+    return Path.cwd() / ".sagent" / "config.json"
+
+
+def load_app_config() -> AppConfig:
+    path = app_config_path()
+    if not path.exists():
+        return AppConfig()
+    try:
+        return AppConfig.model_validate_json(path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 - a broken config should not brick the app
+        return AppConfig()
+
+
+def save_app_config(config: AppConfig) -> None:
+    path = app_config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(config.model_dump_json(indent=2), encoding="utf-8")
+
+
+def mask_secret(value: str) -> str:
+    if not value:
+        return ""
+    if len(value) <= 10:
+        return "已设置"
+    return f"{value[:4]}…{value[-4:]}"
