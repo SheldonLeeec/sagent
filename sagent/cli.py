@@ -17,6 +17,10 @@ from .council.demo import build_demo
 from .council.engine import CouncilEngine
 from .council.models import RoomSpec
 from .council.validators import validate_room
+from .flow.demo import build_demo as build_flow_demo
+from .flow.engine import FlowEngine
+from .flow.models import FlowSpec
+from .flow.validators import validate_flow
 from .providers import ProviderError, get_provider
 from .providers.mock import MockProvider
 from .skills import SkillStore
@@ -25,6 +29,9 @@ from .tools.builtin import build_default_registry
 app = typer.Typer(help="Sagent — a self-hosted personal agent.", no_args_is_help=True)
 council_app = typer.Typer(help="Multi-agent meeting room.", no_args_is_help=True)
 app.add_typer(council_app, name="council")
+
+flow_app = typer.Typer(help="Pipeline orchestration.", no_args_is_help=True)
+app.add_typer(flow_app, name="flow")
 
 console = Console()
 
@@ -104,6 +111,100 @@ def serve(
         threading.Timer(1.2, lambda: webbrowser.open(url)).start()
 
     uvicorn.run("sagent.web.server:app", host="127.0.0.1", port=port, log_level="warning")
+
+
+def _print_flow(result) -> None:
+    table = Table(title=f"工作流 {result.flow_id}")
+    table.add_column("节点")
+    table.add_column("状态")
+    table.add_column("第几次", justify="right")
+    table.add_column("判定")
+
+    seen: dict[str, int] = {}
+    for run in result.runs:
+        seen[run.node_id] = seen.get(run.node_id, 0) + 1
+        verdict = run.gate.verdict if run.gate else "-"
+        star = "✓" if verdict == "pass" else "✕"
+        table.add_row(run.node_id, f"{star} {verdict}", str(seen[run.node_id]), "")
+
+    console.print(table)
+    status = {
+        "done": "[green]完成[/green]",
+        "partial": "[yellow]部分完成[/yellow]",
+        "failed": "[red]失败[/red]",
+    }.get(str(result.status), str(result.status))
+    console.print(
+        f"{status}  token {result.tokens}  耗时 {result.elapsed_seconds}s  "
+        f"报告 {result.report_path}"
+    )
+
+
+@flow_app.command("demo")
+def flow_demo() -> None:
+    """Run the scripted pipeline (no model calls, no cost)."""
+    settings = load_settings()
+    settings.ensure_dirs()
+
+    spec, scripts = build_flow_demo(settings.workspace)
+    providers = {aid: MockProvider(script=list(items)) for aid, items in scripts.items()}
+
+    def factory(actor):  # noqa: ANN001
+        return providers.get(actor.id) or MockProvider()
+
+    engine = FlowEngine(
+        spec=spec,
+        registry=build_default_registry(),
+        provider_factory=factory,
+        root=settings.data_dir / "flows",
+    )
+    _print_flow(engine.run())
+
+
+@flow_app.command("run")
+def flow_run(
+    spec_path: Path = typer.Argument(..., help="Path to a flow spec JSON."),
+    provider: str = typer.Option("deepseek", help="Provider for every station."),
+) -> None:
+    """Run a pipeline described by a JSON file."""
+    settings = load_settings()
+    settings.ensure_dirs()
+
+    data = json.loads(spec_path.read_text(encoding="utf-8"))
+    data.setdefault("workspace", str(settings.workspace))
+    spec = FlowSpec(**data)
+
+    problems = validate_flow(spec)
+    if problems:
+        console.print("[red]工作流配置不合法：[/red]")
+        for problem in problems:
+            console.print(f"  - {problem}")
+        raise typer.Exit(code=1)
+
+    try:
+        engine = FlowEngine(
+            spec=spec,
+            registry=build_default_registry(),
+            provider_factory=lambda actor: get_provider(provider),
+            root=settings.data_dir / "flows",
+        )
+    except ProviderError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    _print_flow(engine.run())
+
+
+@flow_app.command("validate")
+def flow_validate(spec_path: Path = typer.Argument(...)) -> None:
+    """Check a flow spec without running it."""
+    data = json.loads(spec_path.read_text(encoding="utf-8"))
+    data.setdefault("workspace", str(Path.cwd()))
+    problems = validate_flow(FlowSpec(**data))
+    if not problems:
+        console.print("[green]配置合法[/green]")
+        return
+    for problem in problems:
+        console.print(f"[yellow]- {problem}[/yellow]")
 
 
 @council_app.command("demo")

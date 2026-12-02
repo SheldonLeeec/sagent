@@ -17,9 +17,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
+
+if TYPE_CHECKING:
+    from .guards import Guard
 
 
 class RiskLevel(StrEnum):
@@ -54,6 +57,7 @@ class ToolResult(BaseModel):
     changed_files: list[str] = Field(default_factory=list)
     duration_ms: int = 0
     denied: bool = False
+    blocked_by: str = ""
 
     def as_observation(self) -> str:
         if not self.ok:
@@ -74,6 +78,13 @@ class Tool:
 class ToolRegistry:
     def __init__(self) -> None:
         self._tools: dict[str, Tool] = {}
+        self._guards: list[Guard] = []
+
+    def add_guard(self, guard: Guard) -> None:
+        self._guards.append(guard)
+
+    def guards(self) -> list[str]:
+        return [guard.name for guard in self._guards]
 
     def register(self, spec: ToolSpec, handler: Handler) -> None:
         if spec.name in self._tools:
@@ -128,6 +139,19 @@ class ToolRegistry:
             return ToolResult(
                 ok=False, error="refused: forbidden tool", risk=tool.spec.risk, denied=True
             )
+
+        # guards run before approval: a clearly dangerous call is refused
+        # outright rather than bothering the user with a pointless prompt
+        for guard in self._guards:
+            reason = guard.check(tool.spec, arguments, ctx)
+            if reason:
+                return ToolResult(
+                    ok=False,
+                    error=f"巡警拦截：{reason}",
+                    risk=tool.spec.risk,
+                    denied=True,
+                    blocked_by=guard.name,
+                )
 
         if tool.spec.risk.needs_approval:
             if approver is None or not approver(tool.spec, arguments):

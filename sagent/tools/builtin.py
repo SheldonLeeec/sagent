@@ -5,6 +5,7 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+from .guards import default_guards
 from .registry import RiskLevel, ToolContext, ToolRegistry, ToolSpec
 
 MAX_READ_CHARS = 20_000
@@ -143,5 +144,9 @@ def build_default_registry() -> ToolRegistry:
         ),
         run_shell,
     )
+
+    # guards sit in front of every call, regardless of which mode issued it
+    for guard in default_guards():
+        registry.add_guard(guard)
 
     return registry

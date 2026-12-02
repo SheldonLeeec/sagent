@@ -166,6 +166,15 @@ class Agent:
             name, args, self.ctx, allowed=self.config.tools, approver=self.approver
         )
 
+        if result.blocked_by:
+            self.log.append(
+                session_id,
+                EventType.POLICE_TRIPPED,
+                tool=name,
+                guard=result.blocked_by,
+                reason=result.error,
+            )
+
         if risk.needs_approval:
             self.log.append(
                 session_id,

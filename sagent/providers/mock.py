@@ -7,6 +7,7 @@ Two modes:
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 from typing import Any
 
@@ -28,6 +29,8 @@ class MockProvider(Provider):
         self.default_text = default_text
         self.model_name = model_name
         self.calls: list[list[Message]] = []
+        # parallel review nodes call the same seat concurrently
+        self._lock = threading.Lock()
 
     def chat(
         self,
@@ -35,12 +38,12 @@ class MockProvider(Provider):
         tools: list[dict[str, Any]] | None = None,
         **kwargs: Any,
     ) -> ChatResponse:
-        self.calls.append(list(messages))
+        with self._lock:
+            self.calls.append(list(messages))
+            item = self.script.pop(0) if self.script else None
 
-        if self.script:
-            item = self.script.pop(0)
-            response = item(messages) if callable(item) else item
-        else:
+        response = item(messages) if callable(item) else item
+        if response is None:
             response = ChatResponse(content=self.default_text)
 
         if not response.tokens_in:

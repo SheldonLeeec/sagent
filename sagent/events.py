@@ -45,6 +45,18 @@ class EventType(StrEnum):
     ROOM_CLOSED = "room.closed"
     ROOM_ABORTED = "room.aborted"
 
+    # flow
+    FLOW_STARTED = "flow.started"
+    NODE_STARTED = "node.started"
+    NODE_PASSED = "node.passed"
+    NODE_FAILED = "node.failed"
+    NODE_ESCALATED = "node.escalated"
+    GATE_OPENED = "gate.opened"
+    GATE_CLOSED = "gate.closed"
+    POLICE_TRIPPED = "police.tripped"
+    FLOW_FINISHED = "flow.finished"
+    FLOW_ABORTED = "flow.aborted"
+
 
 class Event(BaseModel):
     seq: int
