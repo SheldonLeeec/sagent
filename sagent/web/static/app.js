@@ -783,9 +783,10 @@ function ensureRound(n, question) {
   wrap.appendChild(card);
 
   const log = $("#councilLog");
+  if (!log) return state;  // nothing to attach to; callers stay safe
   log.appendChild(wrap);
   const body = $("#councilBody");
-  body.scrollTop = body.scrollHeight;
+  if (body) body.scrollTop = body.scrollHeight;
 
   const state = { card, adopted: "", files: [], delta: 0, reason: "", rendered: false };
   councilRounds.set(n, state);
@@ -981,7 +982,17 @@ async function startCouncil() {
 
   councilBusy = true;
   councilRounds.clear();
-  $("#councilBody").innerHTML = "";
+
+  // only the log is cleared — wiping councilBody would delete the round table
+  // itself, and every later append would hit a null node
+  const log = $("#councilLog");
+  if (log) log.innerHTML = "";
+  const empty = $("#councilEmpty");
+  if (empty) empty.style.display = "none";
+  const hub = $("#tableQuestion");
+  if (hub) hub.textContent = objective;
+  clearSeatHighlight();
+
   $("#councilStart").disabled = true;
   $("#councilStart").textContent = "开会中";
   $("#councilMeta").textContent = "准备中";
@@ -1499,7 +1510,7 @@ function renderTable() {
     avatar.textContent = role.name.slice(0, 1);
 
     const name = document.createElement("div");
-    name.className = "seat-name";
+    name.className = "seat-caption";
     name.textContent = role.name;
 
     seat.appendChild(avatar);
@@ -1512,7 +1523,8 @@ function renderTable() {
 function highlightSeat(seatId, seatName) {
   let matched = false;
   councilSeatEls.forEach((el, id) => {
-    const on = id === seatId || (!matched && el.querySelector(".seat-name").textContent === seatName);
+    const caption = el.querySelector(".seat-caption");
+    const on = id === seatId || (!matched && caption && caption.textContent === seatName);
     if (on) matched = true;
     el.classList.toggle("active", on);
   });

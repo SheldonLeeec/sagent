@@ -978,7 +978,7 @@ body[data-mode="council"] .view-flow { display: none; }
   color: var(--text);
   transform: scale(1.06);
 }
-.seat-name {
+.seat-caption {
   font-size: 10px;
   color: var(--faint);
   text-align: center;
@@ -987,7 +987,7 @@ body[data-mode="council"] .view-flow { display: none; }
   text-overflow: ellipsis;
   max-width: 72px;
 }
-.seat.active .seat-name { color: var(--text); }
+.seat.active .seat-caption { color: var(--text); }
 
 .seat-picker {
   max-width: 720px;
