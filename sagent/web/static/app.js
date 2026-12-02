@@ -1280,8 +1280,13 @@ function buildRoleSection() {
   const tryBtn = document.createElement("button");
   tryBtn.className = "btn";
   tryBtn.textContent = "试聊";
-  tryBtn.addEventListener("click", () => {
-    const id = $("#roleForm").dataset.id || roleSelect.value;
+  tryBtn.addEventListener("click", async () => {
+    // an unsaved draft is saved first, otherwise there is nothing to switch to
+    let id = $("#roleForm").dataset.id;
+    if (!id) {
+      await saveRole();
+      id = $("#roleForm").dataset.id;
+    }
     if (!id) return;
     closeSettings();
     switchMode("chat");
@@ -1351,11 +1356,13 @@ async function saveRole() {
     });
     if (!response.ok) throw new Error("save failed");
     const saved = await response.json();
+    $("#roleForm").dataset.id = saved.id;
     await loadRoles();
     roleSelect.value = saved.id;
     $("#rolePick").value = saved.id;
     fillRoleForm(saved);
     $("#roleNote").textContent = "已保存，当前对话将使用这个角色";
+    return saved;
   } catch (err) {
     $("#roleNote").textContent = "保存失败";
   }
