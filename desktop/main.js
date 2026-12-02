@@ -4,6 +4,8 @@
 const { app, BrowserWindow, ipcMain, shell } = require("electron");
 const path = require("path");
 const http = require("http");
+const fs = require("fs");
+const os = require("os");
 const { spawn } = require("child_process");
 
 const PORT = Number(process.env.SAGENT_PORT || 8765);
@@ -39,11 +41,22 @@ async function waitReady(timeoutMs = 45000) {
 }
 
 function startBackend() {
-  backend = spawn(
-    "uv",
-    ["run", "sagent", "serve", "--no-open", "--port", String(PORT)],
-    { cwd: ROOT, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] }
-  );
+  // packaged build ships its own backend; dev mode falls back to `uv run`
+  const packagedExe = path.join(process.resourcesPath, "backend", "sagent-server.exe");
+  const usePackaged = app.isPackaged && fs.existsSync(packagedExe);
+
+  const command = usePackaged ? packagedExe : "uv";
+  const args = usePackaged
+    ? []
+    : ["run", "sagent", "serve", "--no-open", "--port", String(PORT)];
+  const cwd = usePackaged ? os.homedir() : ROOT;
+
+  backend = spawn(command, args, {
+    cwd,
+    windowsHide: true,
+    stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, SAGENT_PORT: String(PORT), ELECTRON_RUN_AS_NODE: "" },
+  });
 
   backend.stdout.on("data", (chunk) => process.stdout.write(String(chunk)));
   backend.stderr.on("data", (chunk) => process.stderr.write(String(chunk)));

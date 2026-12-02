@@ -23,9 +23,14 @@ venv/
 .mypy_cache/
 .ruff_cache/
 
+# ---- 构建产物 ----
+dist-server/
+dist/
+desktop/release*/
+*.spec
+
 # ---- Node / 前端 ----
 node_modules/
-dist/
 build/
 out/
 .next/

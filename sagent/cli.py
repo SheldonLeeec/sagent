@@ -12,13 +12,14 @@ from rich.console import Console
 from rich.table import Table
 
 from .agent.core import Agent, AgentConfig
-from .config import load_dotenv, load_settings
+from .config import load_dotenv, load_settings, user_data_dir
 from .council.demo import build_demo
 from .council.engine import CouncilEngine
 from .council.models import RoomSpec
 from .council.validators import validate_room
 from .providers import ProviderError, get_provider
 from .providers.mock import MockProvider
+from .skills import SkillStore
 from .tools.builtin import build_default_registry
 
 app = typer.Typer(help="Sagent — a self-hosted personal agent.", no_args_is_help=True)
@@ -56,6 +57,7 @@ def chat(
         registry=registry,
         workspace=settings.workspace,
         data_dir=settings.sessions_dir,
+        skills=SkillStore(user_data_dir() / "skills"),
     )
     result = agent.run(task)
 
@@ -64,6 +66,27 @@ def chat(
         f"[dim]turns={result.turns} tool_calls={result.tool_calls} "
         f"tokens={result.tokens_in + result.tokens_out} stop={result.stopped_reason}[/dim]"
     )
+
+
+@app.command()
+def skills() -> None:
+    """List skills the agent has learned from past runs."""
+    settings = load_settings()
+    store = SkillStore(user_data_dir() / "skills")
+    items = store.all()
+
+    if not items:
+        console.print("[dim]还没有积累任何 skill[/dim]")
+        return
+
+    table = Table(title="Skills")
+    table.add_column("名称")
+    table.add_column("适用场景", overflow="fold")
+    table.add_column("使用", justify="right")
+    table.add_column("创建")
+    for item in items:
+        table.add_row(item.name, item.when, str(item.uses), item.created)
+    console.print(table)
 
 
 @app.command()

@@ -71,8 +71,14 @@ class AppConfig(BaseModel):
     models: dict[str, str] = Field(default_factory=dict)
 
 
+def user_data_dir() -> Path:
+    """Config and skills live per-user, so every project and the packaged
+    build share the same API keys and learned skills."""
+    return Path.home() / ".sagent"
+
+
 def app_config_path() -> Path:
-    return Path.cwd() / ".sagent" / "config.json"
+    return user_data_dir() / "config.json"
 
 
 def load_app_config() -> AppConfig:

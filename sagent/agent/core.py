@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from ..events import EventLog, EventType
 from ..providers.base import Message, Provider
+from ..skills import SkillStore, render_for_prompt
 from ..tools.registry import Approver, RiskLevel, ToolContext, ToolRegistry
 from .session import Session
 
@@ -39,6 +40,8 @@ class AgentResult(BaseModel):
     tool_calls: int
     stopped_reason: str
     session_id: str
+    tools_used: list[str] = Field(default_factory=list)
+    skills_used: list[str] = Field(default_factory=list)
 
 
 class Agent:
@@ -51,6 +54,7 @@ class Agent:
         log: EventLog | None = None,
         approver: Approver | None = None,
         data_dir: Path | None = None,
+        skills: SkillStore | None = None,
     ) -> None:
         self.config = config
         self.provider = provider
@@ -59,19 +63,27 @@ class Agent:
         self.log = log or EventLog(workspace / ".sagent" / "events.jsonl")
         self.approver = approver
         self.data_dir = data_dir or (workspace / ".sagent" / "sessions")
+        self.skills = skills
+        self._matched_skills: list = []
 
     def run(self, task: str, session: Session | None = None) -> AgentResult:
         session = session or Session()
         fresh = not session.messages
 
         if fresh:
-            session.messages.append(Message.system(self.config.system_prompt))
+            prompt = self.config.system_prompt
+            if self.skills:
+                self._matched_skills = self.skills.match(task)
+                if self._matched_skills:
+                    prompt = prompt + "\n\n" + render_for_prompt(self._matched_skills)
+            session.messages.append(Message.system(prompt))
             self.log.append(session.id, EventType.SESSION_STARTED, task=task)
 
         # appended on every run, so continuing a session keeps its history
         session.messages.append(Message.user(task))
 
         tool_calls_made = 0
+        tools_used: list[str] = []
         stopped = "max_turns"
         tool_schemas = self.registry.as_openai_tools(self.config.tools)
 
@@ -106,6 +118,7 @@ class Agent:
 
             for call in response.tool_calls:
                 tool_calls_made += 1
+                tools_used.append(call.name)
                 observation = self._execute(session.id, call.id, call.name, call.arguments)
                 session.messages.append(Message.tool_result(call.id, observation, call.name))
 
@@ -115,6 +128,13 @@ class Agent:
         session.open = stopped == "completed"
         self.log.append(session.id, EventType.SESSION_CLOSED, reason=stopped)
 
+        if self.skills and self._matched_skills:
+            for skill in self._matched_skills:
+                try:
+                    self.skills.bump(skill)
+                except OSError:
+                    pass
+
         return AgentResult(
             output=session.last_assistant_text,
             turns=session.turns,
@@ -123,6 +143,8 @@ class Agent:
             tool_calls=tool_calls_made,
             stopped_reason=stopped,
             session_id=session.id,
+            tools_used=tools_used,
+            skills_used=[s.name for s in self._matched_skills],
         )
 
     def _execute(self, session_id: str, call_id: str, name: str, args: dict[str, Any]) -> str:

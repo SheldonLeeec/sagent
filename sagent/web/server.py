@@ -28,9 +28,12 @@ from ..config import (
     load_settings,
     mask_secret,
     save_app_config,
+    user_data_dir,
 )
 from ..events import Event, EventLog
 from ..providers import PRESETS, get_provider
+from ..providers.base import Message
+from ..skills import SkillStore, build_distill_prompt, parse_distilled
 from ..tools.builtin import build_default_registry
 from ..tools.registry import ToolSpec
 
@@ -46,6 +49,7 @@ class Task:
     def __init__(self) -> None:
         self.queue: queue.Queue[dict[str, Any]] = queue.Queue()
         self.gates: dict[str, threading.Event] = {}
+        self.gate_meta: dict[str, dict[str, Any]] = {}
         self.answers: dict[str, bool] = {}
         self.session_id: str = ""
 
@@ -67,22 +71,23 @@ def _make_approver(task: Task):
         gate_id = uuid.uuid4().hex[:8]
         event = threading.Event()
         task.gates[gate_id] = event
-        task.queue.put(
-            {
-                "type": "gate.requested",
-                "payload": {
-                    "gate_id": gate_id,
-                    "tool": spec.name,
-                    "args": args,
-                    "risk": str(spec.risk),
-                    "description": spec.description,
-                },
-            }
-        )
+
+        meta = {
+            "gate_id": gate_id,
+            "tool": spec.name,
+            "args": args,
+            "risk": str(spec.risk),
+            "description": spec.description,
+        }
+        # kept outside the queue too, so a reloaded page can still find it
+        task.gate_meta[gate_id] = meta
+        task.queue.put({"type": "gate.requested", "payload": meta})
+
         answered = event.wait(timeout=APPROVAL_TIMEOUT)
         if not answered:
             task.queue.put({"type": "gate.timeout", "payload": {"gate_id": gate_id}})
             task.gates.pop(gate_id, None)
+            task.gate_meta.pop(gate_id, None)
             return False
         return task.answers.pop(gate_id, False)
 
@@ -150,6 +155,42 @@ def write_settings(payload: SettingsPayload) -> dict[str, bool]:
 
     save_app_config(config)
     return {"ok": True}
+
+
+def _distill_skill(provider_name: str, task: str, tools: list[str], output: str) -> None:
+    """Turn a successful run into a reusable skill. Best effort, never blocks."""
+    try:
+        provider = get_provider(provider_name)
+        response = provider.chat(
+            [
+                Message.system("你在整理可复用的操作经验。只输出要求的 markdown，不要多余的话。"),
+                Message.user(build_distill_prompt(task, tools, output)),
+            ]
+        )
+        parsed = parse_distilled(response.content)
+        if not parsed:
+            return
+        name, when, body = parsed
+        store = SkillStore(user_data_dir() / "skills")
+        store.save(name, when, body, tools)
+    except Exception:  # noqa: BLE001 - distillation must never break a conversation
+        return
+
+
+@app.get("/api/skills")
+def list_skills() -> list[dict[str, Any]]:
+    settings = load_settings()
+    store = SkillStore(user_data_dir() / "skills")
+    return [
+        {
+            "name": skill.name,
+            "when": skill.when,
+            "tools": skill.tools,
+            "uses": skill.uses,
+            "created": skill.created,
+        }
+        for skill in store.all()
+    ]
 
 
 @app.get("/api/sessions")
@@ -226,6 +267,7 @@ def start_chat(request: ChatRequest) -> dict[str, str]:
 
         settings = load_settings()
         settings.ensure_dirs()
+        skill_store = SkillStore(user_data_dir() / "skills")
 
         existing = None
         if request.session_id and SESSION_ID.match(request.session_id):
@@ -245,6 +287,7 @@ def start_chat(request: ChatRequest) -> dict[str, str]:
             log=log,
             approver=_make_approver(task),
             data_dir=settings.sessions_dir,
+            skills=skill_store,
         )
 
         try:
@@ -260,9 +303,18 @@ def start_chat(request: ChatRequest) -> dict[str, str]:
                         "tokens": result.tokens_in + result.tokens_out,
                         "stopped": result.stopped_reason,
                         "session_id": result.session_id,
+                        "skills_used": result.skills_used,
                     },
                 }
             )
+
+            # only bother distilling when the run was actually non-trivial
+            if result.turns >= 3 and result.tool_calls >= 2:
+                threading.Thread(
+                    target=_distill_skill,
+                    args=(provider_name, request.message, result.tools_used, result.output),
+                    daemon=True,
+                ).start()
         except Exception as exc:  # noqa: BLE001
             task.queue.put({"type": "error", "payload": {"message": f"{type(exc).__name__}: {exc}"}})
         finally:
@@ -297,6 +349,16 @@ def stream(task_id: str) -> StreamingResponse:
     )
 
 
+@app.get("/api/gates")
+def pending_gates() -> list[dict[str, Any]]:
+    """Approvals still waiting. Lets a reloaded page recover its prompt."""
+    items: list[dict[str, Any]] = []
+    for task_id, task in TASKS.items():
+        for meta in task.gate_meta.values():
+            items.append({**meta, "task_id": task_id})
+    return items
+
+
 class Approval(BaseModel):
     gate_id: str
     allow: bool
@@ -307,6 +369,7 @@ def approve(request: Approval) -> dict[str, bool]:
     for task in TASKS.values():
         if request.gate_id in task.gates:
             task.answers[request.gate_id] = request.allow
+            task.gate_meta.pop(request.gate_id, None)
             task.gates.pop(request.gate_id).set()
             return {"ok": True}
     return {"ok": False}
