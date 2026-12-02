@@ -1,0 +1,14 @@
+{
+  "name": "sagent-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Sagent desktop client",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^33.2.0"
+  }
+}

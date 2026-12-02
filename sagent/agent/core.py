@@ -66,8 +66,10 @@ class Agent:
 
         if fresh:
             session.messages.append(Message.system(self.config.system_prompt))
-            session.messages.append(Message.user(task))
             self.log.append(session.id, EventType.SESSION_STARTED, task=task)
+
+        # appended on every run, so continuing a session keeps its history
+        session.messages.append(Message.user(task))
 
         tool_calls_made = 0
         stopped = "max_turns"

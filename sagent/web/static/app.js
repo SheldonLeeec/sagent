@@ -1,26 +1,36 @@
 const $ = (sel) => document.querySelector(sel);
 
 const thread = $("#thread");
-const emptyState = $("#empty");
+const sessionList = $("#sessionList");
 const input = $("#input");
 const sendBtn = $("#send");
 const providerSelect = $("#provider");
 const statusEl = $("#status");
 const metricsEl = $("#metrics");
+const chatTitle = $("#chatTitle");
 
 let busy = false;
 let source = null;
 let pendingTools = [];
 let typingEl = null;
 let totals = { tokens: 0, tools: 0, turns: 0 };
+let currentSession = null;
+let currentTitle = "新对话";
+let lastUserText = "";
 
-const initialEmptyHTML = emptyState ? emptyState.outerHTML : "";
+const EMPTY_HTML = thread.innerHTML;
+
+/* ------------------------------------------------------------- desktop壳 */
+
+const desktop = window.sagentDesktop;
+if (desktop) {
+  document.body.classList.add("desktop");
+  $("#tbMin").addEventListener("click", () => desktop.minimize());
+  $("#tbMax").addEventListener("click", () => desktop.maximize());
+  $("#tbClose").addEventListener("click", () => desktop.close());
+}
 
 /* ------------------------------------------------------------------ utils */
-
-function hideEmpty() {
-  if (emptyState && emptyState.parentNode) emptyState.remove();
-}
 
 function scrollDown() {
   thread.scrollTop = thread.scrollHeight;
@@ -41,14 +51,96 @@ function setBusy(value) {
 function updateMetrics() {
   const parts = [];
   if (totals.tokens) parts.push(`${totals.tokens.toLocaleString()} tokens`);
-  if (totals.tools) parts.push(`${totals.tools} 次工具调用`);
+  if (totals.tools) parts.push(`${totals.tools} 次工具`);
   if (totals.turns) parts.push(`${totals.turns} 轮`);
   metricsEl.textContent = parts.join(" · ");
 }
 
 function autoGrow() {
   input.style.height = "auto";
-  input.style.height = Math.min(input.scrollHeight, 180) + "px";
+  input.style.height = Math.min(input.scrollHeight, 160) + "px";
+}
+
+function timeAgo(ts) {
+  const d = new Date(ts * 1000);
+  const now = new Date();
+  const sameDay = d.toDateString() === now.toDateString();
+  if (sameDay) {
+    return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  }
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (d.toDateString() === yesterday.toDateString()) return "昨天";
+  return `${d.getMonth() + 1}/${d.getDate()}`;
+}
+
+/* --------------------------------------------------------------- sessions */
+
+async function refreshSessions() {
+  try {
+    const response = await fetch("/api/sessions");
+    if (!response.ok) return;
+    renderSessions(await response.json());
+  } catch (err) {
+    /* sidebar is optional; ignore */
+  }
+}
+
+function renderSessions(items) {
+  sessionList.innerHTML = "";
+  if (!items.length) {
+    const hint = document.createElement("div");
+    hint.className = "empty-list";
+    hint.textContent = "还没有对话记录";
+    sessionList.appendChild(hint);
+    return;
+  }
+
+  items.forEach((item) => {
+    const row = document.createElement("div");
+    row.className = "session" + (item.id === currentSession ? " active" : "");
+
+    const title = document.createElement("div");
+    title.className = "s-title";
+    title.textContent = item.title;
+
+    const meta = document.createElement("div");
+    meta.className = "s-meta";
+    meta.textContent = `${item.turns || 0} 轮 · ${timeAgo(item.mtime)}`;
+
+    row.appendChild(title);
+    row.appendChild(meta);
+    row.addEventListener("click", () => openSession(item.id));
+    sessionList.appendChild(row);
+  });
+}
+
+async function openSession(id) {
+  if (busy) return;
+  try {
+    const response = await fetch(`/api/sessions/${id}`);
+    if (!response.ok) return;
+    const data = await response.json();
+
+    currentSession = id;
+    const firstUser = data.messages.find((m) => m.role === "user");
+    currentTitle = firstUser ? firstUser.content.slice(0, 32) : "对话";
+    chatTitle.textContent = currentTitle;
+
+    thread.innerHTML = "";
+    totals = { tokens: 0, tools: 0, turns: data.turns || 0 };
+    updateMetrics();
+
+    data.messages.forEach((m) => {
+      if (m.role === "user") addUser(m.content);
+      else addAssistant(m.content);
+    });
+
+    refreshSessions();
+    scrollDown();
+  } catch (err) {
+    /* ignore */
+  }
 }
 
 /* --------------------------------------------------------------- messages */
@@ -94,15 +186,18 @@ function addAssistant(text, meta) {
 function addError(text) {
   const msg = document.createElement("div");
   msg.className = "msg assistant";
+
   const avatar = document.createElement("div");
   avatar.className = "avatar";
   avatar.textContent = "!";
   avatar.style.background = "#3a1f22";
-  avatar.style.color = "#e26565";
+  avatar.style.color = "#e06565";
+
   const bubble = document.createElement("div");
   bubble.className = "bubble";
-  bubble.style.color = "#e8a5a5";
+  bubble.style.color = "#e3a1a1";
   bubble.textContent = text;
+
   msg.appendChild(avatar);
   msg.appendChild(bubble);
   thread.appendChild(msg);
@@ -113,8 +208,20 @@ function showTyping() {
   removeTyping();
   typingEl = document.createElement("div");
   typingEl.className = "msg assistant";
-  typingEl.innerHTML =
-    '<div class="avatar">S</div><div class="bubble"><div class="dots"><i></i><i></i><i></i></div></div>';
+
+  const avatar = document.createElement("div");
+  avatar.className = "avatar";
+  avatar.textContent = "S";
+
+  const bubble = document.createElement("div");
+  bubble.className = "bubble";
+  const dots = document.createElement("div");
+  dots.className = "dots";
+  dots.innerHTML = "<i></i><i></i><i></i>";
+  bubble.appendChild(dots);
+
+  typingEl.appendChild(avatar);
+  typingEl.appendChild(bubble);
   thread.appendChild(typingEl);
   scrollDown();
 }
@@ -131,8 +238,7 @@ function argSummary(args) {
   const keys = Object.keys(args);
   if (!keys.length) return "";
   const value = String(args[keys[0]] ?? "");
-  const short = value.length > 70 ? value.slice(0, 70) + "…" : value;
-  return `${keys[0]}=${short}`;
+  return `${keys[0]}=${value.length > 64 ? value.slice(0, 64) + "…" : value}`;
 }
 
 function addToolCard(name, args, risk) {
@@ -198,29 +304,32 @@ function addToolCard(name, args, risk) {
 function finishToolCard(entry, ok, payload) {
   if (!entry) return;
   entry.spinner.remove();
+
   const mark = document.createElement("div");
   mark.className = ok ? "tick" : "cross";
   mark.textContent = ok ? "✓" : "✕";
   entry.card.querySelector(".tool-head").prepend(mark);
 
-  const duration = payload.duration_ms ? `${payload.duration_ms} ms` : ok ? "完成" : "失败";
-  entry.stateEl.textContent = duration;
+  entry.stateEl.textContent = payload.duration_ms
+    ? `${payload.duration_ms} ms`
+    : ok
+      ? "完成"
+      : "失败";
 
   const label = document.createElement("div");
   label.className = "tool-label";
   label.textContent = ok ? "输出" : "错误";
+
   const pre = document.createElement("pre");
-  pre.style.color = ok ? "#9aa3b2" : "#e08b8b";
-  pre.textContent = ok
-    ? payload.output_preview || "(无输出)"
-    : payload.error || "未知错误";
+  pre.style.color = ok ? "#9aa3b2" : "#dd8a8a";
+  pre.textContent = ok ? payload.output_preview || "(无输出)" : payload.error || "未知错误";
+
   entry.body.appendChild(label);
   entry.body.appendChild(pre);
-
   if (!ok) entry.card.classList.add("open");
 }
 
-/* ---------------------------------------------------------------- approval */
+/* --------------------------------------------------------------- approval */
 
 function addGate(payload) {
   const wrap = document.createElement("div");
@@ -235,8 +344,7 @@ function addGate(payload) {
 
   const cmd = document.createElement("div");
   cmd.className = "gate-cmd";
-  cmd.textContent =
-    payload.tool + "\n" + JSON.stringify(payload.args || {}, null, 2);
+  cmd.textContent = payload.tool + "\n" + JSON.stringify(payload.args || {}, null, 2);
 
   const actions = document.createElement("div");
   actions.className = "gate-actions";
@@ -268,7 +376,7 @@ function addGate(payload) {
         body: JSON.stringify({ gate_id: payload.gate_id, allow: value }),
       });
     } catch (err) {
-      /* the agent side will time out and deny */
+      /* agent侧会超时拒绝 */
     }
     const note = document.createElement("div");
     note.className = "gate-resolved " + (value ? "ok" : "no");
@@ -280,7 +388,7 @@ function addGate(payload) {
   deny.addEventListener("click", () => resolve(false));
 }
 
-/* ------------------------------------------------------------------ stream */
+/* ----------------------------------------------------------------- stream */
 
 function handle(payload) {
   switch (payload.type) {
@@ -311,7 +419,8 @@ function handle(payload) {
       const name = payload.payload.tool;
       const index = pendingTools.findIndex((item) => item.name === name);
       if (index >= 0) {
-        finishToolCard(pendingTools[index].entry, payload.type === "tool.completed", payload.payload);
+        const ok = payload.type === "tool.completed";
+        finishToolCard(pendingTools[index].entry, ok, payload.payload);
         pendingTools.splice(index, 1);
       }
       break;
@@ -332,15 +441,23 @@ function handle(payload) {
       totals.turns += p.turns || 0;
       totals.tokens = Math.max(totals.tokens, p.tokens || 0);
       updateMetrics();
+
       const meta = [
         `${p.turns} 轮`,
         `${p.tool_calls} 次工具`,
         `${(p.tokens || 0).toLocaleString()} tokens`,
-        p.stopped === "completed" ? "" : `停止原因：${p.stopped}`,
+        p.stopped === "completed" ? "" : `停止：${p.stopped}`,
       ]
         .filter(Boolean)
         .join(" · ");
       addAssistant(p.output, meta);
+
+      if (p.session_id) currentSession = p.session_id;
+      if (currentTitle === "新对话" && lastUserText) {
+        currentTitle = lastUserText.slice(0, 32);
+        chatTitle.textContent = currentTitle;
+      }
+      refreshSessions();
       break;
     }
 
@@ -365,7 +482,9 @@ async function send() {
   const text = input.value.trim();
   if (!text || busy) return;
 
-  hideEmpty();
+  if (thread.querySelector("#empty")) thread.innerHTML = "";
+
+  lastUserText = text;
   addUser(text);
   input.value = "";
   autoGrow();
@@ -376,7 +495,11 @@ async function send() {
     const response = await fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message: text, provider: providerSelect.value }),
+      body: JSON.stringify({
+        message: text,
+        provider: providerSelect.value,
+        session_id: currentSession,
+      }),
     });
     const data = await response.json();
 
@@ -390,15 +513,14 @@ async function send() {
     };
   } catch (err) {
     removeTyping();
-    addError("无法连接本地服务，确认 sagent serve 还在运行。");
+    addError("连不上本地服务，确认后端还在运行。");
     setBusy(false);
   }
 }
 
-/* ------------------------------------------------------------------ events */
+/* ----------------------------------------------------------------- events */
 
 sendBtn.addEventListener("click", send);
-
 input.addEventListener("input", autoGrow);
 
 input.addEventListener("keydown", (event) => {
@@ -421,17 +543,22 @@ $("#newChat").addEventListener("click", () => {
     source.close();
     source = null;
   }
-  thread.innerHTML = initialEmptyHTML;
+  currentSession = null;
+  currentTitle = "新对话";
+  chatTitle.textContent = "新对话";
+  thread.innerHTML = EMPTY_HTML;
   pendingTools = [];
   typingEl = null;
   totals = { tokens: 0, tools: 0, turns: 0 };
   updateMetrics();
-  setBusy(false);
   metricsEl.textContent = "";
+  setBusy(false);
   input.value = "";
   autoGrow();
+  refreshSessions();
   input.focus();
 });
 
 updateMetrics();
+refreshSessions();
 input.focus();

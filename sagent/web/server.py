@@ -9,17 +9,19 @@ from __future__ import annotations
 
 import json
 import queue
+import re
 import threading
 import uuid
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from ..agent.core import Agent, AgentConfig
+from ..agent.session import Session
 from ..config import load_dotenv, load_settings
 from ..events import Event, EventLog
 from ..providers import get_provider
@@ -28,6 +30,7 @@ from ..tools.registry import ToolSpec
 
 STATIC_DIR = Path(__file__).parent / "static"
 APPROVAL_TIMEOUT = 300
+SESSION_ID = re.compile(r"^s_[0-9a-f]{8}$")
 
 app = FastAPI(title="Sagent", docs_url=None, redoc_url=None)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -93,9 +96,61 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
+@app.get("/api/sessions")
+def list_sessions() -> list[dict[str, Any]]:
+    """Recent conversations, newest first. Titles come from the first user message."""
+    settings = load_settings()
+    if not settings.sessions_dir.exists():
+        return []
+
+    files = sorted(
+        settings.sessions_dir.glob("s_*.json"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )[:40]
+
+    items: list[dict[str, Any]] = []
+    for path in files:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        messages = data.get("messages") or []
+        first = next((m.get("content", "") for m in messages if m.get("role") == "user"), "")
+        items.append(
+            {
+                "id": data.get("id", path.stem),
+                "title": (first or "未命名对话")[:48],
+                "turns": data.get("turns", 0),
+                "mtime": path.stat().st_mtime,
+            }
+        )
+    return items
+
+
+@app.get("/api/sessions/{session_id}")
+def read_session(session_id: str) -> dict[str, Any]:
+    if not SESSION_ID.match(session_id):
+        raise HTTPException(status_code=400, detail="bad session id")
+
+    settings = load_settings()
+    path = settings.sessions_dir / f"{session_id}.json"
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="session not found")
+
+    data = json.loads(path.read_text(encoding="utf-8"))
+    messages = [
+        {"role": m.get("role"), "content": m.get("content", "")}
+        for m in data.get("messages", [])
+        if m.get("role") in ("user", "assistant") and m.get("content")
+    ]
+    return {"id": data.get("id"), "turns": data.get("turns", 0), "messages": messages}
+
+
 class ChatRequest(BaseModel):
     message: str
     provider: str = "mock"
+    session_id: str | None = None
 
 
 @app.post("/api/chat")
@@ -115,6 +170,12 @@ def start_chat(request: ChatRequest) -> dict[str, str]:
         settings = load_settings()
         settings.ensure_dirs()
 
+        existing = None
+        if request.session_id and SESSION_ID.match(request.session_id):
+            path = settings.sessions_dir / f"{request.session_id}.json"
+            if path.exists():
+                existing = Session.load(path)
+
         log = EventLog(
             settings.data_dir / "events.jsonl",
             on_event=lambda event: task.queue.put(_to_client(event)),
@@ -130,7 +191,7 @@ def start_chat(request: ChatRequest) -> dict[str, str]:
         )
 
         try:
-            result = agent.run(request.message)
+            result = agent.run(request.message, existing)
             task.session_id = result.session_id
             task.queue.put(
                 {
