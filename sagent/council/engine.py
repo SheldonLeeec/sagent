@@ -304,6 +304,31 @@ class CouncilEngine:
         )
         return subgoals, 1
 
+    def _make_agent(self, seat, tools=None, system_extra: str = "") -> Agent:
+        return Agent(
+            config=AgentConfig(
+                name=seat.name,
+                model=seat.model,
+                system_prompt=SEAT_SYSTEM.format(
+                    seat_id=seat.id,
+                    name=seat.name,
+                    persona=seat.persona,
+                    contract=seat.output_contract or "无",
+                )
+                + system_extra,
+                tools=seat.tools if tools is None else tools,
+                max_turns=6,
+                max_tool_calls=4,
+                max_tokens=seat.max_tokens_per_turn,
+            ),
+            provider=self.provider_factory(seat),
+            registry=self.registry,
+            workspace=self.spec.workspace,
+            log=self.store.log,
+            approver=self.approver,
+            data_dir=self.store.dir / "sessions",
+        )
+
     def _speak(self, agenda: Agenda, round_no: int) -> list[TurnRecord]:
         turns: list[TurnRecord] = []
 
@@ -320,37 +345,15 @@ class CouncilEngine:
                 name=seat.name,
             )
 
-            provider = self.provider_factory(seat)
-            agent = Agent(
-                config=AgentConfig(
-                    name=seat.name,
-                    model=seat.model,
-                    system_prompt=SEAT_SYSTEM.format(
-                        seat_id=seat.id,
-                        name=seat.name,
-                        persona=seat.persona,
-                        contract=seat.output_contract or "无",
-                    ),
-                    tools=seat.tools,
-                    max_turns=6,
-                    max_tool_calls=4,
-                    max_tokens=seat.max_tokens_per_turn,
-                ),
-                provider=provider,
-                registry=self.registry,
-                workspace=self.spec.workspace,
-                log=self.store.log,
-                approver=self.approver,
-                data_dir=self.store.dir / "sessions",
-            )
+            prompt = self._seat_prompt(agenda, assignment.question)
+            agent = self._make_agent(seat)
             session = Session()
-            result = agent.run(self._seat_prompt(agenda, assignment.question), session)
+            result = agent.run(prompt, session)
             tokens = result.tokens_in + result.tokens_out
             proposal = parse_proposal(result.output, seat.id)
 
+            # second attempt — same session, tools off, demand the JSON
             if not proposal.claim:
-                # the model spent its turns reading files and never closed with
-                # the JSON. Ask once, explicitly, on the same session.
                 followup = agent.run(
                     "停止调用工具。基于你刚才看到的内容，立刻只输出那个 JSON 对象。",
                     session,
@@ -358,6 +361,24 @@ class CouncilEngine:
                 tokens += followup.tokens_in + followup.tokens_out
                 result = followup
                 proposal = parse_proposal(followup.output, seat.id)
+
+            # last resort — a fresh agent with no tools at all. If it still
+            # says nothing, the seat genuinely has nothing to contribute and
+            # the room will record that honestly instead of faking a claim.
+            if not proposal.claim:
+                bare = self._make_agent(
+                    seat,
+                    tools=[],
+                    system_extra="\n\n你这次不能调用任何工具。直接依据已知信息给出判断。",
+                )
+                retry = bare.run(
+                    prompt + "\n\n提醒：你无法再查看文件，请直接输出那个 JSON。",
+                    None,
+                )
+                tokens += retry.tokens_in + retry.tokens_out
+                if retry.output.strip():
+                    result = retry
+                    proposal = parse_proposal(retry.output, seat.id)
 
             self._tokens += tokens
             turn = TurnRecord(seat_id=seat.id, proposal=proposal)

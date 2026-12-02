@@ -46,9 +46,10 @@ class RuleHost:
 
     def agenda(self, spec: RoomSpec, subgoals: list[Subgoal], round_no: int) -> Agenda:
         current = next((s for s in subgoals if not s.done), subgoals[-1])
-        seats = spec.seats
-        start = (round_no - 1) % len(seats)
-        picked = [seats[(start + i) % len(seats)] for i in range(min(2, len(seats)))]
+
+        # everyone at the table gets to speak. Rotating two per round made the
+        # room feel broken: you seat three people and one never talks.
+        picked = list(spec.seats)[:4]
 
         assignments = [
             Assignment(

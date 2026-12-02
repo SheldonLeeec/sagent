@@ -44,7 +44,7 @@ class SeatSpec(BaseModel):
     tools: list[str] = Field(default_factory=list)
     write_scope: str | None = None
     output_contract: str | None = None
-    max_tokens_per_turn: int = 4000
+    max_tokens_per_turn: int = 8000
     # optional reference to a saved role; expanded before the room runs
     role_id: str | None = None
     # when set, the saved role's persona/tools replace the inline ones
