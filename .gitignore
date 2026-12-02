@@ -8,11 +8,8 @@
 secrets/
 config.local.*
 
-# ---- 运行时数据（会议室的产物、快照、日志不进版本库）----
-.sagent/rooms/
-.sagent/sessions/
-.sagent/snapshots/
-.sagent/*.log
+# ---- 运行时数据（房间、会话、事件流、快照都不进版本库）----
+.sagent/
 *.log
 logs/
 
