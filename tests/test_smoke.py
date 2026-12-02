@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
 
 from sagent.council.demo import build_demo
 from sagent.council.engine import CouncilEngine

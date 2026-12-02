@@ -11,7 +11,7 @@ import json
 import queue
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
@@ -37,29 +37,65 @@ def start_chat(request: ChatRequest) -> dict[str, str]:
     return {"task_id": task_id}
 
 
+def _sse(item: dict[str, Any]) -> str:
+    data = json.dumps(item, ensure_ascii=False, default=str)
+    return f"id: {item.get('seq', 0)}\ndata: {data}\n\n"
+
+
 @router.get("/api/stream/{task_id}")
-def stream(task_id: str) -> StreamingResponse:
+def stream(task_id: str, request: Request, since: int = 0) -> StreamingResponse:
     task = runtime.TASKS.get(task_id)
+
+    cursor = since
+    header = request.headers.get("last-event-id")
+    if header and header.strip().isdigit():
+        cursor = int(header.strip())
 
     def generate():
         if task is None:
             yield 'data: {"type":"error","payload":{"message":"unknown task"}}\n\n'
             return
-        while True:
-            try:
-                item = task.queue.get(timeout=SSE_KEEPALIVE_SECONDS)
-            except queue.Empty:
-                yield ": keep-alive\n\n"
-                continue
-            yield "data: " + json.dumps(item, ensure_ascii=False, default=str) + "\n\n"
-            if item.get("type") == "done":
-                break
+
+        backlog, channel, finished = task.subscribe(cursor)
+        try:
+            for item in backlog:
+                yield _sse(item)
+            if finished:
+                return
+
+            while True:
+                try:
+                    item = channel.get(timeout=SSE_KEEPALIVE_SECONDS)
+                except queue.Empty:
+                    yield ": keep-alive\n\n"
+                    continue
+                yield _sse(item)
+                if item.get("type") == "done":
+                    return
+        finally:
+            task.unsubscribe(channel)
 
     return StreamingResponse(
         generate(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@router.get("/api/tasks/{task_id}")
+def task_state(task_id: str, since: int = 0) -> dict[str, Any]:
+    """Full state of a task, for clients that connect late or reconnect."""
+    task = runtime.TASKS.get(task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="task not found")
+    events, done = task.snapshot(since)
+    return {
+        "task_id": task_id,
+        "done": done,
+        "session_id": task.session_id,
+        "events": events,
+        "pending_gates": task.pending_gates(),
+    }
 
 
 # ------------------------------------------------------------------- council

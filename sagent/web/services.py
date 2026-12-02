@@ -52,13 +52,14 @@ def start_conversation(message: str, provider_name: str | None, session_id: str 
     return task_id
 
 
-def _to_client(event: Event) -> dict[str, Any]:
-    return {
-        "type": event.type.value,
-        "payload": event.payload,
-        "tokens_in": event.tokens_in,
-        "tokens_out": event.tokens_out,
-    }
+def _forward(task: "runtime.Task", event: Event) -> None:
+    """EventLog -> Task stream. Sequence numbers are assigned by the task."""
+    task.emit(
+        event.type.value,
+        event.payload,
+        tokens_in=event.tokens_in,
+        tokens_out=event.tokens_out,
+    )
 
 
 def _run_conversation(
@@ -86,7 +87,7 @@ def _run_conversation(
 
     log = EventLog(
         settings.data_dir / "events.jsonl",
-        on_event=lambda event: task.queue.put(_to_client(event)),
+        on_event=lambda event: _forward(task, event),
     )
     agent = Agent(
         config=AgentConfig(model=resolved),
@@ -114,8 +115,11 @@ def _run_conversation(
                 "skills_used": result.skills_used,
             },
         )
+        # only a run that actually finished counts as a learned skill;
+        # a budget-exhausted attempt is not a success to imitate
         if (
-            result.turns >= MIN_TURNS_TO_DISTILL
+            result.stopped_reason == "completed"
+            and result.turns >= MIN_TURNS_TO_DISTILL
             and result.tool_calls >= MIN_TOOLS_TO_DISTILL
         ):
             threading.Thread(
@@ -168,8 +172,9 @@ def _run_council(task: runtime.Task, objective: str, provider_name: str | None) 
             spec=spec,
             registry=build_default_registry(),
             provider_factory=factory,
+            approver=task.make_approver(),
             root=settings.rooms_dir,
-            on_event=lambda event: task.queue.put(_to_client(event)),
+            on_event=lambda event: _forward(task, event),
         )
         result = engine.run()
         task.emit(
@@ -231,8 +236,9 @@ def _run_flow(task: runtime.Task, objective: str, provider_name: str | None) -> 
             spec=spec,
             registry=build_default_registry(),
             provider_factory=factory,
+            approver=task.make_approver(),
             root=settings.data_dir / "flows",
-            on_event=lambda event: task.queue.put(_to_client(event)),
+            on_event=lambda event: _forward(task, event),
         )
         result = engine.run()
         task.emit(

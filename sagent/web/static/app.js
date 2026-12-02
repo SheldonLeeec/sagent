@@ -331,7 +331,9 @@ function finishToolCard(entry, ok, payload) {
 
 /* --------------------------------------------------------------- approval */
 
-function addGate(payload) {
+function addGate(payload, target) {
+  const host = target || thread;
+
   const wrap = document.createElement("div");
   wrap.className = "gate";
 
@@ -363,8 +365,8 @@ function addGate(payload) {
   inner.appendChild(cmd);
   inner.appendChild(actions);
   wrap.appendChild(inner);
-  thread.appendChild(wrap);
-  scrollDown();
+  host.appendChild(wrap);
+  host.scrollTop = host.scrollHeight;
 
   const resolve = async (value) => {
     allow.disabled = true;
@@ -864,6 +866,18 @@ function handleCouncil(payload) {
   const p = payload.payload || {};
 
   switch (payload.type) {
+    case "gate.requested":
+      addGate(p, $("#councilBody"));
+      break;
+
+    case "gate.timeout":
+      councilNote("审批超时，已按拒绝处理", "#e3a1a1");
+      break;
+
+    case "police.tripped":
+      councilNote("巡警拦截：" + (p.reason || p.guard || ""), "#dfa445");
+      break;
+
     case "room.created":
       $("#councilMeta").textContent = "运行中";
       break;
@@ -1031,6 +1045,18 @@ function handleFlow(payload) {
   const p = payload.payload || {};
 
   switch (payload.type) {
+    case "gate.requested":
+      addGate(p, $("#flowBody"));
+      break;
+
+    case "gate.timeout":
+      $("#flowMeta").textContent = "审批超时，已按拒绝处理";
+      break;
+
+    case "police.tripped":
+      $("#flowMeta").textContent = "巡警拦截：" + (p.reason || p.guard || "");
+      break;
+
     case "flow.started":
       $("#flowMeta").textContent = "运行中";
       break;
