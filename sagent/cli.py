@@ -10,12 +10,12 @@ from rich.console import Console
 from rich.table import Table
 
 from .agent.core import Agent, AgentConfig
-from .config import load_settings
+from .config import load_dotenv, load_settings
 from .council.demo import build_demo
 from .council.engine import CouncilEngine
 from .council.models import RoomSpec
 from .council.validators import validate_room
-from .providers.base import ChatResponse
+from .providers import ProviderError, get_provider
 from .providers.mock import MockProvider
 from .tools.builtin import build_default_registry
 
@@ -26,19 +26,31 @@ app.add_typer(council_app, name="council")
 console = Console()
 
 
+@app.callback()
+def _bootstrap() -> None:
+    """Load .env before any command runs."""
+    load_dotenv()
+
+
 @app.command()
 def chat(
     task: str = typer.Argument(..., help="One instruction for the agent."),
-    model: str = typer.Option("mock", help="Provider name."),
+    model: str = typer.Option("mock", help="Provider: mock / deepseek / openai / moonshot."),
 ) -> None:
     """Run a single agent on one task."""
     settings = load_settings()
     settings.ensure_dirs()
 
+    try:
+        provider = get_provider(model)
+    except (ProviderError, ValueError) as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
     registry = build_default_registry()
     agent = Agent(
         config=AgentConfig(model=model),
-        provider=MockProvider(),
+        provider=provider,
         registry=registry,
         workspace=settings.workspace,
         data_dir=settings.sessions_dir,
@@ -53,21 +65,33 @@ def chat(
 
 
 @council_app.command("demo")
-def council_demo() -> None:
-    """Run the scripted demo room (no model calls, no cost)."""
+def council_demo(
+    provider: str = typer.Option("mock", "--provider", help="mock / deepseek / openai / moonshot"),
+) -> None:
+    """Run the demo room. mock = scripted and free; a real provider costs money."""
     settings = load_settings()
     settings.ensure_dirs()
 
     spec, scripts = build_demo(settings.workspace)
 
-    # one provider per seat, reused across rounds — otherwise every seat
-    # replays its first line and the room looks busier than it is
-    providers = {
-        seat.id: MockProvider(script=list(scripts.get(seat.id, []))) for seat in spec.seats
-    }
+    if provider == "mock":
+        # one provider per seat, reused across rounds — otherwise every seat
+        # replays its first line and the room looks busier than it is
+        providers = {
+            seat.id: MockProvider(script=list(scripts.get(seat.id, []))) for seat in spec.seats
+        }
 
-    def factory(seat) -> MockProvider:
-        return providers[seat.id]
+        def factory(seat) -> MockProvider:
+            return providers[seat.id]
+    else:
+        try:
+            get_provider(provider)
+        except (ProviderError, ValueError) as exc:
+            console.print(f"[red]{exc}[/red]")
+            raise typer.Exit(code=1) from exc
+
+        def factory(seat):  # noqa: ANN001
+            return get_provider(provider)
 
     engine = CouncilEngine(
         spec=spec,
