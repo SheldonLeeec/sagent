@@ -1,0 +1,448 @@
+"""The council engine — a state machine, not a chat room.
+
+    OPENING -> ( AGENDA -> SPEAK -> DECIDE -> ACT -> VERIFY ) x N -> CLOSE
+
+Two rules do most of the work:
+  * one agenda item per round, phrased as a single question
+  * progress only counts when an artifact actually changed
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+from ..agent.core import Agent, AgentConfig
+from ..events import EventType
+from ..providers.base import Provider
+from ..tools.registry import Approver, RiskLevel, ToolContext, ToolRegistry
+from .host import HostPolicy, RuleHost
+from .models import (
+    Action,
+    ActionOutcome,
+    Agenda,
+    Decision,
+    Progress,
+    RoomResult,
+    RoomSpec,
+    RoomState,
+    RoundRecord,
+    Subgoal,
+    TurnRecord,
+)
+from .store import RoomStore
+from .validators import assert_valid
+
+SEAT_SYSTEM = """你是会议室里的一个席位：{seat_id}（{name}）。
+
+你的人格设定：{persona}
+
+输出规则：
+1. 只输出一个 JSON 对象。不要 Markdown 代码块，不要任何解释性文字。
+2. 字段固定为：claim, evidence, risks, next_step, confidence, need_tool
+3. evidence 必须是具体可核对的东西：文件路径、行号、命令输出、测试结果。
+   禁止「根据经验」「一般来说」「应该可以」这类表述。
+4. confidence 是 0-100 的整数。
+5. 你不参与裁决，只提供事实和判断。
+
+附加要求：{contract}
+"""
+
+_JSON_BLOCK = re.compile(r"\{.*\}", re.S)
+_ALLOWED_FIELDS = {"claim", "evidence", "risks", "next_step", "confidence", "need_tool"}
+
+
+def parse_proposal(text: str, seat_id: str):
+    from .models import Proposal
+
+    match = _JSON_BLOCK.search(text or "")
+    if not match:
+        return Proposal(seat_id=seat_id)
+    try:
+        data = json.loads(match.group(0))
+    except json.JSONDecodeError:
+        return Proposal(seat_id=seat_id)
+    if not isinstance(data, dict):
+        return Proposal(seat_id=seat_id)
+    clean = {k: v for k, v in data.items() if k in _ALLOWED_FIELDS}
+    try:
+        return Proposal(seat_id=seat_id, **clean)
+    except Exception:  # noqa: BLE001 - a malformed proposal is just an empty one
+        return Proposal(seat_id=seat_id)
+
+
+class CouncilEngine:
+    def __init__(
+        self,
+        spec: RoomSpec,
+        registry: ToolRegistry,
+        provider_factory: Callable[[object], Provider],
+        approver: Approver | None = None,
+        root: Path | None = None,
+        host: HostPolicy | None = None,
+    ) -> None:
+        assert_valid(spec)
+        self.spec = spec
+        self.registry = registry
+        self.provider_factory = provider_factory
+        self.approver = approver
+        self.host = host or RuleHost()
+        self.root = root or (spec.workspace / ".sagent" / "rooms")
+        self.store = RoomStore(self.root, spec.room_id)
+        self.ctx = ToolContext(workspace=spec.workspace)
+
+        self._tokens = 0
+        self._credits = 0
+        self._stagnant = 0
+
+    # ------------------------------------------------------------------ run
+
+    def run(self, resume: bool = False) -> RoomResult:
+        started = time.monotonic()
+        log = self.store.log
+        log.resume()
+
+        self.store.save_spec(self.spec)
+        subgoals, start_round = self._bootstrap(resume)
+
+        state = RoomState.AGENDA
+        stopped = "max_rounds"
+        rounds: list[RoundRecord] = []
+
+        for round_no in range(start_round, self.spec.budget.max_rounds + 1):
+            if all(s.done for s in subgoals):
+                stopped = "achieved"
+                break
+            if self._tokens >= self.spec.budget.max_tokens:
+                stopped = "tokens"
+                break
+            if time.monotonic() - started > self.spec.budget.max_minutes * 60:
+                stopped = "timeout"
+                break
+
+            before = self.store.snapshot()
+
+            state = RoomState.AGENDA
+            agenda = self.host.agenda(self.spec, subgoals, round_no)
+            log.append(
+                self.spec.room_id,
+                EventType.ROUND_STARTED,
+                round=round_no,
+                subgoal=agenda.subgoal_id,
+            )
+            log.append(
+                self.spec.room_id,
+                EventType.AGENDA_SET,
+                round=round_no,
+                question=agenda.question,
+                assignments=[a.seat_id for a in agenda.assignments],
+            )
+
+            state = RoomState.SPEAK
+            turns = self._speak(agenda, round_no)
+
+            state = RoomState.DECIDE
+            decision = self.host.decide(self.spec, agenda, turns, round_no)
+            log.append(
+                self.spec.room_id,
+                EventType.DECISION_MADE,
+                round=round_no,
+                adopted=decision.adopted_seat,
+                actions=len(decision.actions),
+            )
+
+            state = RoomState.ACT
+            outcomes = self._act(decision, round_no)
+
+            state = RoomState.VERIFY
+            after = self.store.snapshot()
+            changed = self.store.changed_files(before, after)
+            verified = self._verify(outcomes, changed)
+            progress = self._score(verified, changed)
+
+            if changed:
+                log.append(
+                    self.spec.room_id,
+                    EventType.ARTIFACT_CHANGED,
+                    round=round_no,
+                    files=changed,
+                )
+            log.append(
+                self.spec.room_id,
+                EventType.VERIFY_PASSED if verified else EventType.VERIFY_FAILED,
+                round=round_no,
+                files=changed,
+            )
+            log.append(
+                self.spec.room_id,
+                EventType.PROGRESS_SCORED,
+                round=round_no,
+                delta=progress.delta,
+                evidence_ref=progress.evidence_ref,
+                reason=progress.reason,
+            )
+
+            if verified:
+                for subgoal in subgoals:
+                    if subgoal.id == agenda.subgoal_id:
+                        subgoal.done = True
+                        subgoal.progress = 100
+
+            record = RoundRecord(
+                round=round_no,
+                state=state,
+                agenda=agenda,
+                turns=turns,
+                decision=decision,
+                outcomes=outcomes,
+                artifact_changed=bool(changed),
+                verified=verified,
+                progress=progress,
+            )
+            rounds.append(record)
+            self._checkpoint(round_no, subgoals, stopped="running")
+
+            self._stagnant = 0 if verified else self._stagnant + 1
+            if self._stagnant >= 2:
+                stopped = "stagnated"
+                log.append(self.spec.room_id, EventType.CIRCUIT_TRIPPED, reason="连续两轮无有效进展")
+                break
+        else:
+            stopped = "max_rounds"
+
+        if stopped == "max_rounds" and all(s.done for s in subgoals):
+            stopped = "achieved"
+
+        state = RoomState.CLOSE if stopped == "achieved" else RoomState.ABORTED
+        elapsed = time.monotonic() - started
+
+        result = RoomResult(
+            room_id=self.spec.room_id,
+            objective=self.spec.objective,
+            achieved=stopped == "achieved",
+            subgoals=subgoals,
+            rounds=rounds,
+            tokens_in=self._tokens,
+            tokens_out=0,
+            credits=self._credits,
+            elapsed_seconds=round(elapsed, 1),
+            stopped_reason=stopped,
+        )
+
+        report = self._build_report(result)
+        path = self.store.write_report(report)
+        result.report_path = str(path)
+
+        log.append(
+            self.spec.room_id,
+            EventType.ROOM_CLOSED if stopped == "achieved" else EventType.ROOM_ABORTED,
+            reason=stopped,
+            tokens=self._tokens,
+        )
+        self.store.save_checkpoint(
+            {
+                "round": rounds[-1].round if rounds else 0,
+                "subgoals": [s.model_dump() for s in subgoals],
+                "tokens": self._tokens,
+                "stopped": stopped,
+                # only a genuinely finished room is un-resumable;
+                # hitting the round/token limit is a pause, not an ending
+                "done": stopped == "achieved",
+            }
+        )
+        return result
+
+    # ------------------------------------------------------------- phases
+
+    def _bootstrap(self, resume: bool) -> tuple[list[Subgoal], int]:
+        log = self.store.log
+        if resume:
+            checkpoint = self.store.load_checkpoint()
+            if checkpoint and not checkpoint.get("done"):
+                subgoals = [Subgoal(**item) for item in checkpoint["subgoals"]]
+                self._tokens = int(checkpoint.get("tokens", 0))
+                start = int(checkpoint.get("round", 0)) + 1
+                log.append(self.spec.room_id, EventType.ROOM_CREATED, resumed_from=start - 1)
+                return subgoals, start
+
+        subgoals = self.host.plan(self.spec)
+        log.append(
+            self.spec.room_id,
+            EventType.ROOM_CREATED,
+            objective=self.spec.objective,
+            subgoals=[s.desc for s in subgoals],
+        )
+        return subgoals, 1
+
+    def _speak(self, agenda: Agenda, round_no: int) -> list[TurnRecord]:
+        turns: list[TurnRecord] = []
+        blackboard = self._blackboard()
+
+        for assignment in agenda.assignments:
+            seat = self.spec.seat(assignment.seat_id)
+            provider = self.provider_factory(seat)
+            agent = Agent(
+                config=AgentConfig(
+                    name=seat.name,
+                    model=seat.model,
+                    system_prompt=SEAT_SYSTEM.format(
+                        seat_id=seat.id,
+                        name=seat.name,
+                        persona=seat.persona,
+                        contract=seat.output_contract or "无",
+                    ),
+                    tools=seat.tools,
+                    max_turns=2,
+                    max_tokens=seat.max_tokens_per_turn,
+                ),
+                provider=provider,
+                registry=self.registry,
+                workspace=self.spec.workspace,
+                log=self.store.log,
+                approver=self.approver,
+                data_dir=self.store.dir / "sessions",
+            )
+            result = agent.run(self._seat_prompt(agenda, assignment.question), None)
+            self._tokens += result.tokens_in + result.tokens_out
+
+            proposal = parse_proposal(result.output, seat.id)
+            turn = TurnRecord(seat_id=seat.id, proposal=proposal)
+
+            if not proposal.has_concrete_evidence():
+                turn.rejected = True
+                turn.reject_reason = "证据不具体，需要文件路径/行号/命令输出/测试结果"
+                self.store.log.append(
+                    self.spec.room_id,
+                    EventType.TURN_REJECTED,
+                    round=round_no,
+                    seat=seat.id,
+                    reason=turn.reject_reason,
+                )
+            turns.append(turn)
+
+        return turns
+
+    def _act(self, decision: Decision, round_no: int) -> list[ActionOutcome]:
+        outcomes: list[ActionOutcome] = []
+        for action in decision.actions:
+            args = self._resolve_args(action)
+            result = self.registry.invoke(
+                action.tool,
+                args,
+                self.ctx,
+                allowed=None,
+                approver=self.approver,
+            )
+            outcomes.append(
+                ActionOutcome(
+                    action_id=action.id,
+                    ok=result.ok,
+                    output=result.output[:500],
+                    error=result.error,
+                    denied=result.denied,
+                )
+            )
+            self.store.log.append(
+                self.spec.room_id,
+                EventType.TOOL_COMPLETED if result.ok else EventType.TOOL_FAILED,
+                round=round_no,
+                tool=action.tool,
+                ok=result.ok,
+                error=result.error,
+            )
+        return outcomes
+
+    # ------------------------------------------------------------- checks
+
+    def _resolve_args(self, action: Action) -> dict:
+        """Artifacts belong to the room, not to the workspace root.
+
+        The host writes `artifacts/round_01.md`; that must land in
+        <room>/artifacts/, which is the only directory the verifier hashes.
+        """
+        args = dict(action.args)
+        if action.tool == "write_file" and "path" in args:
+            raw = Path(str(args["path"]))
+            if not raw.is_absolute():
+                args["path"] = str((self.store.artifacts / raw.name).resolve())
+        return args
+
+    def _verify(self, outcomes: list[ActionOutcome], changed: list[str]) -> bool:
+        if not outcomes:
+            return False
+        if not all(outcome.ok for outcome in outcomes):
+            return False
+        return bool(changed)
+
+    def _score(self, verified: bool, changed: list[str]) -> Progress:
+        """Sentiment-free scoring: no artifact change means no progress, full stop."""
+        if not changed:
+            return Progress(delta=0, reason="本轮 artifacts 目录没有变化")
+        if not verified:
+            return Progress(delta=0, evidence_ref=changed[0], reason="有产物但未通过验收")
+        return Progress(delta=25, evidence_ref=changed[0], reason="产出新文件并通过验收")
+
+    def _blackboard(self) -> str:
+        checkpoint = self.store.load_checkpoint() or {}
+        done = [s for s in checkpoint.get("subgoals", []) if s.get("done")]
+        if not done:
+            return ""
+        return "已完成：" + "；".join(s["desc"] for s in done)
+
+    def _seat_prompt(self, agenda: Agenda, question: str) -> str:
+        return (
+            f"总目标：{self.spec.objective}\n\n"
+            f"本轮议题：{agenda.question}\n"
+            f"需要你回答：{question}\n\n"
+            f"已知事实：\n{self._blackboard() or '（暂无）'}\n\n"
+            "请按 JSON 输出。"
+        )
+
+    def _checkpoint(self, round_no: int, subgoals: list[Subgoal], stopped: str) -> None:
+        self.store.save_checkpoint(
+            {
+                "round": round_no,
+                "subgoals": [s.model_dump() for s in subgoals],
+                "tokens": self._tokens,
+                "stopped": stopped,
+                "done": False,
+            }
+        )
+
+    # -------------------------------------------------------------- report
+
+    def _build_report(self, result: RoomResult) -> str:
+        lines = [
+            f"# 会议室报告：{result.objective}",
+            "",
+            f"结果：{'达成' if result.achieved else '未达成'}（{result.stopped_reason}）",
+            "",
+            "## 子目标",
+            "",
+            "| 子目标 | 状态 |",
+            "|---|---|",
+        ]
+        for subgoal in result.subgoals:
+            lines.append(f"| {subgoal.desc} | {'完成' if subgoal.done else '未完成'} |")
+
+        lines += ["", "## 每轮", "", "| 轮 | 议题 | 采纳 | 产物变化 | 进展 |", "|---|---|---|---|---|"]
+        for record in result.rounds:
+            question = record.agenda.question if record.agenda else "-"
+            changed = "是" if record.artifact_changed else "否"
+            lines.append(
+                f"| {record.round} | {question} | {record.decision.adopted_seat if record.decision else '-'} "
+                f"| {changed} | {record.progress.delta} |"
+            )
+
+        lines += [
+            "",
+            "## 成本",
+            "",
+            f"- 轮次：{len(result.rounds)}/{self.spec.budget.max_rounds}",
+            f"- tokens：{result.tokens_in}",
+            f"- 耗时：{result.elapsed_seconds}s",
+        ]
+        return "\n".join(lines) + "\n"

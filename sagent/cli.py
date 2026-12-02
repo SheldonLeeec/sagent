@@ -1,0 +1,162 @@
+"""Command line entry points."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import typer
+from rich.console import Console
+from rich.table import Table
+
+from .agent.core import Agent, AgentConfig
+from .config import load_settings
+from .council.demo import build_demo
+from .council.engine import CouncilEngine
+from .council.models import RoomSpec
+from .council.validators import validate_room
+from .providers.base import ChatResponse
+from .providers.mock import MockProvider
+from .tools.builtin import build_default_registry
+
+app = typer.Typer(help="Sagent — a self-hosted personal agent.", no_args_is_help=True)
+council_app = typer.Typer(help="Multi-agent meeting room.", no_args_is_help=True)
+app.add_typer(council_app, name="council")
+
+console = Console()
+
+
+@app.command()
+def chat(
+    task: str = typer.Argument(..., help="One instruction for the agent."),
+    model: str = typer.Option("mock", help="Provider name."),
+) -> None:
+    """Run a single agent on one task."""
+    settings = load_settings()
+    settings.ensure_dirs()
+
+    registry = build_default_registry()
+    agent = Agent(
+        config=AgentConfig(model=model),
+        provider=MockProvider(),
+        registry=registry,
+        workspace=settings.workspace,
+        data_dir=settings.sessions_dir,
+    )
+    result = agent.run(task)
+
+    console.print(result.output)
+    console.print(
+        f"[dim]turns={result.turns} tool_calls={result.tool_calls} "
+        f"tokens={result.tokens_in + result.tokens_out} stop={result.stopped_reason}[/dim]"
+    )
+
+
+@council_app.command("demo")
+def council_demo() -> None:
+    """Run the scripted demo room (no model calls, no cost)."""
+    settings = load_settings()
+    settings.ensure_dirs()
+
+    spec, scripts = build_demo(settings.workspace)
+
+    # one provider per seat, reused across rounds — otherwise every seat
+    # replays its first line and the room looks busier than it is
+    providers = {
+        seat.id: MockProvider(script=list(scripts.get(seat.id, []))) for seat in spec.seats
+    }
+
+    def factory(seat) -> MockProvider:
+        return providers[seat.id]
+
+    engine = CouncilEngine(
+        spec=spec,
+        registry=build_default_registry(),
+        provider_factory=factory,
+        root=settings.rooms_dir,
+    )
+    result = engine.run()
+    _print_result(result)
+
+
+@council_app.command("run")
+def council_run(
+    spec_path: Path = typer.Argument(..., help="Path to a room spec JSON."),
+    resume: bool = typer.Option(False, "--resume", help="Continue from checkpoint."),
+) -> None:
+    """Run a room described by a JSON file (mock provider)."""
+    settings = load_settings()
+    settings.ensure_dirs()
+
+    data = json.loads(spec_path.read_text(encoding="utf-8"))
+    data.setdefault("workspace", str(settings.workspace))
+    spec = RoomSpec(**data)
+
+    problems = validate_room(spec)
+    if problems:
+        console.print("[red]配置不合法：[/red]")
+        for problem in problems:
+            console.print(f"  - {problem}")
+        raise typer.Exit(code=1)
+
+    scripts: dict[str, list] = {}
+    for seat in spec.seats:
+        scripts[seat.id] = []
+
+    providers = {
+        seat.id: MockProvider(script=list(scripts.get(seat.id, []))) for seat in spec.seats
+    }
+
+    def factory(seat) -> MockProvider:
+        return providers[seat.id]
+
+    engine = CouncilEngine(
+        spec=spec,
+        registry=build_default_registry(),
+        provider_factory=factory,
+        root=settings.rooms_dir,
+    )
+    result = engine.run(resume=resume)
+    _print_result(result)
+
+
+def _print_result(result) -> None:
+    table = Table(title=f"会议室 {result.room_id}")
+    table.add_column("轮", justify="right")
+    table.add_column("议题", overflow="fold")
+    table.add_column("采纳")
+    table.add_column("产物")
+    table.add_column("进展", justify="right")
+
+    for record in result.rounds:
+        table.add_row(
+            str(record.round),
+            record.agenda.question if record.agenda else "-",
+            record.decision.adopted_seat if record.decision else "-",
+            "是" if record.artifact_changed else "否",
+            str(record.progress.delta),
+        )
+
+    console.print(table)
+    status = "[green]达成[/green]" if result.achieved else f"[yellow]未达成（{result.stopped_reason}）[/yellow]"
+    console.print(
+        f"{status}  轮次 {len(result.rounds)}   tokens {result.tokens_in}   "
+        f"耗时 {result.elapsed_seconds}s   报告 {result.report_path}"
+    )
+
+
+@council_app.command("validate")
+def council_validate(spec_path: Path = typer.Argument(...)) -> None:
+    """Check a room spec before spending anything on it."""
+    data = json.loads(spec_path.read_text(encoding="utf-8"))
+    spec = RoomSpec(**data)
+    problems = validate_room(spec)
+    if not problems:
+        console.print("[green]配置合法[/green]")
+        return
+    for problem in problems:
+        console.print(f"[yellow]- {problem}[/yellow]")
+
+
+if __name__ == "__main__":
+    app()
