@@ -501,6 +501,7 @@ async function send() {
         message: text,
         provider: providerSelect.value,
         session_id: currentSession,
+        role_id: roleSelect.value || null,
       }),
     });
     const data = await response.json();
@@ -656,10 +657,13 @@ function renderSettings(data) {
     row.appendChild(spacer);
     settingsBody.appendChild(row);
   });
+
+  settingsBody.appendChild(buildRoleSection());
 }
 
 async function openSettings() {
   try {
+    await loadRoles();
     const data = await fetch("/api/settings").then((r) => r.json());
     renderSettings(data);
     settingsNote.textContent = "";
@@ -1164,4 +1168,208 @@ async function startFlow() {
 $("#flowStart").addEventListener("click", startFlow);
 $("#flowObjective").addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.isComposing) startFlow();
+});
+
+/* ------------------------------------------------------------------ roles */
+
+const roleSelect = $("#role");
+let roleCache = [];
+
+async function loadRoles() {
+  try {
+    const roles = await fetch("/api/roles").then((r) => r.json());
+    roleCache = roles;
+    const current = roleSelect.value;
+    roleSelect.innerHTML = "";
+    roles.forEach((role) => {
+      const option = document.createElement("option");
+      option.value = role.id;
+      option.textContent = role.name + (role.builtin ? "" : " · 自定义");
+      roleSelect.appendChild(option);
+    });
+    if (current && roles.some((role) => role.id === current)) roleSelect.value = current;
+  } catch (err) {
+    /* the sidebar picker is optional */
+  }
+}
+
+function elInput(id, placeholder) {
+  const node = document.createElement("input");
+  node.className = "model-input";
+  node.id = id;
+  node.placeholder = placeholder || "";
+  return node;
+}
+
+function elArea(id, placeholder) {
+  const node = document.createElement("textarea");
+  node.className = "role-area";
+  node.id = id;
+  node.placeholder = placeholder || "";
+  node.rows = 3;
+  return node;
+}
+
+function buildRoleSection() {
+  const wrap = document.createElement("div");
+  wrap.className = "role-editor";
+  wrap.id = "roleForm";
+
+  const label = document.createElement("div");
+  label.className = "section-label";
+  label.textContent = "角色";
+  wrap.appendChild(label);
+
+  const picker = document.createElement("div");
+  picker.className = "role-row";
+
+  const pick = document.createElement("select");
+  pick.id = "rolePick";
+  roleCache.forEach((role) => {
+    const option = document.createElement("option");
+    option.value = role.id;
+    option.textContent = role.name;
+    if (role.id === roleSelect.value) option.selected = true;
+    pick.appendChild(option);
+  });
+  pick.addEventListener("change", () => {
+    const found = roleCache.find((role) => role.id === pick.value);
+    fillRoleForm(found || null);
+  });
+
+  const addBtn = document.createElement("button");
+  addBtn.className = "btn";
+  addBtn.textContent = "新建";
+  addBtn.addEventListener("click", () => fillRoleForm(null));
+
+  picker.appendChild(pick);
+  picker.appendChild(addBtn);
+  wrap.appendChild(picker);
+
+  const nameInput = elInput("roleName", "名称");
+  const personaInput = elArea("rolePersona", "人格与职责，决定它怎么说话、怎么取舍");
+  const contractInput = elInput("roleContract", "输出要求（可空）");
+
+  const toolsBox = document.createElement("div");
+  toolsBox.className = "tool-checks";
+  ["read_file", "list_dir", "write_file", "run_shell"].forEach((tool) => {
+    const lab = document.createElement("label");
+    lab.className = "tool-check";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.value = tool;
+    cb.dataset.tool = tool;
+    lab.appendChild(cb);
+    lab.appendChild(document.createTextNode(tool));
+    toolsBox.appendChild(lab);
+  });
+
+  wrap.appendChild(fieldRow("名称", nameInput));
+  wrap.appendChild(fieldRow("人格", personaInput));
+  wrap.appendChild(fieldRow("工具", toolsBox));
+  wrap.appendChild(fieldRow("输出要求", contractInput));
+
+  const actions = document.createElement("div");
+  actions.className = "role-actions";
+
+  const delBtn = document.createElement("button");
+  delBtn.className = "btn";
+  delBtn.textContent = "删除";
+  delBtn.addEventListener("click", deleteRole);
+
+  const saveBtn = document.createElement("button");
+  saveBtn.className = "btn primary";
+  saveBtn.textContent = "保存角色";
+  saveBtn.addEventListener("click", saveRole);
+
+  actions.appendChild(delBtn);
+  actions.appendChild(saveBtn);
+  wrap.appendChild(actions);
+
+  const note = document.createElement("div");
+  note.className = "role-note";
+  note.id = "roleNote";
+  wrap.appendChild(note);
+
+  return wrap;
+}
+
+function fillRoleForm(role) {
+  const form = $("#roleForm");
+  if (!form) return;
+
+  form.dataset.id = role ? role.id : "";
+  $("#roleName").value = role ? role.name : "新角色";
+  $("#rolePersona").value = role ? role.persona : "";
+  $("#roleContract").value = role ? role.output_contract || "" : "";
+
+  const tools = role ? role.tools || [] : ["read_file"];
+  document.querySelectorAll("[data-tool]").forEach((cb) => {
+    cb.checked = tools.includes(cb.dataset.tool);
+  });
+
+  $("#roleNote").textContent = role
+    ? (role.builtin ? "内置角色，保存后会生成你自己的副本" : "版本 v" + role.version)
+    : "填好后点保存即创建";
+}
+
+async function saveRole() {
+  const form = $("#roleForm");
+  const id = form.dataset.id;
+  const payload = {
+    name: $("#roleName").value.trim(),
+    persona: $("#rolePersona").value.trim(),
+    output_contract: $("#roleContract").value.trim(),
+    tools: Array.from(document.querySelectorAll("[data-tool]:checked")).map(
+      (cb) => cb.dataset.tool
+    ),
+  };
+
+  if (!payload.name || !payload.persona) {
+    $("#roleNote").textContent = "名称和人格不能为空";
+    return;
+  }
+
+  try {
+    const response = await fetch(id ? "/api/roles/" + id : "/api/roles", {
+      method: id ? "PUT" : "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!response.ok) throw new Error("save failed");
+    const saved = await response.json();
+    await loadRoles();
+    roleSelect.value = saved.id;
+    $("#rolePick").value = saved.id;
+    fillRoleForm(saved);
+    $("#roleNote").textContent = "已保存，当前对话将使用这个角色";
+  } catch (err) {
+    $("#roleNote").textContent = "保存失败";
+  }
+}
+
+async function deleteRole() {
+  const form = $("#roleForm");
+  const id = form.dataset.id;
+  if (!id) {
+    $("#roleNote").textContent = "新角色还没保存，无需删除";
+    return;
+  }
+  try {
+    await fetch("/api/roles/" + id, { method: "DELETE" });
+    await loadRoles();
+    const first = roleCache[0];
+    if (first) {
+      roleSelect.value = first.id;
+      fillRoleForm(first);
+    }
+    $("#roleNote").textContent = "已删除（内置角色会恢复原样）";
+  } catch (err) {
+    $("#roleNote").textContent = "删除失败";
+  }
+}
+
+loadRoles().then(() => {
+  const first = roleCache.find((role) => role.id === "general") || roleCache[0];
+  if (first && !roleSelect.value) roleSelect.value = first.id;
 });

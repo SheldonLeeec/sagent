@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+import time
 import uuid
 from typing import Any
 
@@ -26,6 +27,7 @@ from ..flow.templates import build_simple_flow
 from ..providers import PRESETS, get_provider
 from ..providers.base import Message
 from ..providers.mock import MockProvider
+from ..roles import Role, RoleStore, role_or_default
 from ..skills import SkillStore, build_distill_prompt, parse_distilled
 from ..tools.builtin import build_default_registry
 from . import runtime
@@ -42,11 +44,16 @@ def skill_store() -> SkillStore:
 # --------------------------------------------------------------- conversation
 
 
-def start_conversation(message: str, provider_name: str | None, session_id: str | None) -> str:
+def start_conversation(
+    message: str,
+    provider_name: str | None,
+    session_id: str | None,
+    role_id: str | None = None,
+) -> str:
     task_id, task = runtime.create()
     threading.Thread(
         target=_run_conversation,
-        args=(task, message, provider_name, session_id),
+        args=(task, message, provider_name, session_id, role_id),
         daemon=True,
     ).start()
     return task_id
@@ -67,6 +74,7 @@ def _run_conversation(
     message: str,
     provider_name: str | None,
     session_id: str | None,
+    role_id: str | None = None,
 ) -> None:
     resolved = provider_name or load_app_config().provider or "mock"
     try:
@@ -89,8 +97,15 @@ def _run_conversation(
         settings.data_dir / "events.jsonl",
         on_event=lambda event: _forward(task, event),
     )
+    role = role_or_default(role_store(), role_id)
+
     agent = Agent(
-        config=AgentConfig(model=resolved),
+        config=AgentConfig(
+            name=role.name,
+            model=resolved,
+            system_prompt=role.system_prompt(),
+            tools=role.tools,
+        ),
         provider=provider,
         registry=build_default_registry(),
         workspace=settings.workspace,
@@ -259,7 +274,46 @@ def _run_flow(task: runtime.Task, objective: str, provider_name: str | None) -> 
         task.emit("done")
 
 
-# --------------------------------------------------------------------- skills
+# -------------------------------------------------------------------- roles
+
+
+def role_store() -> RoleStore:
+    return RoleStore()
+
+
+def list_roles() -> list[dict[str, Any]]:
+    return [role.model_dump() for role in role_store().all()]
+
+
+def create_role(name: str, persona: str, tools: list[str], contract: str) -> dict[str, Any]:
+    return role_store().create(name, persona, tools, contract).model_dump()
+
+
+def update_role(
+    role_id: str, name: str, persona: str, tools: list[str], contract: str
+) -> dict[str, Any] | None:
+    store = role_store()
+    existing = store.get(role_id)
+    if existing is None:
+        return None
+
+    updated = Role(
+        id=role_id,
+        name=name,
+        persona=persona,
+        tools=list(dict.fromkeys(tools)),
+        output_contract=contract,
+        version=existing.version + 1,
+        created=existing.created or time.strftime("%Y-%m-%d"),
+    )
+    return store.save(updated).model_dump()
+
+
+def delete_role(role_id: str) -> bool:
+    return role_store().delete(role_id)
+
+
+# -------------------------------------------------------------------- skills
 
 
 def distill_skill(provider_name: str, task: str, tools: list[str], output: str) -> None:

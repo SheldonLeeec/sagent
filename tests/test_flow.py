@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-
 from sagent.flow.demo import build_demo
 from sagent.flow.engine import FlowEngine
 from sagent.flow.models import ActorSpec, Budget, FlowSpec, NodeKind, NodeSpec

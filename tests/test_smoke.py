@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-
 from sagent.council.demo import build_demo
 from sagent.council.engine import CouncilEngine
 from sagent.council.models import Budget, RoomSpec, SeatSpec

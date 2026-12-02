@@ -29,11 +29,14 @@ class ChatRequest(BaseModel):
     message: str
     provider: str | None = None
     session_id: str | None = None
+    role_id: str | None = None
 
 
 @router.post("/api/chat")
 def start_chat(request: ChatRequest) -> dict[str, str]:
-    task_id = services.start_conversation(request.message, request.provider, request.session_id)
+    task_id = services.start_conversation(
+        request.message, request.provider, request.session_id, request.role_id
+    )
     return {"task_id": task_id}
 
 
@@ -149,6 +152,43 @@ def approve(request: Approval) -> dict[str, bool]:
     if task is None:
         return {"ok": False}
     return {"ok": task.resolve(request.gate_id, request.allow)}
+
+
+# --------------------------------------------------------------------- roles
+
+
+@router.get("/api/roles")
+def list_roles() -> list[dict[str, Any]]:
+    return services.list_roles()
+
+
+class RolePayload(BaseModel):
+    name: str
+    persona: str
+    tools: list[str] = []
+    output_contract: str = ""
+
+
+@router.post("/api/roles")
+def create_role(payload: RolePayload) -> dict[str, Any]:
+    return services.create_role(
+        payload.name, payload.persona, payload.tools, payload.output_contract
+    )
+
+
+@router.put("/api/roles/{role_id}")
+def update_role(role_id: str, payload: RolePayload) -> dict[str, Any]:
+    updated = services.update_role(
+        role_id, payload.name, payload.persona, payload.tools, payload.output_contract
+    )
+    if updated is None:
+        raise HTTPException(status_code=404, detail="role not found")
+    return updated
+
+
+@router.delete("/api/roles/{role_id}")
+def delete_role(role_id: str) -> dict[str, bool]:
+    return {"ok": services.delete_role(role_id)}
 
 
 # ------------------------------------------------------------------ sessions
