@@ -44,6 +44,10 @@ class SeatSpec(BaseModel):
     write_scope: str | None = None
     output_contract: str | None = None
     max_tokens_per_turn: int = 4000
+    # optional reference to a saved role; expanded before the room runs
+    role_id: str | None = None
+    # when set, the saved role's persona/tools replace the inline ones
+    role_id: str | None = None
 
 
 class RoomSpec(BaseModel):

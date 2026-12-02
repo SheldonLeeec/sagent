@@ -23,6 +23,7 @@ from .flow.models import FlowSpec
 from .flow.validators import validate_flow
 from .providers import ProviderError, get_provider
 from .providers.mock import MockProvider
+from .roles import RoleStore, apply_roles
 from .skills import SkillStore
 from .tools.builtin import build_default_registry
 
@@ -146,6 +147,7 @@ def flow_demo() -> None:
     settings.ensure_dirs()
 
     spec, scripts = build_flow_demo(settings.workspace)
+    apply_roles(spec.actors, RoleStore())
     providers = {aid: MockProvider(script=list(items)) for aid, items in scripts.items()}
 
     def factory(actor):  # noqa: ANN001
@@ -216,6 +218,7 @@ def council_demo(
     settings.ensure_dirs()
 
     spec, scripts = build_demo(settings.workspace)
+    apply_roles(spec.seats, RoleStore())
 
     if provider == "mock":
         # one provider per seat, reused across rounds — otherwise every seat

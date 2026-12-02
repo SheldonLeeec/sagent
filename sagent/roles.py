@@ -174,3 +174,26 @@ def role_or_default(store: RoleStore, role_id: str | None) -> Role:
         if role is not None:
             return role
     return _BUILTIN_BY_ID["general"]
+
+
+def apply_roles(entities: list, store: RoleStore) -> None:
+    """Expand role references into the entities that use them.
+
+    Council seats and flow actors are different types, so this works by
+    duck typing: anything with `role_id`, `persona` and `tools` qualifies.
+    Expansion happens once, before the run, which keeps the spec
+    self-contained afterwards (a session keeps the role version it started
+    with, even if the role is edited later).
+    """
+    for entity in entities:
+        role_id = getattr(entity, "role_id", None)
+        if not role_id:
+            continue
+        role = store.get(role_id)
+        if role is None:
+            continue
+
+        entity.persona = role.persona
+        entity.tools = list(role.tools)
+        if getattr(entity, "output_contract", None) is not None and role.output_contract:
+            entity.output_contract = role.output_contract

@@ -32,18 +32,21 @@ def build_demo(workspace: Path) -> tuple[FlowSpec, dict[str, list[ChatResponse]]
                 name="派单员",
                 persona="负责拆解目标与最终验收，不下场实现",
                 tools=["read_file", "list_dir"],
+                role_id="architect",
             ),
             ActorSpec(
                 id="dev",
                 name="实现者",
                 persona="务实，只做必要改动，写完文件就停",
                 tools=["read_file", "list_dir", "write_file"],
+                role_id="implementer",
             ),
             ActorSpec(
                 id="checker",
                 name="检查者",
                 persona="挑刺，专门找缺失和矛盾，默认假设实现者有疏漏",
                 tools=["read_file", "list_dir"],
+                role_id="reviewer",
             ),
         ],
         nodes=[

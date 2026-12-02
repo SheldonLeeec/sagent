@@ -73,6 +73,7 @@ def build_demo(workspace: Path) -> tuple[RoomSpec, dict[str, list[ChatResponse]]
                 persona="保守，优先考虑兼容性和可回滚，反对没有依据的改动",
                 tools=["read_file", "list_dir"],
                 output_contract="必须给出 方案 / 风险 / 回滚路径",
+                role_id="architect",
             ),
             SeatSpec(
                 id="implementer",
@@ -81,6 +82,7 @@ def build_demo(workspace: Path) -> tuple[RoomSpec, dict[str, list[ChatResponse]]
                 tools=["read_file", "list_dir", "write_file"],
                 write_scope=".",
                 output_contract="只描述本轮要落地的改动",
+                role_id="implementer",
             ),
             SeatSpec(
                 id="reviewer",
@@ -88,6 +90,7 @@ def build_demo(workspace: Path) -> tuple[RoomSpec, dict[str, list[ChatResponse]]
                 persona="挑刺，专门找边界问题和缺失项，默认假设实现者有疏漏",
                 tools=["read_file", "list_dir"],
                 output_contract="只输出问题清单，每条带文件或行号",
+                role_id="reviewer",
             ),
         ],
         budget=Budget(max_rounds=4, max_tokens=200_000, max_minutes=10, max_credits=100),

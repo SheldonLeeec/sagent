@@ -31,18 +31,21 @@ def build_simple_flow(objective: str, workspace: Path, flow_id: str) -> FlowSpec
                 name="派单员",
                 persona="拆解目标与最终验收，不下场实现",
                 tools=["read_file", "list_dir"],
+                role_id="architect",
             ),
             ActorSpec(
                 id="dev",
                 name="实现者",
                 persona="务实，只改必要文件，改完就停，不顺手重构",
                 tools=["read_file", "list_dir", "write_file", "run_shell"],
+                role_id="implementer",
             ),
             ActorSpec(
                 id="checker",
                 name="检查者",
                 persona="挑刺，只报问题不给方案，默认假设实现有疏漏",
                 tools=["read_file", "list_dir"],
+                role_id="reviewer",
             ),
         ],
         nodes=[

@@ -1277,12 +1277,25 @@ function buildRoleSection() {
   delBtn.textContent = "删除";
   delBtn.addEventListener("click", deleteRole);
 
+  const tryBtn = document.createElement("button");
+  tryBtn.className = "btn";
+  tryBtn.textContent = "试聊";
+  tryBtn.addEventListener("click", () => {
+    const id = $("#roleForm").dataset.id || roleSelect.value;
+    if (!id) return;
+    closeSettings();
+    switchMode("chat");
+    roleSelect.value = id;
+    input.focus();
+  });
+
   const saveBtn = document.createElement("button");
   saveBtn.className = "btn primary";
   saveBtn.textContent = "保存角色";
   saveBtn.addEventListener("click", saveRole);
 
   actions.appendChild(delBtn);
+  actions.appendChild(tryBtn);
   actions.appendChild(saveBtn);
   wrap.appendChild(actions);
 

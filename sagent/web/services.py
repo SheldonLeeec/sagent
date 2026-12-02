@@ -27,7 +27,7 @@ from ..flow.templates import build_simple_flow
 from ..providers import PRESETS, get_provider
 from ..providers.base import Message
 from ..providers.mock import MockProvider
-from ..roles import Role, RoleStore, role_or_default
+from ..roles import Role, RoleStore, apply_roles, role_or_default
 from ..skills import SkillStore, build_distill_prompt, parse_distilled
 from ..tools.builtin import build_default_registry
 from . import runtime
@@ -169,6 +169,8 @@ def _run_council(task: runtime.Task, objective: str, provider_name: str | None) 
         spec, scripts = build_demo(settings.workspace)
         spec.objective = objective
         spec.room_id = f"room_{uuid.uuid4().hex[:6]}"
+        # seats pull persona/tools from saved roles before the room is validated
+        apply_roles(spec.seats, role_store())
 
         if resolved == "mock":
             providers = {
@@ -246,6 +248,8 @@ def _run_flow(task: runtime.Task, objective: str, provider_name: str | None) -> 
 
             def factory(actor):  # noqa: ANN001
                 return get_provider(resolved)
+
+        apply_roles(spec.actors, role_store())
 
         engine = FlowEngine(
             spec=spec,

@@ -50,13 +50,18 @@ class Budget(BaseModel):
 
 
 class ActorSpec(BaseModel):
-    """One worker. Persona and tools are the whole role definition."""
+    """One worker. Persona and tools are the whole role definition.
+
+    `role_id` points at a saved role; when set, the role's persona and tools
+    win over the inline values, so editing the role changes every mode.
+    """
 
     id: str
     name: str
     persona: str
     tools: list[str] = Field(default_factory=lambda: ["read_file", "list_dir"])
     model: str | None = None
+    role_id: str | None = None
 
 
 class NodeSpec(BaseModel):
