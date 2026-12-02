@@ -737,6 +737,8 @@ input.focus();
 
 let councilBusy = false;
 let councilRounds = new Map();
+let councilSeats = [];
+const councilSeatEls = new Map();
 
 document.querySelectorAll(".mode").forEach((btn) => {
   btn.addEventListener("click", () => switchMode(btn.dataset.mode));
@@ -752,6 +754,7 @@ function switchMode(next) {
   $("#chatTitle").textContent =
     next === "chat" ? currentTitle || "新对话" : MODE_TITLES[next] || "Sagent";
   if (next === "chat") refreshSessions();
+  if (next === "council") ensureCouncilSeats();
 }
 
 function ensureRound(n, question) {
@@ -779,8 +782,9 @@ function ensureRound(n, question) {
   card.appendChild(head);
   wrap.appendChild(card);
 
+  const log = $("#councilLog");
+  log.appendChild(wrap);
   const body = $("#councilBody");
-  body.appendChild(wrap);
   body.scrollTop = body.scrollHeight;
 
   const state = { card, adopted: "", files: [], delta: 0, reason: "", rendered: false };
@@ -816,7 +820,6 @@ function addSpeech(n, name, claim, rejected) {
   const body = $("#councilBody");
   body.scrollTop = body.scrollHeight;
 }
-
 function renderVerdict(n) {
   const state = councilRounds.get(n);
   if (!state || state.rendered) return;
@@ -863,7 +866,7 @@ function councilNote(text, color) {
   if (color) box.style.color = color;
   box.textContent = text;
   wrap.appendChild(box);
-  $("#councilBody").appendChild(wrap);
+  $("#councilLog").appendChild(wrap);
 }
 
 function handleCouncil(payload) {
@@ -886,12 +889,17 @@ function handleCouncil(payload) {
       $("#councilMeta").textContent = "运行中";
       break;
 
-    case "agenda.set":
+    case "agenda.set": {
       ensureRound(p.round, p.question);
+      const hub = $("#tableQuestion");
+      if (hub && p.question) hub.textContent = p.question;
+      clearSeatHighlight();
       break;
+    }
 
     case "turn.spoken":
       addSpeech(p.round, p.name || p.seat, p.claim || "");
+      highlightSeat(p.seat, p.name);
       break;
 
     case "turn.rejected":
@@ -962,7 +970,11 @@ async function startCouncil() {
     const response = await fetch("/api/council/start", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ objective, provider: providerSelect.value }),
+      body: JSON.stringify({
+        objective,
+        provider: providerSelect.value,
+        participants: councilSeats,
+      }),
     });
     const data = await response.json();
 
@@ -1393,3 +1405,99 @@ loadRoles().then(() => {
   const first = roleCache.find((role) => role.id === "general") || roleCache[0];
   if (first && !roleSelect.value) roleSelect.value = first.id;
 });
+
+/* ------------------------------------------------- round table controller */
+
+function ensureCouncilSeats() {
+  if (!roleCache.length) {
+    loadRoles().then(() => ensureCouncilSeats());
+    return;
+  }
+  if (!councilSeats.length) {
+    const preferred = ["architect", "implementer", "reviewer"];
+    councilSeats = roleCache.filter((r) => preferred.includes(r.id)).map((r) => r.id);
+    if (councilSeats.length < 2) councilSeats = roleCache.slice(0, 3).map((r) => r.id);
+  }
+  renderSeatPicker();
+  renderTable();
+}
+
+function renderSeatPicker() {
+  const host = $("#seatPicker");
+  if (!host) return;
+  host.innerHTML = "";
+
+  roleCache.forEach((role) => {
+    const on = councilSeats.includes(role.id);
+    const chip = document.createElement("button");
+    chip.className = "pick" + (on ? " on" : "");
+    chip.textContent = role.name;
+
+    chip.addEventListener("click", () => {
+      if (on) {
+        if (councilSeats.length <= 2) {
+          $("#councilMeta").textContent = "至少要两个人才能开会";
+          return;
+        }
+        councilSeats = councilSeats.filter((id) => id !== role.id);
+      } else {
+        if (councilSeats.length >= 5) {
+          $("#councilMeta").textContent = "最多五个人";
+          return;
+        }
+        councilSeats.push(role.id);
+      }
+      renderSeatPicker();
+      renderTable();
+    });
+
+    host.appendChild(chip);
+  });
+}
+
+function renderTable() {
+  const table = $("#roundTable");
+  if (!table) return;
+
+  Array.from(table.querySelectorAll(".seat")).forEach((node) => node.remove());
+  councilSeatEls.clear();
+
+  const seats = roleCache.filter((role) => councilSeats.includes(role.id));
+  const count = seats.length || 1;
+  const radiusPct = 37;
+
+  seats.forEach((role, index) => {
+    const angle = (-90 + (360 / count) * index) * (Math.PI / 180);
+
+    const seat = document.createElement("div");
+    seat.className = "seat";
+    seat.style.left = 50 + radiusPct * Math.cos(angle) + "%";
+    seat.style.top = 50 + radiusPct * Math.sin(angle) + "%";
+
+    const avatar = document.createElement("div");
+    avatar.className = "seat-avatar";
+    avatar.textContent = role.name.slice(0, 1);
+
+    const name = document.createElement("div");
+    name.className = "seat-name";
+    name.textContent = role.name;
+
+    seat.appendChild(avatar);
+    seat.appendChild(name);
+    table.appendChild(seat);
+    councilSeatEls.set(role.id, seat);
+  });
+}
+
+function highlightSeat(seatId, seatName) {
+  let matched = false;
+  councilSeatEls.forEach((el, id) => {
+    const on = id === seatId || (!matched && el.querySelector(".seat-name").textContent === seatName);
+    if (on) matched = true;
+    el.classList.toggle("active", on);
+  });
+}
+
+function clearSeatHighlight() {
+  councilSeatEls.forEach((el) => el.classList.remove("active"));
+}

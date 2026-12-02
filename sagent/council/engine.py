@@ -99,6 +99,13 @@ class CouncilEngine:
         self._credits = 0
         self._stagnant = 0
 
+        # a room with no writers is a discussion, not a build.
+        # it cannot be judged on artifacts, so it is judged on whether the
+        # seats produced concrete, evidence-backed positions.
+        self.read_only = not any(
+            {"write_file", "run_shell"} & set(seat.tools) for seat in spec.seats
+        )
+
     # ------------------------------------------------------------------ run
 
     def run(self, resume: bool = False) -> RoomResult:
@@ -161,7 +168,7 @@ class CouncilEngine:
             state = RoomState.VERIFY
             after = self.store.snapshot()
             changed = self.store.changed_files(before, after)
-            verified = self._verify(outcomes, changed)
+            verified = self._verify(outcomes, changed, turns)
             progress = self._score(verified, changed)
 
             if changed:
@@ -385,7 +392,16 @@ class CouncilEngine:
                 args["path"] = str((self.store.artifacts / raw.name).resolve())
         return args
 
-    def _verify(self, outcomes: list[ActionOutcome], changed: list[str]) -> bool:
+    def _verify(
+        self, outcomes: list[ActionOutcome], changed: list[str], turns: list[TurnRecord]
+    ) -> bool:
+        if self.read_only:
+            # nothing to produce, so the bar is: at least one seat committed to
+            # a claim it could point at something for
+            return any(
+                turn.proposal and not turn.rejected and turn.proposal.has_concrete_evidence()
+                for turn in turns
+            )
         if not outcomes:
             return False
         if not all(outcome.ok for outcome in outcomes):
@@ -393,7 +409,13 @@ class CouncilEngine:
         return bool(changed)
 
     def _score(self, verified: bool, changed: list[str]) -> Progress:
-        """Sentiment-free scoring: no artifact change means no progress, full stop."""
+        """Artifacts are the truth when there are writers; arguments are the
+        truth when there are not. Neither is scorable without evidence."""
+        if self.read_only:
+            if not verified:
+                return Progress(delta=0, reason="本轮没有可采信的结论")
+            return Progress(delta=20, reason="讨论产出了带证据的结论")
+
         if not changed:
             return Progress(delta=0, reason="本轮 artifacts 目录没有变化")
         if not verified:

@@ -106,23 +106,28 @@
       </header>
 
       <div class="council-body" id="councilBody">
-        <div class="council-empty" id="councilEmpty">
-          <div class="ce-title">让几个 AI 开个会</div>
-          <div class="ce-sub">主持人拆目标、分配议题、裁决分歧。产物落在 artifacts 里 —— 没有变化就算没有进展。</div>
-          <div class="ce-seats">
-            <span class="seat-chip">架构师 · 保守</span>
-            <span class="seat-chip">实现者 · 务实</span>
-            <span class="seat-chip">审查者 · 挑刺</span>
+        <div class="round-table" id="roundTable">
+          <div class="table-hub">
+            <div class="hub-label">当前议题</div>
+            <div class="hub-text" id="tableQuestion">还没有议题</div>
           </div>
+        </div>
+
+        <div id="councilLog"></div>
+
+        <div class="council-empty" id="councilEmpty">
+          <div class="ce-title">叫上几个人，开个会</div>
+          <div class="ce-sub">在下面选谁上场。席位会说各自的话，主持人裁决；没有产出就算没有进展。</div>
         </div>
       </div>
 
       <footer class="council-composer">
+        <div class="seat-picker" id="seatPicker"></div>
         <div class="council-input-row">
-          <input id="councilObjective" placeholder="要达成什么？例如：给登录接口加上 JWT 校验" />
+          <input id="councilObjective" placeholder="要讨论什么？说什么都行" />
           <button id="councilStart" class="council-start">开会</button>
         </div>
-        <div class="composer-hint">目标必须能被验收，否则会在创建时被拒绝</div>
+        <div class="composer-hint">点上面的名字让他们上场或下场，至少两个人</div>
       </footer>
     </section>
 

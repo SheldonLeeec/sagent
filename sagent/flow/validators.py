@@ -49,10 +49,8 @@ def validate_flow(spec: FlowSpec) -> list[str]:
         problems.append(f"entry={spec.entry!r} 不在节点列表里")
         return problems  # 后续检查都依赖 entry，先停
 
-    if not any(marker in spec.objective for marker in ACCEPTANCE_MARKERS):
-        problems.append(
-            "objective 缺少可验收的动词（完成/通过/生成/修复…），无法判断成败"
-        )
+    if not spec.objective.strip():
+        problems.append("objective 是空的，流水线不知道该做什么")
 
     # 引用完整性
     for node in spec.nodes:

@@ -46,10 +46,11 @@ def test_progress_is_zero_without_artifact_change(tmp_path: Path) -> None:
     assert engine._score(verified=True, changed=[]).delta == 0
 
 
-def test_rejects_room_without_writer() -> None:
+def test_allows_discussion_only_room() -> None:
+    """Nobody can write — that is a discussion, not an error."""
     spec = RoomSpec(
-        room_id="bad",
-        objective="完成一件具体的事",
+        room_id="talk",
+        objective="这个项目值得继续做吗",
         workspace=Path("."),
         seats=[
             SeatSpec(id="a", name="甲", persona="保守", tools=["read_file"]),
@@ -59,12 +60,13 @@ def test_rejects_room_without_writer() -> None:
         budget=Budget(),
     )
     problems = validate_room(spec)
-    assert any("写权限" in p for p in problems)
+    assert not problems, problems
 
 
-def test_rejects_vague_objective() -> None:
+def test_accepts_free_form_objective() -> None:
+    """A meeting can be about anything — no verb whitelist, no "acceptance grade"."""
     spec = RoomSpec(
-        room_id="bad2",
+        room_id="ok2",
         objective="优化一下项目",
         workspace=Path("."),
         seats=[
@@ -75,7 +77,7 @@ def test_rejects_vague_objective() -> None:
         budget=Budget(),
     )
     problems = validate_room(spec)
-    assert any("可验收" in p for p in problems)
+    assert not problems, problems
 
 
 def test_verifier_cannot_write() -> None:

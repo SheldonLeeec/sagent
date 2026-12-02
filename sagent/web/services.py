@@ -18,14 +18,14 @@ from typing import Any
 from ..agent.core import Agent, AgentConfig
 from ..agent.session import Session
 from ..config import load_app_config, load_settings, save_app_config, user_data_dir
-from ..council.demo import build_demo
 from ..council.engine import CouncilEngine
+from ..council.templates import build_room, generic_mock_script
 from ..events import Event, EventLog
 from ..flow.demo import build_demo as build_flow_demo
 from ..flow.engine import FlowEngine
 from ..flow.templates import build_simple_flow
 from ..providers import PRESETS, get_provider
-from ..providers.base import Message
+from ..providers.base import ChatResponse, Message
 from ..providers.mock import MockProvider
 from ..roles import Role, RoleStore, apply_roles, role_or_default
 from ..skills import SkillStore, build_distill_prompt, parse_distilled
@@ -151,30 +151,42 @@ def _run_conversation(
 # -------------------------------------------------------------------- council
 
 
-def start_council(objective: str, provider_name: str | None) -> str:
+def start_council(
+    objective: str, provider_name: str | None, participants: list[str] | None = None
+) -> str:
     task_id, task = runtime.create()
     threading.Thread(
-        target=_run_council, args=(task, objective, provider_name), daemon=True
+        target=_run_council,
+        args=(task, objective, provider_name, participants),
+        daemon=True,
     ).start()
     return task_id
 
 
-def _run_council(task: runtime.Task, objective: str, provider_name: str | None) -> None:
+def _run_council(
+    task: runtime.Task,
+    objective: str,
+    provider_name: str | None,
+    participants: list[str] | None,
+) -> None:
     resolved = provider_name or load_app_config().provider or "mock"
 
     try:
         settings = load_settings()
         settings.ensure_dirs()
 
-        spec, scripts = build_demo(settings.workspace)
-        spec.objective = objective
-        spec.room_id = f"room_{uuid.uuid4().hex[:6]}"
-        # seats pull persona/tools from saved roles before the room is validated
-        apply_roles(spec.seats, role_store())
+        spec = build_room(
+            objective,
+            participants,
+            settings.workspace,
+            f"room_{uuid.uuid4().hex[:6]}",
+        )
 
         if resolved == "mock":
             providers = {
-                seat.id: MockProvider(script=list(scripts.get(seat.id, [])))
+                seat.id: MockProvider(
+                    script=[ChatResponse(content=text) for text in generic_mock_script(seat.name)]
+                )
                 for seat in spec.seats
             }
 

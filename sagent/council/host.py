@@ -77,9 +77,17 @@ class RuleHost:
             if t.seat_id != best.seat_id
         ]
 
-        writer = next(
-            (s for s in spec.seats if "write_file" in s.tools), spec.seats[-1]
-        )
+        writer = next((s for s in spec.seats if "write_file" in s.tools), None)
+        if writer is None:
+            # discussion-only room: there is nothing to write, and pretending
+            # otherwise would fail every round on a denied action
+            return Decision(
+                adopted_seat=best.seat_id,
+                rationale=best.proposal.claim,
+                rejected=rejected,
+                actions=[],
+            )
+
         body = self._round_note(agenda, valid, round_no)
         action = Action(
             id=f"a{round_no}",
