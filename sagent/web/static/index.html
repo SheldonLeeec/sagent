@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sagent</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="mark">S</div>
+      <div class="brand-text">
+        <div class="brand-name">Sagent</div>
+        <div class="brand-sub">personal agent</div>
+      </div>
+    </div>
+
+    <button id="newChat" class="new-chat">
+      <span class="plus">+</span> 新对话
+    </button>
+
+    <div class="side-section">
+      <div class="side-title">模型</div>
+      <select id="provider">
+        <option value="mock">mock · 不花钱</option>
+        <option value="deepseek">DeepSeek</option>
+        <option value="openai">OpenAI</option>
+        <option value="moonshot">Moonshot</option>
+      </select>
+    </div>
+
+    <div class="side-spacer"></div>
+
+    <div class="side-foot">
+      <div class="status" id="status"><i class="dot"></i><span>就绪</span></div>
+      <div class="hint">高危动作会先征求你同意</div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="title">对话</div>
+      <div class="metrics" id="metrics"></div>
+    </header>
+
+    <div class="thread" id="thread">
+      <div class="empty" id="empty">
+        <div class="empty-mark">S</div>
+        <div class="empty-title">说一句话，它去做</div>
+        <div class="empty-sub">读写文件、跑命令、查代码。不可逆的动作会先问你。</div>
+        <div class="chips">
+          <button class="chip" data-prompt="列出当前目录的文件，按类型分组">列出项目文件</button>
+          <button class="chip" data-prompt="统计项目里 Python 代码的总行数，告诉我最大的模块">统计代码规模</button>
+          <button class="chip" data-prompt="读一下 README，用三句话总结这个项目">总结 README</button>
+        </div>
+      </div>
+    </div>
+
+    <footer class="composer">
+      <div class="composer-inner">
+        <textarea id="input" rows="1" placeholder="输入指令，Enter 发送，Shift + Enter 换行"></textarea>
+        <button id="send" class="send" title="发送">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+        </button>
+      </div>
+    </footer>
+  </main>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>

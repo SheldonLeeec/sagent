@@ -1,0 +1,4 @@
+{"seq":1,"ts":1796182809.5879927,"scope":"s_58df8d15","type":"session.started","payload":{"task":"用一句话介绍你自己"},"tokens_in":0,"tokens_out":0,"credits":0}
+{"seq":2,"ts":1796182809.5940616,"scope":"s_58df8d15","type":"turn.started","payload":{"turn":1},"tokens_in":0,"tokens_out":0,"credits":0}
+{"seq":3,"ts":1796182809.5999973,"scope":"s_58df8d15","type":"model.responded","payload":{"content_preview":"（mock）已完成。","tool_calls":[]},"tokens_in":48,"tokens_out":3,"credits":0}
+{"seq":4,"ts":1796182809.6101806,"scope":"s_58df8d15","type":"session.closed","payload":{"reason":"completed"},"tokens_in":0,"tokens_out":0,"credits":0}

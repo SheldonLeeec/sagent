@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import threading
+import webbrowser
 from pathlib import Path
 
 import typer
@@ -62,6 +64,24 @@ def chat(
         f"[dim]turns={result.turns} tool_calls={result.tool_calls} "
         f"tokens={result.tokens_in + result.tokens_out} stop={result.stopped_reason}[/dim]"
     )
+
+
+@app.command()
+def serve(
+    port: int = typer.Option(8765, help="Port for the local web client."),
+    open_browser: bool = typer.Option(True, "--open/--no-open", help="Open browser on start."),
+) -> None:
+    """Start the local web client (browser UI)."""
+    import uvicorn
+
+    url = f"http://127.0.0.1:{port}"
+    console.print(f"[green]Sagent[/green] 客户端启动中：{url}")
+    console.print("[dim]按 Ctrl+C 停止[/dim]")
+
+    if open_browser:
+        threading.Timer(1.2, lambda: webbrowser.open(url)).start()
+
+    uvicorn.run("sagent.web.server:app", host="127.0.0.1", port=port, log_level="warning")
 
 
 @council_app.command("demo")

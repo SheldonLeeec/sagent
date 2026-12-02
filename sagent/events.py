@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Callable
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -56,11 +57,15 @@ class Event(BaseModel):
 
 
 class EventLog:
-    """Append-only JSONL writer plus reader."""
+    """Append-only JSONL writer plus reader.
 
-    def __init__(self, path: Path) -> None:
+    `on_event` lets a UI subscribe to the stream without tailing the file.
+    """
+
+    def __init__(self, path: Path, on_event: Callable[[Event], None] | None = None) -> None:
         self.path = path
         self._seq = 0
+        self._on_event = on_event
 
     def append(
         self,
@@ -84,6 +89,8 @@ class EventLog:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("a", encoding="utf-8") as fh:
             fh.write(event.model_dump_json() + "\n")
+        if self._on_event is not None:
+            self._on_event(event)
         return event
 
     def read(self) -> list[Event]:
