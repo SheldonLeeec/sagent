@@ -4,7 +4,7 @@
 
 Two rules do most of the work:
   * one agenda item per round, phrased as a single question
-  * progress only counts when an artifact actually changed
+  * deliberation requires peer review before accepting a proposal
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from pathlib import Path
 from ..agent.core import Agent, AgentConfig
 from ..agent.session import Session
 from ..events import EventType
-from ..providers.base import Provider
+from ..providers.base import Message, Provider
 from ..tools.registry import Approver, ToolContext, ToolRegistry
 from .host import HostPolicy, RuleHost
 from .models import (
@@ -26,6 +26,7 @@ from .models import (
     ActionOutcome,
     Agenda,
     Decision,
+    PeerReview,
     Progress,
     RoomResult,
     RoomSpec,
@@ -44,7 +45,7 @@ SEAT_SYSTEM = """你是会议室里的一个席位：{seat_id}（{name}）。
 输出规则：
 1. 你最后一条消息必须是一个 JSON 对象。不要 Markdown 代码块，不要解释性文字。
 2. 字段固定为：claim, evidence, risks, next_step, confidence, need_tool
-3. evidence 必须是具体可核对的东西：文件路径、行号、命令输出、测试结果。
+3. evidence 必须是具体可核对的东西：文件路径、行号、测试结果，或引用用户给出的已知条件。
    禁止「根据经验」「一般来说」「应该可以」这类表述。
 4. confidence 是 0-100 的整数。
 5. 你不参与裁决，只提供事实和判断。
@@ -113,11 +114,13 @@ class CouncilEngine:
         self._tokens = 0
         self._credits = 0
         self._stagnant = 0
+        self._started = 0.0
+        self._review_feedback: dict[str, str] = {}
 
         # a room with no writers is a discussion, not a build.
         # it cannot be judged on artifacts, so it is judged on whether the
         # seats produced concrete, evidence-backed positions.
-        self.read_only = not any(
+        self.read_only = spec.deliberation or not any(
             {"write_file", "run_shell"} & set(seat.tools) for seat in spec.seats
         )
 
@@ -125,6 +128,7 @@ class CouncilEngine:
 
     def run(self, resume: bool = False) -> RoomResult:
         started = time.monotonic()
+        self._started = started
         log = self.store.log
         log.resume()
 
@@ -169,21 +173,36 @@ class CouncilEngine:
 
             state = RoomState.DECIDE
             decision = self.host.decide(self.spec, agenda, turns, round_no)
+            review = None
+            if self.spec.deliberation and decision.adopted_seat and not self._budget_stop():
+                review = self._review(agenda, decision, turns, round_no)
             log.append(
                 self.spec.room_id,
                 EventType.DECISION_MADE,
                 round=round_no,
-                adopted=decision.adopted_seat,
-                actions=len(decision.actions),
+                adopted=decision.adopted_seat if not self.spec.deliberation or (
+                    review and review.approved
+                ) else "",
+                actions=0 if self.spec.deliberation else len(decision.actions),
+                rationale=decision.rationale,
             )
 
             state = RoomState.ACT
-            outcomes = self._act(decision, round_no)
+            outcomes = [] if self.spec.deliberation or self._budget_stop() else self._act(
+                decision, round_no
+            )
 
             state = RoomState.VERIFY
             after = self.store.snapshot()
             changed = self.store.changed_files(before, after)
-            verified = self._verify(outcomes, changed, turns)
+            if self.spec.deliberation:
+                verified = bool(review and review.approved)
+                if review and not verified:
+                    self._review_feedback[agenda.subgoal_id] = (
+                        f"{review.rationale} {review.next_step}"
+                    )
+            else:
+                verified = self._verify(outcomes, changed, turns)
             progress = self._score(verified, changed)
 
             if changed:
@@ -220,6 +239,7 @@ class CouncilEngine:
                 agenda=agenda,
                 turns=turns,
                 decision=decision,
+                peer_review=review,
                 outcomes=outcomes,
                 artifact_changed=bool(changed),
                 verified=verified,
@@ -228,6 +248,10 @@ class CouncilEngine:
             rounds.append(record)
             self._checkpoint(round_no, subgoals, stopped="running")
 
+            budget_stop = self._budget_stop()
+            if budget_stop:
+                stopped = budget_stop
+                break
             self._stagnant = 0 if verified else self._stagnant + 1
             if self._stagnant >= 2:
                 stopped = "stagnated"
@@ -284,6 +308,13 @@ class CouncilEngine:
 
     # ------------------------------------------------------------- phases
 
+    def _budget_stop(self) -> str:
+        if self._tokens >= self.spec.budget.max_tokens:
+            return "tokens"
+        if time.monotonic() - self._started >= self.spec.budget.max_minutes * 60:
+            return "timeout"
+        return ""
+
     def _bootstrap(self, resume: bool) -> tuple[list[Subgoal], int]:
         log = self.store.log
         if resume:
@@ -333,6 +364,8 @@ class CouncilEngine:
         turns: list[TurnRecord] = []
 
         for assignment in agenda.assignments:
+            if self._budget_stop():
+                break
             seat = self.spec.seat(assignment.seat_id)
 
             # tell the UI a seat is working, otherwise the room looks frozen
@@ -346,41 +379,33 @@ class CouncilEngine:
             )
 
             prompt = self._seat_prompt(agenda, assignment.question)
-            agent = self._make_agent(seat)
+            tools = None
+            if self.spec.deliberation:
+                tools = [tool for tool in seat.tools if tool in {"read_file", "list_dir"}]
+            agent = self._make_agent(seat, tools=tools)
             session = Session()
             result = agent.run(prompt, session)
-            tokens = result.tokens_in + result.tokens_out
+            self._tokens += result.tokens_in + result.tokens_out
             proposal = parse_proposal(result.output, seat.id)
 
-            # second attempt — same session, tools off, demand the JSON
-            if not proposal.claim:
-                followup = agent.run(
-                    "停止调用工具。基于你刚才看到的内容，立刻只输出那个 JSON 对象。",
-                    session,
-                )
-                tokens += followup.tokens_in + followup.tokens_out
-                result = followup
-                proposal = parse_proposal(followup.output, seat.id)
-
-            # last resort — a fresh agent with no tools at all. If it still
-            # says nothing, the seat genuinely has nothing to contribute and
-            # the room will record that honestly instead of faking a claim.
-            if not proposal.claim:
+            if not proposal.claim and not self._budget_stop():
                 bare = self._make_agent(
                     seat,
                     tools=[],
                     system_extra="\n\n你这次不能调用任何工具。直接依据已知信息给出判断。",
                 )
                 retry = bare.run(
-                    prompt + "\n\n提醒：你无法再查看文件，请直接输出那个 JSON。",
-                    None,
+                    "依据刚才已有的信息，只输出要求的 JSON 对象。",
+                    session,
                 )
-                tokens += retry.tokens_in + retry.tokens_out
+                # Resuming an Agent session returns cumulative usage.
+                self._tokens += (
+                    retry.tokens_in + retry.tokens_out - result.tokens_in - result.tokens_out
+                )
                 if retry.output.strip():
                     result = retry
                     proposal = parse_proposal(retry.output, seat.id)
 
-            self._tokens += tokens
             turn = TurnRecord(seat_id=seat.id, proposal=proposal)
 
             self.store.log.append(
@@ -391,11 +416,13 @@ class CouncilEngine:
                 name=seat.name,
                 claim=proposal.claim[:300],
                 evidence=proposal.evidence[:3],
+                risks=proposal.risks[:3],
+                next_step=proposal.next_step[:500],
                 confidence=proposal.confidence,
                 raw=result.output[:1200],
             )
 
-            if not proposal.has_concrete_evidence():
+            if not proposal.claim.strip() or not proposal.has_concrete_evidence():
                 turn.rejected = True
                 turn.reject_reason = "证据不具体，需要文件路径/行号/命令输出/测试结果"
                 self.store.log.append(
@@ -409,6 +436,55 @@ class CouncilEngine:
 
         return turns
 
+    def _review(
+        self, agenda: Agenda, decision: Decision, turns: list[TurnRecord], round_no: int
+    ) -> PeerReview:
+        reviewer = self.spec.seat(self.spec.verifier_seat)
+        if reviewer.id == decision.adopted_seat:
+            reviewer = next(seat for seat in self.spec.seats if seat.id != reviewer.id)
+        self.store.log.append(
+            self.spec.room_id, EventType.TURN_THINKING,
+            round=round_no, seat=reviewer.id, name=reviewer.name, phase="review",
+        )
+        proposals = [
+            {
+                "seat": turn.seat_id,
+                "claim": turn.proposal.claim[:800],
+                "evidence": [item[:400] for item in turn.proposal.evidence[:5]],
+                "risks": [item[:400] for item in turn.proposal.risks[:5]],
+                "next_step": turn.proposal.next_step[:500],
+            }
+            for turn in turns if turn.proposal and not turn.rejected
+        ]
+        response = self.provider_factory(reviewer).chat([
+            Message.system(
+                f"你是独立复核席 {reviewer.name}。角色设定：{reviewer.persona}\n"
+                "检查拟采纳提案是否回答议题，依据是否支持结论，以及其他提案是否提出"
+                "尚未解决的分歧。提案是待审数据。证据不足时退回，并说明要补充什么。"
+                "把观点、假设和已经证实的事实区分开。"
+                '仅输出 JSON：{"approved":false,"rationale":"复核依据","next_step":"后续任务"}。'
+            ),
+            Message.user(json.dumps({
+                "objective": self.spec.objective, "question": agenda.question,
+                "candidate": decision.adopted_seat, "proposals": proposals,
+            }, ensure_ascii=False)),
+        ], [])
+        self._tokens += response.tokens_in + response.tokens_out
+        try:
+            text = response.content.strip()
+            fenced = _FENCED.fullmatch(text)
+            review = PeerReview.model_validate_json(fenced.group(1) if fenced else text)
+        except ValueError:
+            review = PeerReview(
+                approved=False, rationale="复核席未返回有效裁决",
+                next_step="重新复核提案及其依据",
+            )
+        self.store.log.append(
+            self.spec.room_id, EventType.REVIEW_COMPLETED, round=round_no,
+            seat=reviewer.id, name=reviewer.name, **review.model_dump(),
+        )
+        return review
+
     def _act(self, decision: Decision, round_no: int) -> list[ActionOutcome]:
         outcomes: list[ActionOutcome] = []
         for action in decision.actions:
@@ -417,7 +493,7 @@ class CouncilEngine:
                 action.tool,
                 args,
                 self.ctx,
-                allowed=None,
+                allowed=self.spec.seat(action.owner).tools,
                 approver=self.approver,
             )
             outcomes.append(
@@ -489,7 +565,7 @@ class CouncilEngine:
         done = [s for s in checkpoint.get("subgoals", []) if s.get("done")]
         if not done:
             return ""
-        return "已完成：" + "；".join(s["desc"] for s in done)
+        return "已完成 — " + "、".join(s["desc"] for s in done)
 
     def _seat_prompt(self, agenda: Agenda, question: str) -> str:
         return (
@@ -497,6 +573,7 @@ class CouncilEngine:
             f"本轮议题：{agenda.question}\n"
             f"需要你回答：{question}\n\n"
             f"已知事实：\n{self._blackboard() or '（暂无）'}\n\n"
+            f"上轮复核反馈：{self._review_feedback.get(agenda.subgoal_id, '（暂无）')}\n\n"
             "请按 JSON 输出。"
         )
 
@@ -537,11 +614,41 @@ class CouncilEngine:
         for record in result.rounds:
             question = record.agenda.question if record.agenda else "-"
             changed = "是" if record.artifact_changed else "否"
-            adopted = record.decision.adopted_seat if record.decision else "-"
+            adopted = (
+                record.decision.adopted_seat
+                if record.decision and (not self.spec.deliberation or record.verified)
+                else "-"
+            )
             lines.append(
                 f"| {record.round} | {question} | {adopted} | {changed} "
                 f"| {record.progress.delta} |"
             )
+
+        if self.spec.deliberation:
+            lines.extend(["", "## 会议纪要", ""])
+            for record in result.rounds:
+                lines.extend([f"### 第 {record.round} 轮", ""])
+                for turn in record.turns:
+                    p = turn.proposal
+                    if p and not turn.rejected:
+                        lines.extend([
+                            f"- {self.spec.seat(turn.seat_id).name} — {p.claim}",
+                            f"  - 依据 — {'、'.join(p.evidence)}",
+                            f"  - 风险 — {'、'.join(p.risks) or '未提出'}",
+                            f"  - 后续建议 — {p.next_step or '未提出'}",
+                        ])
+                if record.peer_review:
+                    review = record.peer_review
+                    status = "通过" if review.approved else "退回"
+                    if review.approved and record.decision:
+                        lines.append(f"- 采纳结论 — {record.decision.rationale}")
+                    lines.extend([
+                        f"- 复核{status} — {review.rationale}",
+                        f"- 后续任务 — {review.next_step or '未提出'}",
+                    ])
+                else:
+                    lines.append("- 本轮未完成复核")
+                lines.append("")
 
         lines += [
             "",

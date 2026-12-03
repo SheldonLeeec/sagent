@@ -152,12 +152,13 @@ def _run_conversation(
 
 
 def start_council(
-    objective: str, provider_name: str | None, participants: list[str] | None = None
+    objective: str, provider_name: str | None, participants: list[str] | None = None,
+    deliberation: bool = False,
 ) -> str:
     task_id, task = runtime.create()
     threading.Thread(
         target=_run_council,
-        args=(task, objective, provider_name, participants),
+        args=(task, objective, provider_name, participants, deliberation),
         daemon=True,
     ).start()
     return task_id
@@ -168,6 +169,7 @@ def _run_council(
     objective: str,
     provider_name: str | None,
     participants: list[str] | None,
+    deliberation: bool,
 ) -> None:
     resolved = provider_name or load_app_config().provider or "mock"
 
@@ -181,17 +183,20 @@ def _run_council(
             settings.workspace,
             f"room_{uuid.uuid4().hex[:6]}",
         )
+        spec.deliberation = deliberation
 
         if resolved == "mock":
-            providers = {
-                seat.id: MockProvider(
-                    script=[ChatResponse(content=text) for text in generic_mock_script(seat.name)]
-                )
-                for seat in spec.seats
-            }
-
             def factory(seat):  # noqa: ANN001
-                return providers[seat.id]
+                def respond(messages):
+                    if messages[0].content.startswith("你是独立复核席"):
+                        return ChatResponse(content=json.dumps({
+                            "approved": True,
+                            "rationale": "模拟复核通过，用于演示事件和报告。",
+                            "next_step": "切换真实模型后复核实际资料。",
+                        }, ensure_ascii=False))
+                    return ChatResponse(content=generic_mock_script(seat.name, rounds=1)[0])
+
+                return MockProvider(script=[respond])
         else:
 
             def factory(seat):  # noqa: ANN001
@@ -215,6 +220,7 @@ def _run_council(
                 "tokens": result.tokens_in,
                 "stopped": result.stopped_reason,
                 "report": result.report_path,
+                "minutes": engine.store.report_path.read_text(encoding="utf-8"),
                 "subgoals": [{"desc": s.desc, "done": s.done} for s in result.subgoals],
             },
         )

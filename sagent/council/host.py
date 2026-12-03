@@ -35,6 +35,11 @@ class RuleHost:
     """Deterministic placeholder. Same contract as a model-backed host."""
 
     def plan(self, spec: RoomSpec) -> list[Subgoal]:
+        if spec.deliberation:
+            return [Subgoal(
+                id="g1", desc=spec.objective.strip(),
+                check="提案回答议题，证据支持结论，关键分歧已处理",
+            )]
         parts = [p.strip() for p in _SPLIT.split(spec.objective) if len(p.strip()) >= 4]
         if not parts:
             parts = [spec.objective.strip()]
@@ -49,7 +54,7 @@ class RuleHost:
 
         # everyone at the table gets to speak. Rotating two per round made the
         # room feel broken: you seat three people and one never talks.
-        picked = list(spec.seats)[:4]
+        picked = spec.seats
 
         assignments = [
             Assignment(
@@ -79,7 +84,7 @@ class RuleHost:
         ]
 
         writer = next((s for s in spec.seats if "write_file" in s.tools), None)
-        if writer is None:
+        if spec.deliberation or writer is None:
             # discussion-only room: there is nothing to write, and pretending
             # otherwise would fail every round on a denied action
             return Decision(

@@ -36,6 +36,7 @@ class EventType(StrEnum):
     TURN_THINKING = "turn.thinking"
     TURN_SPOKEN = "turn.spoken"
     TURN_REJECTED = "turn.rejected"
+    REVIEW_COMPLETED = "review.completed"
     DECISION_MADE = "decision.made"
     ARTIFACT_CHANGED = "artifact.changed"
     VERIFY_PASSED = "verify.passed"

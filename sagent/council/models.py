@@ -47,8 +47,6 @@ class SeatSpec(BaseModel):
     max_tokens_per_turn: int = 8000
     # optional reference to a saved role; expanded before the room runs
     role_id: str | None = None
-    # when set, the saved role's persona/tools replace the inline ones
-    role_id: str | None = None
 
 
 class RoomSpec(BaseModel):
@@ -56,6 +54,7 @@ class RoomSpec(BaseModel):
     objective: str
     workspace: Path
     host_model: str = "mock"
+    deliberation: bool = False
     seats: list[SeatSpec] = Field(min_length=2, max_length=5)
     budget: Budget = Field(default_factory=Budget)
     verifier_seat: str
@@ -132,7 +131,7 @@ class Proposal(BaseModel):
         if not self.evidence:
             return False
 
-        markers = ("/", "\\", ":", "line", "行", "test", "测试", "exit", "node", "page")
+        markers = ("/", "\\", ":", "：", "line", "行", "test", "测试", "exit", "node", "page")
         file_like = re.compile(
             r"[\w-]+\.(py|md|json|txt|toml|ya?ml|ts|js|css|html|cfg|ini)\b", re.I
         )
@@ -184,12 +183,24 @@ class Progress(BaseModel):
     reason: str = ""
 
 
+class PeerReview(BaseModel):
+    approved: bool = Field(strict=True)
+    rationale: str = Field(min_length=1, max_length=1600)
+    next_step: str = Field(default="", max_length=800)
+
+    @field_validator("rationale", mode="before")
+    @classmethod
+    def strip_rationale(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+
 class RoundRecord(BaseModel):
     round: int
     state: RoomState
     agenda: Agenda | None = None
     turns: list[TurnRecord] = Field(default_factory=list)
     decision: Decision | None = None
+    peer_review: PeerReview | None = None
     outcomes: list[ActionOutcome] = Field(default_factory=list)
     artifact_changed: bool = False
     verified: bool = False

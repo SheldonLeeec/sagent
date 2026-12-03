@@ -8,6 +8,7 @@ role can write, the last seat is demoted to read-only for that round.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from ..roles import RoleStore, role_or_default
@@ -62,7 +63,10 @@ def build_room(
             )
         )
 
-    verifier = next((s for s in seats if not (WRITE_TOOLS & set(s.tools))), None)
+    read_only = [seat for seat in seats if not (WRITE_TOOLS & set(seat.tools))]
+    verifier = next((seat for seat in read_only if seat.role_id == "reviewer"), None)
+    if verifier is None and read_only:
+        verifier = read_only[0]
     if verifier is None:
         last = seats[-1]
         last.tools = [tool for tool in last.tools if tool not in WRITE_TOOLS]
@@ -83,13 +87,11 @@ def generic_mock_script(seat_name: str, rounds: int = 10) -> list[str]:
     """Enough plausible proposals for any seat, so a mock room can run
     regardless of who the user picked."""
     claim = f"{seat_name}认为应当先确认现状再下结论"
-    return [
-        (
-            '{"claim":"' + claim + '",'
-            '"evidence":["根目录有 README.md 与 pyproject.toml",'
-            '"docs/ 下存有两份设计文档"],'
-            '"risks":["没有实际运行结果支撑"],'
-            '"next_step":"先读关键文件确认结构","confidence":72}'
-        )
-        for _ in range(rounds)
-    ]
+    proposal = json.dumps({
+        "claim": "模拟提案 · " + claim,
+        "evidence": ["演示数据：这里只验证会议流程"],
+        "risks": ["模拟输出无法支持实际决策"],
+        "next_step": "切换真实模型并提供可核对的资料",
+        "confidence": 72,
+    }, ensure_ascii=False)
+    return [proposal] * rounds

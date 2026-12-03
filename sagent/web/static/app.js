@@ -915,12 +915,27 @@ function handleCouncil(payload) {
 
     case "turn.thinking":
       highlightSeat(p.seat, p.name);
-      $("#councilMeta").textContent = (p.name || "席位") + " 正在思考…";
+      $("#councilMeta").textContent = (p.name || "席位") +
+        (p.phase === "review" ? " 正在复核提案…" : " 正在准备提案…");
       break;
 
-    case "turn.spoken":
-      addSpeech(p.round, p.name || p.seat, p.claim || "", false, p.raw);
+    case "turn.spoken": {
+      const lines = [p.claim];
+      if (p.evidence?.length) lines.push("依据 · " + p.evidence.join("、"));
+      if (p.risks?.length) lines.push("风险 · " + p.risks.join("、"));
+      if (p.next_step) lines.push("后续 · " + p.next_step);
+      addSpeech(p.round, p.name || p.seat, lines.filter(Boolean).join("\n"), false, p.raw);
       highlightSeat(p.seat, p.name);
+      break;
+    }
+
+    case "review.completed":
+      addSpeech(
+        p.round,
+        (p.name || p.seat) + " · 复核" + (p.approved ? "通过" : "退回"),
+        [p.rationale, p.next_step && "后续 · " + p.next_step].filter(Boolean).join("\n"),
+        false
+      );
       break;
 
     case "turn.rejected":
@@ -954,6 +969,7 @@ function handleCouncil(payload) {
       break;
 
     case "council.result":
+      clearSeatHighlight();
       $("#councilMeta").textContent = p.achieved
         ? "达成 · " + p.rounds + " 轮 · " + (p.tokens || 0).toLocaleString() + " tokens"
         : "未达成（" + p.stopped + "）";
@@ -961,6 +977,16 @@ function handleCouncil(payload) {
         p.achieved ? "完成，报告在 " + p.report : "停在 " + p.stopped + "，报告在 " + p.report,
         p.achieved ? "var(--ok)" : "var(--muted)"
       );
+      if (p.minutes) {
+        const details = document.createElement("details");
+        details.className = "council-minutes";
+        const title = document.createElement("summary");
+        title.textContent = "查看完整会议纪要";
+        const report = document.createElement("pre");
+        report.textContent = p.minutes;
+        details.append(title, report);
+        $("#councilLog").appendChild(details);
+      }
       break;
 
     case "error":
@@ -970,6 +996,7 @@ function handleCouncil(payload) {
 
     case "done":
       councilBusy = false;
+      renderSeatPicker();
       $("#councilStart").disabled = false;
       $("#councilStart").textContent = "开会";
       break;
@@ -981,6 +1008,7 @@ async function startCouncil() {
   if (!objective || councilBusy) return;
 
   councilBusy = true;
+  renderSeatPicker();
   councilRounds.clear();
 
   // only the log is cleared — wiping councilBody would delete the round table
@@ -1005,8 +1033,10 @@ async function startCouncil() {
         objective,
         provider: providerSelect.value,
         participants: councilSeats,
+        deliberation: true,
       }),
     });
+    if (!response.ok) throw new Error("会议请求失败");
     const data = await response.json();
 
     const source = new EventSource("/api/stream/" + data.task_id);
@@ -1023,6 +1053,7 @@ async function startCouncil() {
   } catch (err) {
     $("#councilMeta").textContent = "无法连接本地服务";
     councilBusy = false;
+    renderSeatPicker();
     $("#councilStart").disabled = false;
     $("#councilStart").textContent = "开会";
   }
@@ -1463,6 +1494,8 @@ function renderSeatPicker() {
     const chip = document.createElement("button");
     chip.className = "pick" + (on ? " on" : "");
     chip.textContent = role.name;
+    chip.disabled = councilBusy;
+    chip.setAttribute("aria-pressed", String(on));
 
     chip.addEventListener("click", () => {
       if (on) {

@@ -108,12 +108,13 @@ class CouncilRequest(BaseModel):
     objective: str
     provider: str | None = None
     participants: list[str] | None = None
+    deliberation: bool = False
 
 
 @router.post("/api/council/start")
 def start_council(request: CouncilRequest) -> dict[str, str]:
     task_id = services.start_council(
-        request.objective, request.provider, request.participants
+        request.objective, request.provider, request.participants, request.deliberation
     )
     return {"task_id": task_id}
 
