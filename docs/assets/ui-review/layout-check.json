@@ -1,0 +1,13 @@
+{
+  "width": 880,
+  "labelCount": 5,
+  "buttonText": [
+    "添加节点",
+    "删除节点",
+    "删除连线",
+    "载入示例",
+    "保存为模板"
+  ],
+  "allUncovered": true,
+  "minimumContrast": 5.239404923531208
+}

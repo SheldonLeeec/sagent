@@ -27,6 +27,9 @@ venv/
 dist-server/
 dist/
 desktop/release*/
+releases/
+# 旧安装目录的历史副本，仅清理期间存在
+download/
 *.spec
 
 # ---- Node / 前端 ----
