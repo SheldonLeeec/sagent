@@ -36,6 +36,7 @@ export function Rail({
 
   const recent = workspaces
     .flatMap((workspace) => workspace.conversations.map((conversation) => ({ workspace, conversation })))
+    .sort((left, right) => Number(Boolean(right.conversation.pinned)) - Number(Boolean(left.conversation.pinned)))
     .slice(0, 8)
 
   const toggleGroup = (id: string) => setCollapsed((current) => {
@@ -49,7 +50,7 @@ export function Rail({
     workspaceLevel === 2 ? false : workspaceLevel === 1 ? id === activeWorkspace : !collapsed.has(id)
 
   const workspaceMenu = (workspace: Workspace): MenuItem[] => [
-    { id: 'pin', label: '置顶', icon: <Pin size={14} />, onSelect: () => onPinWorkspace(workspace.id) },
+    { id: 'pin', label: workspace.pinned ? '取消置顶' : '置顶', icon: <Pin size={14} />, onSelect: () => onPinWorkspace(workspace.id) },
     { id: 'folder', label: '打开文件夹', icon: <Folder size={14} />, disabled: true, hint: '桌面端' },
     {
       id: 'rename', label: '编辑分组', icon: <Pencil size={14} />,
@@ -63,7 +64,12 @@ export function Rail({
   ]
 
   const conversationMenu = (workspace: Workspace, conversationId: string, title: string): MenuItem[] => [
-    { id: 'pin', label: '置顶', icon: <Pin size={14} />, onSelect: () => onPinConversation(conversationId) },
+    {
+      id: 'pin',
+      label: workspaces.flatMap((item) => item.conversations).find((chat) => chat.id === conversationId)?.pinned ? '取消置顶' : '置顶',
+      icon: <Pin size={14} />,
+      onSelect: () => onPinConversation(conversationId),
+    },
     {
       id: 'rename',
       label: '重命名',
@@ -132,6 +138,7 @@ export function Rail({
               onContextMenu={(event) => openAt(event, conversationMenu(workspace, conversation.id, conversation.title))}>
               <button className={conversation.id === activeConversation ? 'leaf on' : 'leaf'}
                 onClick={() => onSelectConversation(workspace.id, conversation.id)}>
+                {conversation.pinned && <Pin size={11} className="pin-mark" />}
                 <span className="leaf-title">{conversation.title}</span>
                 <span className="leaf-time">{conversation.updatedAt}</span>
               </button>
@@ -159,6 +166,7 @@ export function Rail({
                     <Chevron size={11} className="chev" />
                     <Folder size={14} />
                     <span>{workspace.name}</span>
+                    {workspace.pinned && <Pin size={11} className="pin-mark" />}
                   </button>
                   <button className="icon-btn row-actions" title="新建会话" aria-label="新建会话"
                     onClick={() => onNewConversation(workspace.id)}><ChatPlus size={14} /></button>
@@ -172,6 +180,7 @@ export function Rail({
                         onContextMenu={(event) => openAt(event, conversationMenu(workspace, conversation.id, conversation.title))}>
                         <button className={conversation.id === activeConversation ? 'leaf sub on' : 'leaf sub'}
                           onClick={() => onSelectConversation(workspace.id, conversation.id)}>
+                          {conversation.pinned && <Pin size={11} className="pin-mark" />}
                           <span className="leaf-title">{conversation.title}</span>
                           <span className="leaf-time">{conversation.updatedAt}</span>
                         </button>

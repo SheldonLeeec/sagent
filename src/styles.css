@@ -455,3 +455,82 @@ label { display: grid; gap: 5px; color: var(--text); font-size: 12px; }
   background: transparent; color: var(--muted-2); font-size: 11.5px;
 }
 .chip-add:hover:not(:disabled) { border-color: #4d8469; color: #9fe0c2; background: transparent; }
+
+.pin-mark { flex: none; color: #7fd6b0; opacity: .85; }
+
+/* ---------- 角色库树状结构 ---------- */
+.roles-layout { display: grid; grid-template-columns: 292px minmax(0, 1fr); gap: 20px; align-items: start; }
+.roles-tree {
+  display: grid; align-content: start; gap: 1px; padding: 8px 6px 10px;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--card);
+  max-height: 520px; overflow: auto;
+}
+.roles-tree-head {
+  display: flex; align-items: center; gap: 8px; padding: 0 4px 8px 8px;
+  margin-bottom: 4px; border-bottom: 1px solid var(--line);
+}
+.roles-tree-head span { font-size: 11px; color: var(--muted-2); letter-spacing: .4px; }
+.roles-tree-head button { margin-inline-start: auto; }
+
+.tree-row {
+  display: flex; align-items: center; gap: 2px; min-height: 28px;
+  border-radius: 7px;
+}
+.tree-row:hover { background: var(--hover); }
+.tree-row.on { background: #2c2c33; }
+.tree-toggle {
+  display: grid; place-items: center; width: 18px; min-height: 18px;
+  padding: 0; border: 0; background: transparent; color: var(--muted-2); flex: none;
+}
+.tree-toggle:hover:not(:disabled) { background: transparent; color: var(--text); }
+.tree-toggle .chev { transition: transform .16s ease; }
+.tree-toggle[aria-expanded='true'] .chev { transform: rotate(90deg); }
+.tree-name {
+  display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0;
+  min-height: 26px; padding: 0 6px 0 0; border: 0; background: transparent;
+  color: #c9c9d2; font-size: 12.5px; justify-content: flex-start;
+}
+.tree-name:hover:not(:disabled) { background: transparent; color: var(--text); }
+.tree-row.on .tree-name, .tree-leaf.on .tree-name { color: var(--text); font-weight: 550; }
+.tree-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree-name small { color: var(--muted-2); font-size: 10.5px; margin-inline-start: 2px; }
+.tree-name em { font-style: normal; padding: 0 5px; border-radius: 4px; background: var(--accent-dim); color: #9fe0c2; font-size: 10px; }
+.tree-actions { display: flex; gap: 1px; opacity: 0; transition: opacity .12s; }
+.tree-row:hover .tree-actions { opacity: 1; }
+.tree-actions .icon-btn { min-width: 22px; min-height: 22px; }
+
+.tree-leaf { display: flex; align-items: center; min-height: 26px; border-radius: 7px; }
+.tree-leaf:hover { background: var(--hover); }
+.tree-leaf.on { background: #2c2c33; }
+.leaf-dot { width: 5px; height: 5px; border-radius: 50%; background: #4f7f68; flex: none; margin-inline-start: 2px; }
+.tree-input {
+  min-height: 22px; padding: 0 6px; font-size: 12px;
+  border-radius: 6px; border: 1px solid #4d8469; background: #17171a;
+}
+.tree-add {
+  display: flex; align-items: center; gap: 6px; margin-top: 6px;
+  min-height: 26px; padding: 0 8px; border: 1px dashed #3a3a42;
+  border-radius: 7px; background: transparent; color: var(--muted-2); font-size: 12px;
+  justify-content: flex-start;
+}
+.tree-add:hover:not(:disabled) { border-color: #4d8469; color: #9fe0c2; background: transparent; }
+
+.roles-detail { min-height: 260px; }
+.roles-detail .field { max-width: 460px; }
+.detail-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 14px; }
+.detail-head h4 { margin: 0; font-size: 14px; font-weight: 600; }
+.detail-path { color: var(--muted-2); font-size: 11.5px; }
+.detail-empty {
+  display: grid; justify-items: center; gap: 8px; padding: 42px 20px;
+  border: 1px dashed #3a3a42; border-radius: 12px; text-align: center;
+}
+.detail-mark {
+  width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center;
+  background: #23232a; color: var(--muted-2); border: 1px solid var(--line);
+}
+.detail-empty h4 { margin: 0; font-size: 13px; font-weight: 600; }
+.detail-empty p { margin: 0; max-width: 320px; color: var(--muted-2); font-size: 11.5px; line-height: 1.7; }
+.detail-badge { padding: 1px 7px; border-radius: 999px; background: var(--accent-dim); color: #9fe0c2; font-size: 10.5px; }
+.detail-body { display: grid; gap: 6px; margin-bottom: 16px; max-width: 460px; }
+.detail-label { color: var(--muted-2); font-size: 11px; letter-spacing: .3px; }
+.detail-body p { margin: 0 0 10px; color: #d8d8e0; font-size: 12.8px; line-height: 1.75; }

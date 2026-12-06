@@ -45,7 +45,9 @@ export function App() {
     setSpaces((current) => {
       const target = current.find((item) => item.id === workspaceId)
       if (!target) return current
-      return [target, ...current.filter((item) => item.id !== workspaceId)]
+      const flipped = { ...target, pinned: !target.pinned }
+      const rest = current.filter((item) => item.id !== workspaceId)
+      return [flipped, ...rest].sort((left, right) => Number(Boolean(right.pinned)) - Number(Boolean(left.pinned)))
     })
   }
 
@@ -69,7 +71,9 @@ export function App() {
     setSpaces((current) => current.map((item) => {
       const target = item.conversations.find((chat) => chat.id === conversationId)
       if (!target) return item
-      return { ...item, conversations: [target, ...item.conversations.filter((chat) => chat.id !== conversationId)] }
+      const flipped = { ...target, pinned: !target.pinned }
+      const rest = item.conversations.filter((chat) => chat.id !== conversationId)
+      return { ...item, conversations: [flipped, ...rest].sort((left, right) => Number(Boolean(right.pinned)) - Number(Boolean(left.pinned))) }
     }))
   }
 

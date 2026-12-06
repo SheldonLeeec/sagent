@@ -17,6 +17,7 @@ export type Conversation = {
   title: string
   updatedAt: string
   role: string
+  pinned?: boolean
   entries: Entry[]
 }
 
@@ -25,6 +26,7 @@ export type Workspace = {
   name: string
   directory: string
   fullAccess: boolean
+  pinned?: boolean
   conversations: Conversation[]
 }
 
