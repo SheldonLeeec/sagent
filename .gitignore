@@ -2,3 +2,9 @@ node_modules/
 dist/
 .DS_Store
 *.log
+
+# 旧项目残留（等重启后系统释放再删）
+desktop/
+download/
+releases/
+.sagent/
