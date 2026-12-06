@@ -129,7 +129,7 @@ export function App() {
   const role = roleList.find((item) => item.id === roleId) ?? roleList[0]
 
   return (
-    <div className={inspector && !settings ? 'shell with-inspector' : 'shell'}>
+    <div className={inspector && mode === 'meeting' && !settings ? 'shell with-inspector' : 'shell'}>
       <Rail
         workspaces={spaces}
         activeWorkspace={wsId}
@@ -161,7 +161,10 @@ export function App() {
                 </button>
               ))}
             </div>
-            <button className="icon-btn" title="会话设置" onClick={() => setInspector((open) => !open)}><Panel size={15} /></button>
+            {mode === 'meeting' && (
+              <button className="icon-btn" title={inspector ? '隐藏会议记录' : '显示会议记录'}
+                onClick={() => setInspector((open) => !open)}><Panel size={15} /></button>
+            )}
           </div>
         </header>
 
@@ -197,44 +200,6 @@ export function App() {
         </aside>
       )}
 
-      {inspector && !settings && mode !== 'meeting' && (
-        <aside className="inspector">
-          <div className="inspector-head">
-            <h2>会话设置</h2>
-            <button className="icon-btn" onClick={() => setInspector(false)}>×</button>
-          </div>
-          <div className="field">
-            <span>角色</span>
-            <select value={roleId} onChange={(event) => setRoleId(event.target.value)}>
-              {roleList.map((item) => <option key={item.id} value={item.id}>{item.avatar ? `${item.avatar} ` : ''}{item.name}</option>)}
-            </select>
-          </div>
-          <div className="field">
-            <span>模型</span>
-            <input value={role.model} readOnly />
-          </div>
-          <div className="field">
-            <span>工作区权限</span>
-            <select defaultValue="full">
-              <option value="full">完全访问（可读写文件）</option>
-              <option value="read">只读</option>
-            </select>
-          </div>
-          {mode === 'flow' && (
-            <div className="field">
-              <span>节点缩放</span>
-              <input type="range" min={60} max={140} value={100 + zoom} onChange={(event) => setZoom(Number(event.target.value) - 100)} />
-            </div>
-          )}
-          <div className="inline-actions">
-            <button><Shield size={13} />权限说明</button>
-            <button><Users size={13} />角色详情</button>
-          </div>
-          <p style={{ color: 'var(--muted-2)', fontSize: 11.5, lineHeight: 1.7 }}>
-            这里是会话级的设置面板：角色、模型、权限都只影响当前会话，不改全局默认。
-          </p>
-        </aside>
-      )}
     </div>
   )
 }

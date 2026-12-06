@@ -46,7 +46,7 @@ function AssistantEntry({ entry }: { entry: Entry }) {
               <span className="dot" />
               <div>
                 <strong>{activity.title}</strong>
-                {activity.detail && <pre>{activity.detail}</pre>}
+                {activity.detail && <pre title={activity.detail}>{activity.detail.replace(/\s*\n\s*/g, ' · ')}</pre>}
               </div>
             </div>
           ))}

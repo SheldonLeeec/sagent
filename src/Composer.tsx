@@ -44,7 +44,7 @@ export function Composer({ mode, workspaceId, roleId, draft, running, onChangeDr
         <textarea rows={2} placeholder={hints[mode]} value={draft}
           onChange={(event) => onChangeDraft(event.target.value)}
           onKeyDown={(event) => {
-            if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); onSend(draft) }
+            if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); onSend(draft) }
           }} />
         <div className="composer-bar">
           <button className="icon-btn" title="添加内容" onClick={(event) => {
@@ -78,7 +78,7 @@ export function Composer({ mode, workspaceId, roleId, draft, running, onChangeDr
           </button>
         </div>
       </div>
-      <p className="composer-foot" hidden={folded}>Ctrl + Enter 发送 · 记录与凭据保存在本机</p>
+      <p className="composer-foot" hidden={folded}>Enter 发送 · Shift + Enter 换行 · 记录与凭据保存在本机</p>
       {plus && (
         <ContextMenu x={plus.x} y={plus.y} items={plusItems(onChangeMode)} onClose={() => setPlus(null)} />
       )}
