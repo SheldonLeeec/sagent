@@ -36,15 +36,16 @@ export type Role = {
   category: string
   description: string
   model: string
+  avatar?: string
 }
 
 export const roles: Role[] = [
-  { id: 'host', name: '主持人', category: '协作', description: '负责收敛议题、分配发言、产出结论与待办。', model: 'deepseek-chat' },
-  { id: 'architect', name: '架构师', category: '研发', description: '判断方案在工程上是否落地，给出模块边界与取舍。', model: 'deepseek-chat' },
-  { id: 'implementer', name: '实现工程师', category: '研发', description: '直接动手改代码，边写边解释为什么这么改。', model: 'deepseek-chat' },
-  { id: 'reviewer', name: '评审员', category: '研发', description: '只看风险与遗漏，不给鼓励性废话。', model: 'deepseek-chat' },
-  { id: 'analyst', name: '调研员', category: '研究', description: '查资料、比方案、给证据链，不臆测。', model: 'deepseek-chat' },
-  { id: 'writer', name: '文案', category: '写作', description: '把结论写成能直接发出去的文档。', model: 'deepseek-chat' },
+  { id: 'host', name: '主持人', category: '协作', description: '负责收敛议题、分配发言、产出结论与待办。', model: 'deepseek-chat', avatar: '🧭' },
+  { id: 'architect', name: '架构师', category: '研发', description: '判断方案在工程上是否落地，给出模块边界与取舍。', model: 'deepseek-chat', avatar: '🏛' },
+  { id: 'implementer', name: '实现工程师', category: '研发', description: '直接动手改代码，边写边解释为什么这么改。', model: 'deepseek-chat', avatar: '🛠' },
+  { id: 'reviewer', name: '评审员', category: '研发', description: '只看风险与遗漏，不给鼓励性废话。', model: 'deepseek-chat', avatar: '🔍' },
+  { id: 'analyst', name: '调研员', category: '研究', description: '查资料、比方案、给证据链，不臆测。', model: 'deepseek-chat', avatar: '📊' },
+  { id: 'writer', name: '文案', category: '写作', description: '把结论写成能直接发出去的文档。', model: 'deepseek-chat', avatar: '✍️' },
 ]
 
 const reply = (text: string, extra: Partial<Entry> = {}): Entry => ({

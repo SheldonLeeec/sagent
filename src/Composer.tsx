@@ -1,8 +1,8 @@
 import { useState } from 'react'
-import { Cpu, Folder, Link, Plus, Puzzle, Scissors, Send, Shield, Stop, Chat, Flow, Graduation, Users } from './icons'
+import { Chevron, Cpu, Folder, Link, Plus, Puzzle, Scissors, Send, Shield, Stop, Chat, Flow, Graduation, Users } from './icons'
 import { ContextMenu } from './ContextMenu'
 import type { MenuItem } from './ContextMenu'
-import { roles, workspaceById } from './data'
+import { roles as seedRoles, workspaceById } from './data'
 import type { Mode } from './data'
 
 type Props = {
@@ -26,13 +26,21 @@ const hints: Record<Mode, string> = {
 export function Composer({ mode, workspaceId, roleId, draft, running, onChangeDraft, onChangeRole, onChangeMode, onSend }: Props) {
   const [roleOpen, setRoleOpen] = useState(false)
   const [plus, setPlus] = useState<{ x: number; y: number } | null>(null)
+  const [folded, setFolded] = useState(false)
   const [fullAccess, setFullAccess] = useState(true)
   const workspace = workspaceById(workspaceId)
-  const role = roles.find((item) => item.id === roleId) ?? roles[0]
+  const role = seedRoles.find((item) => item.id === roleId) ?? seedRoles[0]
 
   return (
-    <div className="composer">
-      <div className="composer-card">
+    <div className={folded ? 'composer folded' : 'composer'}>
+      {mode === 'meeting' && (
+        <button className="composer-fold" onClick={() => setFolded((value) => !value)}
+          title={folded ? '展开输入区' : '收起输入区'}>
+          <Chevron size={13} className="fold-chev" />
+          <span>{folded ? '展开输入' : '收起输入'}</span>
+        </button>
+      )}
+      <div className="composer-card" hidden={folded}>
         <textarea rows={2} placeholder={hints[mode]} value={draft}
           onChange={(event) => onChangeDraft(event.target.value)}
           onKeyDown={(event) => {
@@ -54,7 +62,7 @@ export function Composer({ mode, workspaceId, roleId, draft, running, onChangeDr
             </button>
             {roleOpen && (
               <div className="popover" style={{ top: 'auto', bottom: 'calc(100% + 6px)', width: 232 }}>
-                {roles.map((item) => (
+                {seedRoles.map((item) => (
                   <button key={item.id} onClick={() => { onChangeRole(item.id); setRoleOpen(false) }}
                     style={{ color: item.id === roleId ? 'var(--accent)' : undefined }}>
                     <span>{item.name}</span>
@@ -70,7 +78,7 @@ export function Composer({ mode, workspaceId, roleId, draft, running, onChangeDr
           </button>
         </div>
       </div>
-      <p className="composer-foot">Ctrl + Enter 发送 · 记录与凭据保存在本机</p>
+      <p className="composer-foot" hidden={folded}>Ctrl + Enter 发送 · 记录与凭据保存在本机</p>
       {plus && (
         <ContextMenu x={plus.x} y={plus.y} items={plusItems(onChangeMode)} onClose={() => setPlus(null)} />
       )}

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Check, Chevron, Download, Plus, Send, Users, X } from './icons'
-import { roles } from './data'
+import { roles as seedRoles } from './data'
+import type { Role } from './data'
 
 export type MeetingLine = { id: string; roleId: string; name: string; round: number; text: string; kind: 'talk' | 'ask' | 'answer' | 'result' }
 
@@ -14,8 +15,9 @@ export type MeetingState = {
   result: string | null
 }
 
-const host = roles.find((role) => role.id === 'host')!
-const mark = (id: string) => roles.find((role) => role.id === id)?.name.slice(0, 1) ?? '?'
+const hostRole = seedRoles.find((role) => role.id === 'host')!
+const host = hostRole
+const mark = (id: string) => seedRoles.find((role) => role.id === id)?.avatar ?? seedRoles.find((role) => role.id === id)?.name.slice(0, 1) ?? '?'
 
 export const initialMeeting: MeetingState = {
   seats: ['host'],
@@ -41,11 +43,13 @@ const tail: { roleId: string; text: string }[] = [
   { roleId: 'implementer', text: '我接着把对话模式接上去，跑通一条消息的完整链路。' },
 ]
 
-export function MeetingView({ state, onChange }: {
+export function MeetingView({ state, onChange, roles = seedRoles }: {
   state: MeetingState
   onChange: (next: MeetingState | ((current: MeetingState) => MeetingState)) => void
+  roles?: Role[]
 }) {
   const [invite, setInvite] = useState(false)
+  const [picker, setPicker] = useState(false)
   const [other, setOther] = useState('')
   const timer = useRef<number | null>(null)
   const askRef = useRef<HTMLDivElement>(null)
@@ -131,7 +135,19 @@ export function MeetingView({ state, onChange }: {
     onChange((current) => ({ ...current, seats: current.seats.filter((id) => id !== roleId) }))
   }
 
-  const candidates = roles.filter((role) => role.id !== 'host' && !state.seats.includes(role.id))
+  const usage: Record<string, number> = { implementer: 24, architect: 18, reviewer: 12, analyst: 9, writer: 6 }
+  const candidates = roles
+    .filter((role) => role.id !== 'host' && !state.seats.includes(role.id))
+    .sort((left, right) => (usage[right.id] ?? 0) - (usage[left.id] ?? 0))
+  const topCandidates = candidates.slice(0, 5)
+
+  const finish = () => onChange((current) => ({
+    ...current,
+    running: false,
+    speaking: null,
+    asking: null,
+    result: current.result ?? '会议已由你提前结束。已完成的部分保留在右侧记录里，需要结论可以再跑一轮，或让主持人接着整理。',
+  }))
 
   return (
     <div className="meeting">
@@ -147,7 +163,7 @@ export function MeetingView({ state, onChange }: {
             return (
               <div key={roleId} className={speaking ? 'seat-card speaking' : 'seat-card'}
                 style={{ left: `${left}%`, top: `${top}%` }}>
-                <span className="seat-avatar">{mark(roleId)}</span>
+                <span className="seat-avatar">{roles.find((role) => role.id === roleId)?.avatar ?? mark(roleId)}</span>
                 <span className="seat-label">{roles.find((role) => role.id === roleId)?.name}</span>
                 {speaking && <span className="seat-wave"><i /><i /><i /></span>}
                 {roleId !== 'host' && state.round === 0 && (
@@ -179,19 +195,47 @@ export function MeetingView({ state, onChange }: {
               </button>
               {invite && (
                 <div className="popover invite-popover">
-                  {candidates.length ? candidates.map((role) => (
+                  <span className="popover-label">常用</span>
+                  {topCandidates.length ? topCandidates.map((role) => (
                     <button key={role.id} onClick={() => inviteRole(role.id)}>
-                      <span>{role.name}</span><small>{role.model}</small>
+                      <span><i className="role-avatar">{role.avatar ?? role.name.slice(0, 1)}</i>{role.name}</span>
+                      <small>{role.model}</small>
                     </button>
-                  )) : <span className="popover-empty">所有角色都已入座</span>}
+                  )) : <span className="popover-empty">都已在座</span>}
+                  <button className="popover-more" onClick={() => { setInvite(false); setPicker(true) }}>更多角色…</button>
                 </div>
               )}
             </div>
           )}
-          {state.result && <button onClick={() => onChange(initialMeeting)}><X size={14} />结束会议</button>}
+          {!state.result && state.round > 0 && <button onClick={finish}><X size={14} />结束会议</button>}
+          {state.result && <button onClick={() => onChange(initialMeeting)}><X size={14} />重置</button>}
           {state.result && <button><Download size={14} />导出纪要</button>}
         </div>
       </div>
+
+      {picker && (
+        <div className="modal-wrap" onClick={() => setPicker(false)}>
+          <div className="modal" onClick={(event) => event.stopPropagation()}>
+            <header>
+              <h2>从角色库选择</h2>
+              <button className="icon-btn" onClick={() => setPicker(false)}><X size={16} /></button>
+            </header>
+            <div className="picker-list">
+              {roles.filter((role) => role.id !== 'host').map((role) => {
+                const seated = state.seats.includes(role.id)
+                return (
+                  <button key={role.id} className="picker-item" disabled={seated}
+                    onClick={() => { inviteRole(role.id); setPicker(false) }}>
+                    <span className="role-avatar">{role.avatar ?? role.name.slice(0, 1)}</span>
+                    <span className="picker-text"><strong>{role.name}</strong><small>{role.description}</small></span>
+                    <span className="picker-state">{seated ? '在座' : '邀请'}</span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        </div>
+      )}
 
       {state.asking && (
         <div className="ask-card" ref={askRef}>
@@ -229,7 +273,7 @@ export function MeetingView({ state, onChange }: {
   )
 }
 
-export function MeetingLog({ state }: { state: MeetingState }) {
+export function MeetingLog({ state, roles = seedRoles }: { state: MeetingState; roles?: Role[] }) {
   const box = useRef<HTMLDivElement>(null)
   useEffect(() => {
     box.current?.scrollTo({ top: box.current.scrollHeight, behavior: 'smooth' })

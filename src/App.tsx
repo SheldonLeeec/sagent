@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Chat, Flow, Folder, Panel, Shield, Users } from './icons'
 import { Rail } from './Rail'
 import { ChatView } from './ChatView'
@@ -6,9 +6,10 @@ import { MeetingLog, MeetingView, initialMeeting } from './MeetingView'
 import { FlowView } from './FlowView'
 import { Composer } from './Composer'
 import { SettingsView } from './SettingsView'
-import { roles, workspaceById, workspaces } from './data'
+import { roles as seedRoles, workspaceById, workspaces } from './data'
 import type { Mode } from './data'
 import type { MeetingState } from './MeetingView'
+import type { Role } from './data'
 
 const modes: { id: Mode; label: string }[] = [
   { id: 'chat', label: '对话' },
@@ -28,6 +29,13 @@ export function App() {
   const [inspector, setInspector] = useState(true)
   const [zoom, setZoom] = useState(0)
   const [meeting, setMeeting] = useState<MeetingState>(initialMeeting)
+  const [roleList, setRoleList] = useState<Role[]>(seedRoles)
+  const [theme, setTheme] = useState(() => localStorage.getItem('sagent-theme') ?? 'slate')
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme
+    localStorage.setItem('sagent-theme', theme)
+  }, [theme])
 
   const workspace = spaces.find((item) => item.id === wsId) ?? spaces[0]
   const conversation = workspace.conversations.find((item) => item.id === convId) ?? workspace.conversations[0]
@@ -117,7 +125,7 @@ export function App() {
     }))
     setDraft('')
   }
-  const role = roles.find((item) => item.id === roleId) ?? roles[0]
+  const role = roleList.find((item) => item.id === roleId) ?? roleList[0]
 
   return (
     <div className={inspector && !settings ? 'shell with-inspector' : 'shell'}>
@@ -157,12 +165,13 @@ export function App() {
         </header>
 
         {settings ? (
-          <SettingsView onClose={() => setSettings(false)} />
+          <SettingsView onClose={() => setSettings(false)} theme={theme} onTheme={setTheme}
+            roles={roleList} onPatchRole={(id, patch) => setRoleList((current) => current.map((item) => item.id === id ? { ...item, ...patch } : item))} />
         ) : (
           <>
             <div className="stage-body">
               {mode === 'chat' && conversation && <ChatView conversation={conversation} roleName={role.name} />}
-              {mode === 'meeting' && <MeetingView state={meeting} onChange={setMeeting} />}
+              {mode === 'meeting' && <MeetingView state={meeting} onChange={setMeeting} roles={roleList} />}
               {mode === 'flow' && <FlowView />}
             </div>
             <Composer
@@ -195,7 +204,7 @@ export function App() {
           <div className="field">
             <span>角色</span>
             <select value={roleId} onChange={(event) => setRoleId(event.target.value)}>
-              {roles.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+              {roleList.map((item) => <option key={item.id} value={item.id}>{item.avatar ? `${item.avatar} ` : ''}{item.name}</option>)}
             </select>
           </div>
           <div className="field">

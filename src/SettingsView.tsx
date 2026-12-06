@@ -2,17 +2,25 @@ import { useState } from 'react'
 import { ArrowLeft, Check, Chevron, Cpu, Folder, More, Pencil, Plus, Refresh, Shield, Trash, Users, Wand } from './icons'
 import { ContextMenu } from './ContextMenu'
 import type { MenuItem } from './ContextMenu'
-import { roles } from './data'
+import { roles as seedRoles } from './data'
+import type { Role } from './data'
 
-type Section = 'account' | 'roles' | 'update' | 'about'
+type Section = 'account' | 'roles' | 'appearance' | 'update' | 'about'
 const navItems: { id: Section; label: string }[] = [
   { id: 'account', label: '账户与工作区' },
   { id: 'roles', label: '角色与 API' },
+  { id: 'appearance', label: '外观' },
   { id: 'update', label: '更新' },
   { id: 'about', label: '关于' },
 ]
 
-export function SettingsView({ onClose }: { onClose: () => void }) {
+export function SettingsView({ onClose, theme, onTheme, roles, onPatchRole }: {
+  onClose: () => void
+  theme: string
+  onTheme: (theme: string) => void
+  roles: Role[]
+  onPatchRole: (id: string, patch: Partial<Role>) => void
+}) {
   const [section, setSection] = useState<Section>('account')
   return (
     <div className="settings">
@@ -28,7 +36,8 @@ export function SettingsView({ onClose }: { onClose: () => void }) {
 
       <div className="settings-pane">
         {section === 'account' && <AccountPane onEditRoles={() => setSection('roles')} />}
-        {section === 'roles' && <RolesPane />}
+        {section === 'roles' && <RolesPane roles={roles} onPatchRole={onPatchRole} />}
+        {section === 'appearance' && <AppearancePane theme={theme} onTheme={onTheme} />}
         {section === 'update' && <UpdatePane />}
         {section === 'about' && <AboutPane />}
       </div>
@@ -64,7 +73,7 @@ function AccountPane({ onEditRoles }: { onEditRoles: () => void }) {
 /* ---------------- 角色库：分组树 + 角色 ---------------- */
 
 type Group = { id: string; name: string; parentId: string | null }
-type Member = { id: string; name: string; description: string; useCases: string; groupId: string; model: string }
+type Member = { id: string; name: string; description: string; useCases: string; groupId: string; model: string; avatar: string }
 
 const seedGroups: Group[] = [
   { id: 'g-dev', name: '研发', parentId: null },
@@ -85,13 +94,14 @@ const groupOfRole: Record<string, string> = {
   writer: 'g-writing',
 }
 
-const seedMembers: Member[] = roles.map((role) => ({
+const membersOfRoles = (source: Role[]): Member[] => source.map((role) => ({
   id: role.id,
   name: role.name,
   description: role.description,
   useCases: '',
   groupId: groupOfRole[role.id] ?? 'g-dev',
   model: role.model,
+  avatar: role.avatar ?? role.name.slice(0, 1),
 }))
 
 let seq = 0
@@ -116,9 +126,11 @@ function polish(name: string, text: string) {
   return `${head}${sentences}。遇到信息不足时先说明假设，再给结论。`
 }
 
-function RolesPane() {
+function RolesPane({ roles, onPatchRole }: { roles: Role[]; onPatchRole: (id: string, patch: Partial<Role>) => void }) {
   const [groups, setGroups] = useState<Group[]>(seedGroups)
-  const [members, setMembers] = useState<Member[]>(seedMembers)
+  const [extra, setExtra] = useState<Member[]>([])
+  const [patched, setPatched] = useState<Record<string, Partial<Member>>>({})
+  const members: Member[] = [...membersOfRoles(roles).map((member) => ({ ...member, ...patched[member.id] })), ...extra]
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const [selectedGroup, setSelectedGroup] = useState<string | null>(null)
   const [selectedMember, setSelectedMember] = useState<string | null>('implementer')
@@ -168,14 +180,18 @@ function RolesPane() {
 
   const startRole = (groupId: string) => {
     setSelectedGroup(groupId)
-    setDraft({ id: nextId('r'), name: '', description: '', useCases: '', groupId, model: 'deepseek-chat' })
+    setDraft({ id: nextId('r'), name: '', description: '', useCases: '', groupId, model: 'deepseek-chat', avatar: '🙂' })
   }
 
   const saveRole = () => {
     if (!draft || !draft.name.trim()) return
-    setMembers((current) => current.some((member) => member.id === draft.id)
-      ? current.map((member) => member.id === draft.id ? draft : member)
-      : [...current, draft])
+    const exists = roles.some((role) => role.id === draft.id)
+    if (exists) {
+      setPatched((current) => ({ ...current, [draft.id]: draft }))
+      onPatchRole(draft.id, { name: draft.name, description: draft.description, model: draft.model, avatar: draft.avatar })
+    } else {
+      setExtra((current) => [...current, draft])
+    }
     setCollapsed((current) => {
       const next = new Set(current)
       next.delete(draft.groupId)
@@ -253,7 +269,7 @@ function RolesPane() {
               <div key={member.id} className={draft?.id === member.id ? 'tree-leaf on' : 'tree-leaf'}
                 style={{ paddingInlineStart: 6 + (depth + 1) * 14 + 18 }}>
                 <button className="tree-name" onClick={() => { setSelectedMember(member.id); setSelectedGroup(null); setDraft(null) }}>
-                  <span className="leaf-dot" />
+                  <span className="leaf-avatar">{member.avatar || member.name.slice(0, 1)}</span>
                   <span className="tree-label">{member.name}</span>
                   {member.id === 'implementer' && <em>当前</em>}
                 </button>
@@ -316,6 +332,18 @@ function RolesPane() {
               <div className="field"><span>名称</span>
                 <input value={draft.name} placeholder="例如：性能工程师"
                   onChange={(event) => setDraft({ ...draft, name: event.target.value })} /></div>
+              <div className="field">
+                <span>头像</span>
+                <div className="avatar-row">
+                  <span className="avatar-preview">{draft.avatar || draft.name.slice(0, 1) || '?'}</span>
+                  {['🧭', '🏛', '🛠', '🔍', '📊', '✍️', '🤖', '🧪', '🎯', '💡'].map((emoji) => (
+                    <button key={emoji} className={draft.avatar === emoji ? 'emoji on' : 'emoji'}
+                      onClick={() => setDraft({ ...draft, avatar: emoji })}>{emoji}</button>
+                  ))}
+                  <input className="avatar-input" value={draft.avatar} maxLength={4} placeholder="自定义"
+                    onChange={(event) => setDraft({ ...draft, avatar: event.target.value })} />
+                </div>
+              </div>
               <div className="field"><span>适用场景</span>
                 <input value={draft.useCases} placeholder="例如：排查慢查询与内存问题"
                   onChange={(event) => setDraft({ ...draft, useCases: event.target.value })} /></div>
@@ -348,6 +376,7 @@ function RolesPane() {
             return (
               <>
                 <div className="detail-head">
+                  <span className="avatar-preview">{member.avatar || member.name.slice(0, 1)}</span>
                   <h4>{member.name}</h4>
                   <span className="detail-path">{pathOf(groups, member.groupId)}</span>
                   {member.id === 'implementer' && <span className="detail-badge">当前使用</span>}
@@ -387,6 +416,37 @@ function RolesPane() {
       </div>
 
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
+    </>
+  )
+}
+
+const themes = [
+  { id: 'slate', name: '石板灰', note: '默认 · 中性深色', bg: '#17171a', panel: '#202024', accent: '#7fd6b0' },
+  { id: 'nord', name: 'Nord', note: '北欧冷蓝', bg: '#242933', panel: '#2f3541', accent: '#88c0d0' },
+  { id: 'catppuccin', name: 'Catppuccin', note: '柔紫深色', bg: '#181825', panel: '#252537', accent: '#89b4fa' },
+  { id: 'everforest', name: 'Everforest', note: '护眼森林', bg: '#232a2e', panel: '#313a40', accent: '#a7c080' },
+  { id: 'rose', name: 'Rosé Pine', note: '暖玫瑰', bg: '#191724', panel: '#26233a', accent: '#ebbcba' },
+  { id: 'light', name: 'GitHub Light', note: '浅色 · 白天用', bg: '#f6f8fa', panel: '#ffffff', accent: '#1a7f5a' },
+]
+
+function AppearancePane({ theme, onTheme }: { theme: string; onTheme: (theme: string) => void }) {
+  return (
+    <>
+      <header><h3>外观</h3><p>配色取自常见的开源调色板，切换立即生效，重启后保留。</p></header>
+      <div className="theme-grid">
+        {themes.map((item) => (
+          <button key={item.id} className={theme === item.id ? 'theme-card on' : 'theme-card'}
+            onClick={() => onTheme(item.id)}>
+            <span className="theme-swatch" style={{ background: item.bg }}>
+              <i style={{ background: item.panel }} />
+              <i style={{ background: item.accent }} />
+            </span>
+            <span className="theme-name">{item.name}</span>
+            <span className="theme-note">{item.note}</span>
+            {theme === item.id && <span className="theme-check"><Check size={12} /></span>}
+          </button>
+        ))}
+      </div>
     </>
   )
 }
