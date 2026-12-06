@@ -5,8 +5,10 @@ import type { MenuItem } from './ContextMenu'
 import { roles as seedRoles } from './data'
 import type { Provider, Role, RoleGroup } from './data'
 import { RoleAvatar } from './RoleAvatar'
+import type { Account } from './Accounts'
 
-type Section = 'account' | 'roles' | 'api' | 'appearance' | 'update' | 'about'
+export type SettingsSection = 'account' | 'roles' | 'api' | 'appearance' | 'update' | 'about'
+type Section = SettingsSection
 const navItems: { id: Section; label: string }[] = [
   { id: 'account', label: '账户与工作区' },
   { id: 'roles', label: '角色库' },
@@ -16,7 +18,7 @@ const navItems: { id: Section; label: string }[] = [
   { id: 'about', label: '关于' },
 ]
 
-export function SettingsView({ onClose, theme, onTheme, roles, onPatchRole, providers, onChangeProviders, groups, onChangeGroups }: {
+export function SettingsView({ onClose, initialSection = 'account', theme, onTheme, roles, onPatchRole, providers, onChangeProviders, groups, onChangeGroups, account, accounts, onSwitchAccount, onSignOut }: {
   onClose: () => void
   theme: string
   onTheme: (theme: string) => void
@@ -26,8 +28,13 @@ export function SettingsView({ onClose, theme, onTheme, roles, onPatchRole, prov
   onChangeProviders: (next: Provider[]) => void
   groups: RoleGroup[]
   onChangeGroups: (next: RoleGroup[]) => void
+  initialSection?: SettingsSection
+  account: Account | null
+  accounts: Account[]
+  onSwitchAccount: () => void
+  onSignOut: () => void
 }) {
-  const [section, setSection] = useState<Section>('account')
+  const [section, setSection] = useState<Section>(initialSection)
   return (
     <div className="settings">
       <div className="settings-nav">
@@ -41,7 +48,10 @@ export function SettingsView({ onClose, theme, onTheme, roles, onPatchRole, prov
       </div>
 
       <div className="settings-pane">
-        {section === 'account' && <AccountPane onEditRoles={() => setSection('roles')} />}
+        {section === 'account' && (
+          <AccountPane account={account} accounts={accounts} onEditRoles={() => setSection('roles')}
+            onSwitchAccount={onSwitchAccount} onSignOut={onSignOut} />
+        )}
         {section === 'roles' && <RolesPane roles={roles} onPatchRole={onPatchRole} providers={providers} groups={groups} onChangeGroups={onChangeGroups} />}
         {section === 'api' && <ApiPane providers={providers} onChange={onChangeProviders} />}
         {section === 'appearance' && <AppearancePane theme={theme} onTheme={onTheme} />}
@@ -52,17 +62,27 @@ export function SettingsView({ onClose, theme, onTheme, roles, onPatchRole, prov
   )
 }
 
-function AccountPane({ onEditRoles }: { onEditRoles: () => void }) {
+function AccountPane({ account, accounts, onEditRoles, onSwitchAccount, onSignOut }: {
+  account: Account | null
+  accounts: Account[]
+  onEditRoles: () => void
+  onSwitchAccount: () => void
+  onSignOut: () => void
+}) {
   return (
     <>
-      <header><h3>账户与工作区</h3><p>当前角色决定谁在回答你，工作区决定它能碰哪些文件。</p></header>
+      <header><h3>账户与工作区</h3><p>账户只保存在本机；当前角色决定谁在回答你，工作区决定它能碰哪些文件。</p></header>
       <div className="profile-card">
-        <span className="avatar">实</span>
+        <RoleAvatar value={account?.avatar} name={account?.name ?? '未登录'} size={30} />
         <div>
-          <strong>实现工程师</strong>
-          <span>研发 · deepseek-chat</span>
+          <strong>{account?.name ?? '未登录'}</strong>
+          <span>{account ? `${account.email} · ${account.plan}` : '本机还没有账户'}</span>
         </div>
-        <button onClick={onEditRoles}>编辑角色</button>
+        <button onClick={onSwitchAccount}>{accounts.length > 1 ? '切换账户' : '登录'}</button>
+      </div>
+      <div className="inline-actions">
+        <button onClick={onEditRoles}><Users size={13} />编辑角色</button>
+        {account && <button onClick={onSignOut}><Shield size={13} />退出登录</button>}
       </div>
       <div className="kv">
         <div className="kv-row"><span>工作区</span><strong>sagent</strong></div>

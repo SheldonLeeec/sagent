@@ -1,14 +1,18 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Archive, ChatPlus, Chevron, Folder, Layers, ListChecks, More, Pencil, Pin, Settings, Share, Trash, Users } from './icons'
 import { ContextMenu } from './ContextMenu'
 import type { MenuItem } from './ContextMenu'
 import type { Workspace } from './data'
+import { AccountPanel } from './Accounts'
+import type { Account } from './Accounts'
+import { RoleAvatar } from './RoleAvatar'
 
 type Props = {
   workspaces: Workspace[]
   activeWorkspace: string
   activeConversation: string
-  roleName: string
+  account: Account
+  version: string
   onSelectConversation: (workspaceId: string, conversationId: string) => void
   onNewConversation: (workspaceId: string) => void
   onRenameConversation: (conversationId: string, title: string) => void
@@ -18,6 +22,10 @@ type Props = {
   onRenameWorkspace: (workspaceId: string, name: string) => void
   onDeleteWorkspace: (workspaceId: string) => void
   onOpenSettings: () => void
+  onOpenAppearance: () => void
+  onCheckUpdate: () => void
+  onSwitchAccount: () => void
+  onSignOut: () => void
 }
 
 type MenuState = { x: number; y: number; items: MenuItem[] }
@@ -25,14 +33,25 @@ type MenuState = { x: number; y: number; items: MenuItem[] }
 const later = { disabled: true, hint: '待接入' }
 
 export function Rail({
-  workspaces, activeWorkspace, activeConversation, roleName,
+  workspaces, activeWorkspace, activeConversation, account, version,
   onSelectConversation, onNewConversation, onRenameConversation, onDeleteConversation,
   onPinConversation, onPinWorkspace, onRenameWorkspace, onDeleteWorkspace, onOpenSettings,
+  onOpenAppearance, onCheckUpdate, onSwitchAccount, onSignOut,
 }: Props) {
   const [recentLevel, setRecentLevel] = useState(0)
   const [workspaceLevel, setWorkspaceLevel] = useState(0)
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const [menu, setMenu] = useState<MenuState | null>(null)
+  const [accountOpen, setAccountOpen] = useState(false)
+
+  useEffect(() => {
+    if (!accountOpen) return
+    const dismiss = (event: PointerEvent) => {
+      if (!(event.target as Element | null)?.closest('.account-wrap')) setAccountOpen(false)
+    }
+    document.addEventListener('pointerdown', dismiss)
+    return () => document.removeEventListener('pointerdown', dismiss)
+  }, [accountOpen])
 
   const recent = workspaces
     .flatMap((workspace) => workspace.conversations.map((conversation) => ({ workspace, conversation })))
@@ -201,13 +220,25 @@ export function Rail({
 
       <div className="rail-foot">
         <button className="nav-row" onClick={onOpenSettings}><Settings size={15} />设置与更新</button>
-        <button className="account" onClick={onOpenSettings}>
-          <span className="avatar">{roleName.slice(0, 1)}</span>
-          <span className="account-info">
-            <strong>{roleName}</strong>
-            <span>{workspaces.find((workspace) => workspace.id === activeWorkspace)?.name}</span>
-          </span>
-        </button>
+        <div className="account-wrap">
+          <button className="account" aria-expanded={accountOpen} title="账户" onClick={() => setAccountOpen((open) => !open)}>
+            <RoleAvatar value={account.avatar} name={account.name} size={26} />
+            <span className="account-info">
+              <strong>{account.name}</strong>
+              <span>{account.email}</span>
+            </span>
+            <Chevron size={12} className="acc-chev" />
+          </button>
+          {accountOpen && (
+            <AccountPanel account={account} version={version}
+              onClose={() => setAccountOpen(false)}
+              onOpenSettings={onOpenSettings}
+              onOpenAppearance={onOpenAppearance}
+              onCheckUpdate={onCheckUpdate}
+              onSwitch={onSwitchAccount}
+              onSignOut={onSignOut} />
+          )}
+        </div>
       </div>
 
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}

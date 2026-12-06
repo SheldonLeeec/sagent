@@ -2,17 +2,24 @@ import { useState } from 'react'
 import { Chevron, Cpu, Folder, Link, Plus, Puzzle, Scissors, Send, Shield, Stop, Chat, Flow, Graduation, Users } from './icons'
 import { ContextMenu } from './ContextMenu'
 import type { MenuItem } from './ContextMenu'
-import { roles as seedRoles, workspaceById } from './data'
-import type { Mode } from './data'
+import { RoleLibraryDialog } from './RoleLibrary'
+import { RoleAvatar } from './RoleAvatar'
+import { workspaceById } from './data'
+import type { Mode, Role, RoleGroup } from './data'
 
 type Props = {
   mode: Mode
   workspaceId: string
   roleId: string
+  roles: Role[]
+  groups: RoleGroup[]
+  usage: Record<string, number>
   draft: string
   running: boolean
   onChangeDraft: (value: string) => void
   onChangeRole: (roleId: string) => void
+  onRoleUsed: (roleId: string) => void
+  onManageRoles: () => void
   onChangeMode: (mode: Mode) => void
   onSend: (text: string) => void
 }
@@ -23,13 +30,29 @@ const hints: Record<Mode, string> = {
   flow: '描述工作流的目标与交付要求…',
 }
 
-export function Composer({ mode, workspaceId, roleId, draft, running, onChangeDraft, onChangeRole, onChangeMode, onSend }: Props) {
+const COMMON = 5
+
+export function Composer({
+  mode, workspaceId, roleId, roles, groups, usage, draft, running,
+  onChangeDraft, onChangeRole, onRoleUsed, onManageRoles, onChangeMode, onSend,
+}: Props) {
   const [roleOpen, setRoleOpen] = useState(false)
+  const [library, setLibrary] = useState(false)
   const [plus, setPlus] = useState<{ x: number; y: number } | null>(null)
   const [folded, setFolded] = useState(false)
   const [fullAccess, setFullAccess] = useState(true)
   const workspace = workspaceById(workspaceId)
-  const role = seedRoles.find((item) => item.id === roleId) ?? seedRoles[0]
+  const role = roles.find((item) => item.id === roleId) ?? roles[0]
+
+  // 常用角色按使用次数排；当前角色不在前五时补到最前，免得选完看不见
+  const common = [...roles].sort((left, right) => (usage[right.id] ?? 0) - (usage[left.id] ?? 0)).slice(0, COMMON)
+  if (role && !common.some((item) => item.id === role.id)) common.unshift(role)
+
+  const pick = (nextRoleId: string) => {
+    onChangeRole(nextRoleId)
+    onRoleUsed(nextRoleId)
+    setRoleOpen(false)
+  }
 
   return (
     <div className={folded ? 'composer folded' : 'composer'}>
@@ -54,19 +77,25 @@ export function Composer({ mode, workspaceId, roleId, draft, running, onChangeDr
             <Shield size={12} />完全访问
           </button>
           <span className="spacer" />
-          <div style={{ position: 'relative' }}>
-            <button className="chip" onClick={() => setRoleOpen((open) => !open)}>
-              <Cpu size={12} />{role.name} · {role.model}
+          <div className="role-picker">
+            <button className="chip role-chip" aria-expanded={roleOpen} title="更换回答角色"
+              onClick={() => setRoleOpen((open) => !open)}>
+              <Cpu size={12} />{role?.name} · {role?.model}
             </button>
             {roleOpen && (
-              <div className="popover" style={{ top: 'auto', bottom: 'calc(100% + 6px)', width: 232 }}>
-                {seedRoles.map((item) => (
-                  <button key={item.id} onClick={() => { onChangeRole(item.id); setRoleOpen(false) }}
-                    style={{ color: item.id === roleId ? 'var(--accent)' : undefined }}>
-                    <span>{item.name}</span>
-                    <small style={{ marginInlineStart: 'auto', color: 'var(--muted-2)' }}>{item.model}</small>
+              <div className="popover role-popover" role="menu">
+                <span className="popover-label">常用角色</span>
+                {common.map((item) => (
+                  <button key={item.id} role="menuitem" className={item.id === roleId ? 'role-option on' : 'role-option'}
+                    onClick={() => pick(item.id)}>
+                    <RoleAvatar value={item.avatar} name={item.name} size={18} />
+                    <span className="role-option-name">{item.name}</span>
+                    {item.id === roleId && <em>当前</em>}
+                    <small>{item.model}</small>
                   </button>
                 ))}
+                <div className="popover-sep" />
+                <button className="popover-more" onClick={() => { setRoleOpen(false); setLibrary(true) }}>其他角色…</button>
               </div>
             )}
           </div>
@@ -79,6 +108,12 @@ export function Composer({ mode, workspaceId, roleId, draft, running, onChangeDr
       <p className="composer-foot" hidden={folded}>Enter 发送 · Shift + Enter 换行 · 记录与凭据保存在本机</p>
       {plus && (
         <ContextMenu x={plus.x} y={plus.y} items={plusItems(onChangeMode)} onClose={() => setPlus(null)} />
+      )}
+      {library && (
+        <RoleLibraryDialog roles={roles} groups={groups} activeId={roleId}
+          onPick={(id) => { pick(id); setLibrary(false) }}
+          onClose={() => setLibrary(false)}
+          onManage={() => { setLibrary(false); onManageRoles() }} />
       )}
     </div>
   )

@@ -8,6 +8,9 @@ import { FlowView, initialFlow } from './FlowView'
 import type { FlowBlock, FlowState } from './FlowView'
 import { Composer } from './Composer'
 import { SettingsView } from './SettingsView'
+import type { SettingsSection } from './SettingsView'
+import { SignInDialog, loadAccounts, loadActiveAccount, saveAccounts, saveActiveAccount, seedAccounts } from './Accounts'
+import type { Account } from './Accounts'
 import { providers as seedProviders, roles as seedRoles, seedGroups, workspaceById, workspaces } from './data'
 import type { Mode } from './data'
 import type { MeetingState } from './MeetingView'
@@ -36,11 +39,28 @@ export function App() {
   const [providerList, setProviderList] = useState<Provider[]>(seedProviders)
   const [roleGroups, setRoleGroups] = useState<RoleGroup[]>(seedGroups)
   const [theme, setTheme] = useState(() => localStorage.getItem('sagent-theme') ?? 'slate')
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('account')
+  const [accounts, setAccounts] = useState<Account[]>(loadAccounts)
+  const [accountId, setAccountId] = useState<string | null>(() => loadActiveAccount(loadAccounts()))
+  const [accountDialog, setAccountDialog] = useState(false)
+  const [roleUsage, setRoleUsage] = useState<Record<string, number>>({
+    implementer: 24, architect: 18, reviewer: 12, analyst: 9, writer: 6, host: 4,
+  })
+
+  const account = accounts.find((item) => item.id === accountId) ?? null
+
+  useEffect(() => saveAccounts(accounts), [accounts])
+  useEffect(() => saveActiveAccount(accountId), [accountId])
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
     localStorage.setItem('sagent-theme', theme)
   }, [theme])
+
+  const openSettings = (section: SettingsSection = 'account') => {
+    setSettingsSection(section)
+    setSettings(true)
+  }
 
   const workspace = spaces.find((item) => item.id === wsId) ?? spaces[0]
   const conversation = workspace.conversations.find((item) => item.id === convId) ?? workspace.conversations[0]
@@ -153,7 +173,8 @@ export function App() {
         workspaces={spaces}
         activeWorkspace={wsId}
         activeConversation={convId}
-        roleName={role.name}
+        account={account ?? accounts[0] ?? seedAccounts[0]}
+        version="0.1.0"
         onSelectWorkspace={setWsId}
         onSelectConversation={(workspaceId, conversationId) => { setWsId(workspaceId); setConvId(conversationId); setMode('chat') }}
         onNewConversation={addConversation}
@@ -163,7 +184,11 @@ export function App() {
         onPinWorkspace={pinWorkspace}
         onRenameWorkspace={renameWorkspace}
         onDeleteWorkspace={deleteWorkspace}
-        onOpenSettings={() => setSettings(true)}
+        onOpenSettings={() => openSettings('account')}
+        onOpenAppearance={() => openSettings('appearance')}
+        onCheckUpdate={() => openSettings('update')}
+        onSwitchAccount={() => setAccountDialog(true)}
+        onSignOut={() => { setAccountId(null); setAccountDialog(true) }}
       />
 
       <main className="stage">
@@ -188,7 +213,11 @@ export function App() {
         </header>
 
         {settings ? (
-          <SettingsView onClose={() => setSettings(false)} theme={theme} onTheme={setTheme}
+          <SettingsView key={settingsSection} initialSection={settingsSection}
+            onClose={() => setSettings(false)} theme={theme} onTheme={setTheme}
+            account={account} accounts={accounts}
+            onSwitchAccount={() => setAccountDialog(true)}
+            onSignOut={() => { setAccountId(null); setAccountDialog(true) }}
             roles={roleList} onPatchRole={(id, patch) => setRoleList((current) => current.map((item) => item.id === id ? { ...item, ...patch } : item))}
             providers={providerList} onChangeProviders={setProviderList}
             groups={roleGroups} onChangeGroups={setRoleGroups} />
@@ -203,16 +232,33 @@ export function App() {
               mode={mode}
               workspaceId={wsId}
               roleId={roleId}
+              roles={roleList}
+              groups={roleGroups}
+              usage={roleUsage}
               draft={draft}
               running={false}
               onChangeDraft={setDraft}
               onChangeRole={setRoleId}
+              onRoleUsed={(id) => setRoleUsage((current) => ({ ...current, [id]: (current[id] ?? 0) + 1 }))}
+              onManageRoles={() => openSettings('roles')}
               onChangeMode={setMode}
               onSend={sendMessage}
             />
           </>
         )}
       </main>
+
+      {(!account || accountDialog) && (
+        <SignInDialog accounts={accounts} activeId={accountId}
+          onPick={(id) => { setAccountId(id); setAccountDialog(false) }}
+          onCreate={(next) => { setAccounts((current) => [...current, next]); setAccountId(next.id); setAccountDialog(false) }}
+          onRemove={(id) => {
+            const left = accounts.filter((item) => item.id !== id)
+            setAccounts(left)
+            if (accountId === id) setAccountId(left[0]?.id ?? null)
+          }}
+          onClose={() => { if (account) setAccountDialog(false) }} />
+      )}
 
       {inspector && !settings && mode === 'meeting' && (
         <aside className="inspector">

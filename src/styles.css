@@ -1072,3 +1072,121 @@ label { display: grid; gap: 5px; color: var(--text); font-size: 12px; }
 
 .flow-empty-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; pointer-events: auto; }
 .flow-empty-actions button { width: auto; min-height: 28px; padding: 0 10px; font-size: 11.5px; }
+
+/* ---------- 账户：左下角卡片与面板 ---------- */
+.account-wrap { position: relative; }
+.account { gap: 8px; }
+.account .acc-chev { margin-inline-start: auto; color: var(--muted-2); flex: none; }
+.account[aria-expanded='true'] { background: var(--hover); }
+
+.acc-panel {
+  position: absolute; inset-inline-start: 0; bottom: calc(100% + 8px);
+  width: 268px; padding: 9px; display: grid; gap: 7px; z-index: 70;
+  border: 1px solid var(--line-strong); border-radius: 14px; background: var(--panel);
+  box-shadow: 0 26px 60px #000a; animation: popIn .16s ease;
+}
+.acc-head { display: flex; align-items: center; gap: 9px; padding: 3px 4px 5px; }
+.acc-ident { display: grid; gap: 1px; min-width: 0; }
+.acc-ident strong { font-size: 13px; font-weight: 550; color: var(--text); }
+.acc-ident span { color: var(--muted-2); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acc-bell {
+  margin-inline-start: auto; width: 24px; min-height: 24px; padding: 0;
+  border: 0; background: transparent; color: var(--muted-2); border-radius: 7px;
+}
+.acc-card {
+  display: grid; gap: 9px; padding: 10px 11px;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--card);
+}
+.acc-grid { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: start; }
+.acc-label { display: block; margin-bottom: 3px; color: var(--muted-2); font-size: 10.5px; }
+.acc-plan {
+  display: inline-flex; align-items: center; gap: 2px; padding: 0; min-height: 20px;
+  border: 0; background: transparent; color: var(--text); font-size: 12.5px; font-weight: 550;
+}
+.acc-credit { display: flex; align-items: center; gap: 3px; }
+.acc-credit strong { font-size: 15px; font-weight: 550; color: var(--text); font-variant-numeric: tabular-nums; }
+.acc-refresh {
+  width: 18px; min-height: 18px; padding: 0; border: 0; background: transparent;
+  color: var(--muted-2); border-radius: 5px;
+}
+.acc-refresh:hover:not(:disabled) { background: transparent; color: var(--text); }
+.acc-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+.acc-actions button { min-height: 27px; font-size: 11.5px; }
+
+.acc-menu { display: grid; gap: 1px; }
+.acc-menu button {
+  display: flex; align-items: center; gap: 9px; min-height: 31px; padding: 0 8px;
+  border: 0; border-radius: 8px; background: transparent; color: #d2d2da; font-size: 12.3px;
+  justify-content: flex-start;
+}
+.acc-menu button:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.acc-menu button svg { flex: none; color: var(--muted); }
+.acc-menu button span { flex: 1; text-align: start; }
+.acc-menu button small { color: var(--muted-2); font-size: 10.5px; }
+.acc-menu button.danger { color: var(--danger); }
+.acc-menu button.danger svg { color: inherit; }
+.acc-sep { height: 1px; margin: 4px 8px; background: var(--line); }
+.acc-notice { margin: 0; padding: 5px 8px; border-radius: 7px; background: var(--hover); color: var(--muted); font-size: 11px; line-height: 1.6; }
+
+/* 登录 / 切换账户 */
+.acc-modal { width: min(460px, 92vw); max-height: 80vh; }
+.acc-modal header { gap: 2px; }
+.acc-list { display: grid; gap: 3px; padding: 9px; overflow: auto; }
+.acc-row { display: flex; align-items: center; gap: 2px; border: 1px solid transparent; border-radius: 10px; }
+.acc-row:hover { background: var(--hover); }
+.acc-row.on { border-color: var(--accent); background: var(--hover); }
+.acc-row-main {
+  flex: 1; display: flex; align-items: center; gap: 9px; min-width: 0; padding: 8px;
+  border: 0; background: transparent; text-align: start; justify-content: flex-start; min-height: auto;
+}
+.acc-row-text { display: grid; gap: 1px; min-width: 0; flex: 1; }
+.acc-row-text strong { display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 550; color: var(--text); }
+.acc-row-text strong em { font-style: normal; padding: 0 5px; border-radius: 4px; background: var(--accent-dim); color: var(--accent); font-size: 9.5px; }
+.acc-row-text small { color: var(--muted-2); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.acc-row-credits { color: var(--muted-2); font-size: 10.5px; white-space: nowrap; }
+.acc-row-del { opacity: 0; margin-inline-end: 4px; }
+.acc-row:hover .acc-row-del, .acc-row-del:focus-visible { opacity: 1; }
+.acc-new {
+  min-height: 34px; margin-top: 4px; border: 1px dashed var(--line-strong);
+  border-radius: 9px; background: transparent; color: var(--muted-2); font-size: 12px; justify-content: center;
+}
+.acc-new:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); background: transparent; }
+.acc-hint { margin: 4px 2px 0; color: var(--muted-2); font-size: 10.5px; line-height: 1.6; }
+.acc-create { display: grid; gap: 6px; padding: 14px; overflow: auto; }
+.acc-field { display: grid; gap: 5px; }
+.acc-field > span { color: var(--muted-2); font-size: 11px; }
+.acc-avatar-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+
+/* 输入区角色选择器 */
+.role-picker { position: relative; flex: none; }
+.role-popover { top: auto; bottom: calc(100% + 6px); inset-inline-end: 0; width: 238px; padding: 5px; }
+.role-option { gap: 7px; }
+.role-option-name { flex: 1; text-align: start; }
+.role-option em { font-style: normal; padding: 0 5px; border-radius: 4px; background: var(--accent-dim); color: var(--accent); font-size: 9.5px; }
+.role-option small { color: var(--muted-2); font-size: 10px; }
+.role-option.on { color: var(--text); }
+.popover-sep { height: 1px; margin: 4px 6px; background: var(--line); }
+
+/* 角色库弹窗 */
+.role-lib { width: min(520px, 94vw); }
+.lib-scroll { overflow: auto; padding: 8px; }
+.lib-group { display: grid; gap: 1px; }
+.lib-row { display: flex; align-items: center; gap: 5px; min-height: 28px; border-radius: 7px; color: var(--muted); }
+.lib-row:hover { background: var(--hover); }
+.lib-toggle { width: 16px; min-height: 16px; padding: 0; border: 0; background: transparent; color: var(--muted-2); display: grid; place-items: center; flex: none; }
+.lib-toggle .chev { transition: transform .16s ease; }
+.lib-toggle[aria-expanded='true'] .chev { transform: rotate(90deg); }
+.lib-folder { color: var(--muted-2); flex: none; }
+.lib-name { flex: 1; text-align: start; font-size: 12px; }
+.lib-count { color: var(--muted-2); font-size: 10px; padding-inline-end: 6px; }
+.lib-role {
+  display: flex; align-items: center; gap: 7px; width: 100%; min-height: 28px; padding: 0 8px;
+  border: 0; border-radius: 7px; background: transparent; color: #c9c9d2; font-size: 12px;
+  justify-content: flex-start; text-align: start;
+}
+.lib-role:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.lib-role.on { background: var(--row-on); color: var(--text); }
+.lib-role-name { flex: 1; }
+.lib-role small { color: var(--muted-2); font-size: 10px; }
+.lib-role em { font-style: normal; color: var(--accent); font-size: 10px; }
+.lib-empty { margin: 2px 0 5px; color: var(--muted-2); font-size: 11px; }
