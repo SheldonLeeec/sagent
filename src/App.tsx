@@ -363,9 +363,9 @@ export function App() {
       <main className="stage">
         <header className="stage-head">
           <div className="stage-heading">
-            <button className="stage-path" title={workspace.directory || '尚未选择目录'} disabled={!workspace.directory}>
+            <span className="stage-path" title={workspace.directory || '尚未选择目录'}>
               <Folder size={11} />{workspace.directory || workspace.name}
-            </button>
+            </span>
             <h1>{conversation.title}</h1>
           </div>
           <div className="stage-tools">

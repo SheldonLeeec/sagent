@@ -79,6 +79,7 @@ export function MeetingView({ state, onChange, roles = seedRoles }: {
   const [other, setOther] = useState('')
   const timer = useRef<number | null>(null)
   const askRef = useRef<HTMLDivElement>(null)
+  const resultRef = useRef<HTMLDivElement>(null)
   const answered = useRef(false)
   const timers = useRef<number[]>([])
 
@@ -123,8 +124,12 @@ export function MeetingView({ state, onChange, roles = seedRoles }: {
   }, [state.running, state.asking, state.log.length, state.seats])
 
   useEffect(() => {
-    if (state.asking) askRef.current?.scrollIntoView({ block: 'end', behavior: 'smooth' })
+    if (state.asking) askRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' })
   }, [state.asking])
+
+  useEffect(() => {
+    if (state.result) resultRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  }, [state.result])
 
   const start = () => {
     answered.current = false
@@ -317,7 +322,7 @@ export function MeetingView({ state, onChange, roles = seedRoles }: {
       )}
 
       {state.result && (
-        <div className="result-card">
+        <div className="result-card" ref={resultRef}>
           <div className="assistant-heading">
             <span className="agent-avatar">主</span>
             <h3>会议结论</h3>
