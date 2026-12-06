@@ -1,0 +1,124 @@
+import { useState } from 'react'
+import { Chat, Flow, Folder, Panel, Shield, Users } from './icons'
+import { Rail } from './Rail'
+import { ChatView } from './ChatView'
+import { MeetingView } from './MeetingView'
+import { FlowView } from './FlowView'
+import { Composer } from './Composer'
+import { SettingsView } from './SettingsView'
+import { roles, workspaceById, workspaces } from './data'
+import type { Mode } from './data'
+
+const modes: { id: Mode; label: string }[] = [
+  { id: 'chat', label: '对话' },
+  { id: 'meeting', label: '会议室' },
+  { id: 'flow', label: '工作流' },
+]
+
+export function App() {
+  const [mode, setMode] = useState<Mode>('chat')
+  const [wsId, setWsId] = useState('ws-main')
+  const [convId, setConvId] = useState('c1')
+  const [roleId, setRoleId] = useState('implementer')
+  const [draft, setDraft] = useState('')
+  const [settings, setSettings] = useState(false)
+  const [inspector, setInspector] = useState(true)
+  const [zoom, setZoom] = useState(0)
+
+  const workspace = workspaceById(wsId)
+  const conversation = workspace.conversations.find((item) => item.id === convId) ?? workspace.conversations[0]
+  const role = roles.find((item) => item.id === roleId) ?? roles[0]
+
+  return (
+    <div className={inspector && !settings ? 'shell with-inspector' : 'shell'}>
+      <Rail
+        workspaces={workspaces}
+        activeWorkspace={wsId}
+        activeConversation={convId}
+        roleName={role.name}
+        onSelectWorkspace={setWsId}
+        onSelectConversation={(workspaceId, conversationId) => { setWsId(workspaceId); setConvId(conversationId); setMode('chat') }}
+        onOpenSettings={() => setSettings(true)}
+      />
+
+      <main className="stage">
+        <header className="stage-head">
+          <div className="stage-heading">
+            <button className="stage-path"><Folder size={11} />{workspace.directory}</button>
+            <h1>{conversation?.title ?? '新对话'}</h1>
+          </div>
+          <div className="stage-tools">
+            <div className="segmented">
+              {modes.map((item) => (
+                <button key={item.id} className={mode === item.id ? 'on' : ''} onClick={() => setMode(item.id)}>
+                  {item.label}
+                </button>
+              ))}
+            </div>
+            <button className="icon-btn" title="会话设置" onClick={() => setInspector((open) => !open)}><Panel size={15} /></button>
+          </div>
+        </header>
+
+        {settings ? (
+          <SettingsView onClose={() => setSettings(false)} />
+        ) : (
+          <>
+            <div className="stage-body">
+              {mode === 'chat' && conversation && <ChatView conversation={conversation} roleName={role.name} />}
+              {mode === 'meeting' && <MeetingView />}
+              {mode === 'flow' && <FlowView />}
+            </div>
+            <Composer
+              mode={mode}
+              workspaceId={wsId}
+              roleId={roleId}
+              draft={draft}
+              running={false}
+              onChangeDraft={setDraft}
+              onChangeRole={setRoleId}
+            />
+          </>
+        )}
+      </main>
+
+      {inspector && !settings && (
+        <aside className="inspector">
+          <div className="inspector-head">
+            <h2>会话设置</h2>
+            <button className="icon-btn" onClick={() => setInspector(false)}>×</button>
+          </div>
+          <div className="field">
+            <span>角色</span>
+            <select value={roleId} onChange={(event) => setRoleId(event.target.value)}>
+              {roles.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+          </div>
+          <div className="field">
+            <span>模型</span>
+            <input value={role.model} readOnly />
+          </div>
+          <div className="field">
+            <span>工作区权限</span>
+            <select defaultValue="full">
+              <option value="full">完全访问（可读写文件）</option>
+              <option value="read">只读</option>
+            </select>
+          </div>
+          {mode === 'flow' && (
+            <div className="field">
+              <span>节点缩放</span>
+              <input type="range" min={60} max={140} value={100 + zoom} onChange={(event) => setZoom(Number(event.target.value) - 100)} />
+            </div>
+          )}
+          <div className="inline-actions">
+            <button><Shield size={13} />权限说明</button>
+            <button><Users size={13} />角色详情</button>
+          </div>
+          <p style={{ color: 'var(--muted-2)', fontSize: 11.5, lineHeight: 1.7 }}>
+            这里是会话级的设置面板：角色、模型、权限都只影响当前会话，不改全局默认。
+          </p>
+        </aside>
+      )}
+    </div>
+  )
+}

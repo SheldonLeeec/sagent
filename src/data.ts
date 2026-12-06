@@ -1,0 +1,133 @@
+export type Mode = 'chat' | 'meeting' | 'flow'
+
+export type Entry = {
+  id: string
+  kind: 'user' | 'reply' | 'agenda' | 'decision' | 'result' | 'handoff' | 'error'
+  title: string
+  text: string
+  at?: string
+  ms?: number
+  model?: string
+  round?: number
+  activities?: { id: string; title: string; detail?: string }[]
+}
+
+export type Conversation = {
+  id: string
+  title: string
+  updatedAt: string
+  role: string
+  entries: Entry[]
+}
+
+export type Workspace = {
+  id: string
+  name: string
+  directory: string
+  fullAccess: boolean
+  conversations: Conversation[]
+}
+
+export type Role = {
+  id: string
+  name: string
+  category: string
+  description: string
+  model: string
+}
+
+export const roles: Role[] = [
+  { id: 'host', name: '主持人', category: '协作', description: '负责收敛议题、分配发言、产出结论与待办。', model: 'deepseek-chat' },
+  { id: 'architect', name: '架构师', category: '研发', description: '判断方案在工程上是否落地，给出模块边界与取舍。', model: 'deepseek-chat' },
+  { id: 'implementer', name: '实现工程师', category: '研发', description: '直接动手改代码，边写边解释为什么这么改。', model: 'deepseek-chat' },
+  { id: 'reviewer', name: '评审员', category: '研发', description: '只看风险与遗漏，不给鼓励性废话。', model: 'deepseek-chat' },
+  { id: 'analyst', name: '调研员', category: '研究', description: '查资料、比方案、给证据链，不臆测。', model: 'deepseek-chat' },
+  { id: 'writer', name: '文案', category: '写作', description: '把结论写成能直接发出去的文档。', model: 'deepseek-chat' },
+]
+
+const reply = (text: string, extra: Partial<Entry> = {}): Entry => ({
+  id: Math.random().toString(36).slice(2),
+  kind: 'reply',
+  title: '实现工程师',
+  text,
+  at: '17:42',
+  ms: 12400,
+  model: 'deepseek-chat',
+  ...extra,
+})
+
+export const workspaces: Workspace[] = [
+  {
+    id: 'ws-main',
+    name: 'sagent',
+    directory: 'D:\\Apps\\sagent',
+    fullAccess: true,
+    conversations: [
+      {
+        id: 'c1',
+        title: '梳理项目结构并给出重构建议',
+        updatedAt: '刚刚',
+        role: '实现工程师',
+        entries: [
+          { id: 'u1', kind: 'user', title: '你', text: '看一下这个目录，给我一个重构建议，重点说清楚为什么要这么拆。', at: '17:40' },
+          reply('我扫了一遍，主要问题是三处耦合：渲染层直接读数据、模式分支散落在同一份 JSX 里、状态更新没有边界。\n\n### 建议的拆分\n\n- **渲染层**：只接收 props，不碰全局状态。\n- **模式注册**：对话 / 会议室 / 工作流各自一个模块，公共部分下沉。\n- **数据层**：单一入口读写，界面不直接改状态。\n\n先拆这三处，其余问题会被一并带出来。', {
+            activities: [
+              { id: 'a1', title: '读取目录结构', detail: 'src/\n  App.tsx\n  parts/' },
+              { id: 'a2', title: '统计文件规模', detail: '38 个文件 · 约 4200 行' },
+            ],
+          }),
+        ],
+      },
+      { id: 'c2', title: '发布说明草稿', updatedAt: '昨天', role: '文案', entries: [] },
+      { id: 'c3', title: '检查最近的代码改动', updatedAt: '3 天前', role: '评审员', entries: [] },
+      { id: 'c4', title: '会议室接入方案', updatedAt: '11/28', role: '架构师', entries: [] },
+    ],
+  },
+  {
+    id: 'ws-astro',
+    name: 'astrophoto',
+    directory: 'D:\\Astro\\pipeline',
+    fullAccess: false,
+    conversations: [
+      { id: 'c5', title: '调试赤道仪连接', updatedAt: '昨天', role: '实现工程师', entries: [] },
+    ],
+  },
+  {
+    id: 'ws-lab',
+    name: 'lab-notes',
+    directory: 'D:\\Lab\\notes',
+    fullAccess: true,
+    conversations: [],
+  },
+]
+
+export const meetingSeats = [
+  { id: 'host', name: '主持人', mark: '主' },
+  { id: 'architect', name: '架构师', mark: '架' },
+  { id: 'implementer', name: '实现工程师', mark: '实' },
+  { id: 'reviewer', name: '评审员', mark: '审' },
+]
+
+export const meetingEntries: Entry[] = [
+  { id: 'm1', kind: 'agenda', title: '议程', round: 1, text: '1. 现状：三种模式共用一套渲染，分支判断散落\n2. 目标：渲染层可替换，模式各自独立\n3. 交付：拆分方案 + 迁移顺序' },
+  { id: 'm2', kind: 'decision', title: '架构师', round: 1, text: '建议按「数据 → 模式 → 渲染」的顺序拆，先定契约，再动界面。界面在契约稳定前不要改，否则会拆两次。' },
+  { id: 'm3', kind: 'decision', title: '评审员', round: 2, text: '风险在迁移期：两套渲染并存时最容易出现状态不同步。建议按模式切，一次只切一个。' },
+  { id: 'm4', kind: 'result', title: '结论', text: '1. 先定义 Entry / Conversation 契约\n2. 对话模式先迁，会议室与工作流保持原样\n3. 每迁一个模式跑一次冒烟，不通过就回退' },
+]
+
+export const flowNodes = [
+  { id: 'n1', title: '接收任务', detail: '读取工作区与角色配置', x: 40, y: 60, kind: 'start' },
+  { id: 'n2', title: '拆解需求', detail: '调研员 · 产出任务清单', x: 270, y: 60, kind: 'agent' },
+  { id: 'n3', title: '实现', detail: '实现工程师 · 改代码', x: 500, y: 60, kind: 'agent' },
+  { id: 'n4', title: '评审', detail: '评审员 · 只报风险', x: 500, y: 210, kind: 'agent' },
+  { id: 'n5', title: '交付', detail: '生成说明并汇总改动', x: 730, y: 135, kind: 'end' },
+]
+
+export const flowEdges = [
+  { from: 'n1', to: 'n2' },
+  { from: 'n2', to: 'n3' },
+  { from: 'n3', to: 'n4' },
+  { from: 'n4', to: 'n5' },
+]
+
+export const workspaceById = (id: string) => workspaces.find((workspace) => workspace.id === id) ?? workspaces[0]
