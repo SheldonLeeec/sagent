@@ -2,12 +2,13 @@ import { useMemo, useState } from 'react'
 import { Chat, Flow, Folder, Panel, Shield, Users } from './icons'
 import { Rail } from './Rail'
 import { ChatView } from './ChatView'
-import { MeetingView } from './MeetingView'
+import { MeetingLog, MeetingView, initialMeeting } from './MeetingView'
 import { FlowView } from './FlowView'
 import { Composer } from './Composer'
 import { SettingsView } from './SettingsView'
 import { roles, workspaceById, workspaces } from './data'
 import type { Mode } from './data'
+import type { MeetingState } from './MeetingView'
 
 const modes: { id: Mode; label: string }[] = [
   { id: 'chat', label: '对话' },
@@ -26,6 +27,7 @@ export function App() {
   const [seq, setSeq] = useState(1)
   const [inspector, setInspector] = useState(true)
   const [zoom, setZoom] = useState(0)
+  const [meeting, setMeeting] = useState<MeetingState>(initialMeeting)
 
   const workspace = spaces.find((item) => item.id === wsId) ?? spaces[0]
   const conversation = workspace.conversations.find((item) => item.id === convId) ?? workspace.conversations[0]
@@ -160,7 +162,7 @@ export function App() {
           <>
             <div className="stage-body">
               {mode === 'chat' && conversation && <ChatView conversation={conversation} roleName={role.name} />}
-              {mode === 'meeting' && <MeetingView />}
+              {mode === 'meeting' && <MeetingView state={meeting} onChange={setMeeting} />}
               {mode === 'flow' && <FlowView />}
             </div>
             <Composer
@@ -178,7 +180,13 @@ export function App() {
         )}
       </main>
 
-      {inspector && !settings && (
+      {inspector && !settings && mode === 'meeting' && (
+        <aside className="inspector">
+          <MeetingLog state={meeting} />
+        </aside>
+      )}
+
+      {inspector && !settings && mode !== 'meeting' && (
         <aside className="inspector">
           <div className="inspector-head">
             <h2>会话设置</h2>

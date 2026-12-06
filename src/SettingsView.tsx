@@ -282,7 +282,7 @@ function RolesPane() {
     <>
       <header><h3>角色与 API</h3><p>共 {members.length} 个角色，{groups.length} 个分组。分组可以一层套一层，像文件夹一样。</p></header>
 
-      <div className="roles-layout">
+      <div className="roles-panel">
         <div className="roles-tree">
           <div className="roles-tree-head">
             <span>角色库</span>

@@ -41,3 +41,4 @@ export const Puzzle = (p: IconProps) => <svg {...base(p)}><path d="M10 4h4v2a2 2
 export const Graduation = (p: IconProps) => <svg {...base(p)}><path d="M4 8l8-3 8 3-8 3-8-3Z" /><path d="M7 10v4c0 1.7 2.2 3 5 3s5-1.3 5-3v-4" /></svg>
 export const Wand = (p: IconProps) => <svg {...base(p)}><path d="M5 19 16 8" /><path d="M14 4v3M18 8h-3M17.5 5.5 15.5 7.5M19 12l1.5 1.5" /></svg>
 export const ArrowLeft = (p: IconProps) => <svg {...base(p)}><path d="M15 5l-7 7 7 7" /></svg>
+export const X = (p: IconProps) => <svg {...base(p)}><path d="M6 6l12 12M18 6 6 18" /></svg>

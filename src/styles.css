@@ -201,7 +201,7 @@ label { display: grid; gap: 5px; color: var(--text); font-size: 12px; }
 .segmented button { min-height: 24px; padding: 0 10px; border: 0; border-radius: 7px; font-size: 12px; color: var(--muted-2); }
 .segmented button.on { background: #2c2c33; color: var(--text); }
 
-.stage-body { min-height: 0; overflow: auto; padding: 18px 18px 8px; }
+.stage-body { min-height: 0; overflow: auto; padding: 18px 18px 8px; scroll-padding-block-end: 132px; }
 .thread { width: min(100%, 760px); margin-inline: auto; display: grid; gap: 2px; }
 
 .entry { padding: 10px 0; }
@@ -459,15 +459,19 @@ label { display: grid; gap: 5px; color: var(--text); font-size: 12px; }
 .pin-mark { flex: none; color: #7fd6b0; opacity: .85; }
 
 /* ---------- 角色库树状结构 ---------- */
-.roles-layout { display: grid; grid-template-columns: 292px minmax(0, 1fr); gap: 20px; align-items: start; }
-.roles-tree {
-  display: grid; align-content: start; gap: 1px; padding: 8px 6px 10px;
+.roles-panel {
+  display: grid; grid-template-columns: 268px minmax(0, 1fr);
   border: 1px solid var(--line); border-radius: 12px; background: var(--card);
-  max-height: 520px; overflow: auto;
+  overflow: hidden; max-height: 560px;
+}
+.roles-tree {
+  display: grid; align-content: start; gap: 1px; padding: 10px 8px 12px;
+  border-inline-end: 1px solid var(--line); background: #1b1b1f;
+  overflow: auto; max-height: 560px;
 }
 .roles-tree-head {
-  display: flex; align-items: center; gap: 8px; padding: 0 4px 8px 8px;
-  margin-bottom: 4px; border-bottom: 1px solid var(--line);
+  display: flex; align-items: center; gap: 8px; padding: 0 2px 9px 6px;
+  margin-bottom: 6px; border-bottom: 1px solid var(--line);
 }
 .roles-tree-head span { font-size: 11px; color: var(--muted-2); letter-spacing: .4px; }
 .roles-tree-head button { margin-inline-start: auto; }
@@ -515,7 +519,7 @@ label { display: grid; gap: 5px; color: var(--text); font-size: 12px; }
 }
 .tree-add:hover:not(:disabled) { border-color: #4d8469; color: #9fe0c2; background: transparent; }
 
-.roles-detail { min-height: 260px; }
+.roles-detail { min-height: 260px; padding: 18px 20px; overflow: auto; }
 .roles-detail .field { max-width: 460px; }
 .detail-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 14px; }
 .detail-head h4 { margin: 0; font-size: 14px; font-weight: 600; }
@@ -534,3 +538,104 @@ label { display: grid; gap: 5px; color: var(--text); font-size: 12px; }
 .detail-body { display: grid; gap: 6px; margin-bottom: 16px; max-width: 460px; }
 .detail-label { color: var(--muted-2); font-size: 11px; letter-spacing: .3px; }
 .detail-body p { margin: 0 0 10px; color: #d8d8e0; font-size: 12.8px; line-height: 1.75; }
+
+/* ---------- 会议室：圆桌 ---------- */
+.meeting { display: grid; gap: 16px; width: min(100%, 820px); margin: 0 auto; }
+.roundtable-wrap { display: grid; gap: 14px; justify-items: center; }
+.roundtable { position: relative; width: min(100%, 560px); aspect-ratio: 16 / 9; }
+.table-disc {
+  position: absolute; inset: 16% 14%;
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 40%, #26262d 0%, #1d1d22 62%, #191920 100%);
+  border: 1px solid #34343c;
+  box-shadow: inset 0 1px 0 #ffffff08, 0 18px 40px #0007;
+}
+.table-center {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  width: 56%; display: grid; gap: 5px; justify-items: center; text-align: center;
+}
+.round-badge {
+  padding: 2px 9px; border-radius: 999px; border: 1px solid #3b6b57;
+  background: #233430; color: #9fe0c2; font-size: 10.5px;
+}
+.table-center strong { font-size: 13px; font-weight: 600; }
+.table-center small { color: var(--muted-2); font-size: 10.5px; }
+
+.seat-card {
+  position: absolute; transform: translate(-50%, -50%);
+  display: grid; justify-items: center; gap: 4px; width: 76px;
+}
+.seat-avatar {
+  width: 38px; height: 38px; border-radius: 50%;
+  display: grid; place-items: center; font-size: 13px; font-weight: 600;
+  background: #2a2a31; color: #cfcfd8; border: 1px solid #3a3a42;
+  transition: border-color .16s, background .16s, box-shadow .16s;
+}
+.seat-label { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.seat-card.speaking .seat-avatar {
+  background: #2f4a3f; color: #b9f0d7; border-color: #5aa986;
+  box-shadow: 0 0 0 4px #2f4a3f55, 0 0 18px #5aa98644;
+}
+.seat-card.speaking .seat-label { color: #b9f0d7; }
+.seat-wave { display: inline-flex; gap: 2px; align-items: flex-end; height: 8px; }
+.seat-wave i { width: 2px; height: 4px; background: #7fd6b0; border-radius: 1px; animation: wave .9s infinite ease-in-out; }
+.seat-wave i:nth-child(2) { animation-delay: .15s; }
+.seat-wave i:nth-child(3) { animation-delay: .3s; }
+@keyframes wave { 0%, 100% { height: 3px; opacity: .5 } 50% { height: 8px; opacity: 1 } }
+.seat-remove {
+  position: absolute; top: -4px; inset-inline-end: 6px;
+  width: 16px; height: 16px; min-height: 16px; padding: 0; border-radius: 50%;
+  border: 1px solid #3a3a42; background: #26262c; color: var(--muted-2);
+}
+.seat-remove:hover:not(:disabled) { background: #3c2528; color: #ff9d97; border-color: #6b3438; }
+
+.meeting-controls { display: flex; align-items: center; gap: 8px; }
+.meeting-hint { max-width: 520px; margin: 0 auto; color: var(--muted-2); font-size: 11.5px; line-height: 1.7; text-align: center; }
+.invite-wrap { position: relative; }
+.invite-popover {
+  top: auto; bottom: calc(100% + 6px); inset-inline-start: 0; width: 220px; inset-inline-end: auto;
+}
+.invite-popover button { justify-content: space-between; }
+.invite-popover small { color: var(--muted-2); font-size: 10.5px; }
+.popover-empty { padding: 8px; color: var(--muted-2); font-size: 11.5px; }
+
+.ask-card {
+  display: grid; gap: 10px; padding: 12px 14px;
+  border: 1px solid #3b6b57; border-radius: 12px;
+  background: linear-gradient(180deg, #202b26, #1c2420);
+}
+.ask-head { display: flex; align-items: center; gap: 8px; }
+.ask-head strong { font-size: 12.5px; }
+.ask-question { margin: 0; color: #dfe6e2; font-size: 12.8px; line-height: 1.7; }
+.ask-options { display: grid; gap: 6px; }
+.ask-options button {
+  justify-content: flex-start; text-align: start; min-height: 32px; padding: 0 11px;
+  border-radius: 8px; border-color: #3a5a4c; background: #1e2a24; color: #cfe9dc; font-size: 12.5px;
+}
+.ask-options button:hover:not(:disabled) { background: #25352c; border-color: #4d8469; color: #e8fff5; }
+.ask-other { display: flex; gap: 8px; align-items: center; }
+.ask-other input { flex: 1; }
+
+.result-card {
+  display: grid; gap: 8px; padding: 14px;
+  border: 1px solid #3a4a68; border-radius: 12px; background: #1b2230;
+}
+.result-card p { margin: 0; white-space: pre-wrap; color: #dbe3f0; font-size: 12.8px; line-height: 1.8; }
+
+/* ---------- 会议室：右侧记录 ---------- */
+.meeting-log { display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0; height: 100%; }
+.log-round { margin-inline-start: auto; color: var(--muted-2); font-size: 10.5px; }
+.log-body { display: grid; align-content: start; gap: 12px; overflow: auto; padding: 12px 2px 20px; }
+.log-line { display: grid; gap: 4px; padding: 8px 10px; border-radius: 10px; background: #1e1e23; border: 1px solid var(--line); }
+.log-line.you { background: #232c28; border-color: #3a5a4c; }
+.log-line.ask { border-color: #3b6b57; }
+.log-line.result { border-color: #3a4a68; background: #1b2230; }
+.log-meta { display: flex; align-items: center; gap: 6px; }
+.log-avatar {
+  width: 18px; height: 18px; border-radius: 6px; display: grid; place-items: center;
+  background: #2f4a3f; color: #b9f0d7; font-size: 10px; font-weight: 600;
+}
+.log-meta strong { font-size: 11.5px; }
+.log-round-tag { margin-inline-start: auto; color: var(--muted-2); font-size: 10px; }
+.log-line p { margin: 0; color: #d3d3dc; font-size: 11.8px; line-height: 1.7; }
+.inspector:has(.meeting-log) { padding: 12px; overflow: hidden; }
