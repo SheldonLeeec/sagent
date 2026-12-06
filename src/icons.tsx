@@ -42,3 +42,5 @@ export const Graduation = (p: IconProps) => <svg {...base(p)}><path d="M4 8l8-3 
 export const Wand = (p: IconProps) => <svg {...base(p)}><path d="M5 19 16 8" /><path d="M14 4v3M18 8h-3M17.5 5.5 15.5 7.5M19 12l1.5 1.5" /></svg>
 export const ArrowLeft = (p: IconProps) => <svg {...base(p)}><path d="M15 5l-7 7 7 7" /></svg>
 export const X = (p: IconProps) => <svg {...base(p)}><path d="M6 6l12 12M18 6 6 18" /></svg>
+export const Play = (p: IconProps) => <svg {...base(p)}><path d="M8 5.5v13l10-6.5-10-6.5Z" fill="currentColor" stroke="none" /></svg>
+export const Flag = (p: IconProps) => <svg {...base(p)}><path d="M6 3v18" /><path d="M6 4.5h10l-2 3.5 2 3.5H6" /></svg>

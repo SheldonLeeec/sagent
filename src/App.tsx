@@ -2,8 +2,10 @@ import { useEffect, useMemo, useState } from 'react'
 import { Chat, Flow, Folder, Panel, Shield, Users } from './icons'
 import { Rail } from './Rail'
 import { ChatView } from './ChatView'
+import { RolePalette } from './RolePalette'
 import { MeetingLog, MeetingView, initialMeeting } from './MeetingView'
-import { FlowView } from './FlowView'
+import { FlowView, initialFlow } from './FlowView'
+import type { FlowState } from './FlowView'
 import { Composer } from './Composer'
 import { SettingsView } from './SettingsView'
 import { providers as seedProviders, roles as seedRoles, workspaceById, workspaces } from './data'
@@ -29,6 +31,7 @@ export function App() {
   const [inspector, setInspector] = useState(true)
   const [zoom, setZoom] = useState(0)
   const [meeting, setMeeting] = useState<MeetingState>(initialMeeting)
+  const [flow, setFlow] = useState<FlowState>(initialFlow)
   const [roleList, setRoleList] = useState<Role[]>(seedRoles)
   const [providerList, setProviderList] = useState<Provider[]>(seedProviders)
   const [theme, setTheme] = useState(() => localStorage.getItem('sagent-theme') ?? 'slate')
@@ -50,6 +53,19 @@ export function App() {
     setWsId(workspaceId)
     setConvId(id)
     setMode('chat')
+  }
+
+  const addFlowBlock = (roleId: string) => {
+    setFlow((current) => {
+      const index = current.blocks.length
+      const block = {
+        id: `b-${Date.now().toString(36)}-${index}`,
+        roleId,
+        x: 40 + (index % 3) * 210,
+        y: 40 + Math.floor(index / 3) * 96,
+      }
+      return { ...current, blocks: [...current.blocks, block], startId: current.startId ?? block.id }
+    })
   }
 
   const pinWorkspace = (workspaceId: string) => {
@@ -129,7 +145,7 @@ export function App() {
   const role = roleList.find((item) => item.id === roleId) ?? roleList[0]
 
   return (
-    <div className={inspector && mode === 'meeting' && !settings ? 'shell with-inspector' : 'shell'}>
+    <div className={inspector && mode !== 'chat' && !settings ? 'shell with-inspector' : 'shell'}>
       <Rail
         workspaces={spaces}
         activeWorkspace={wsId}
@@ -161,8 +177,8 @@ export function App() {
                 </button>
               ))}
             </div>
-            {mode === 'meeting' && (
-              <button className="icon-btn" title={inspector ? '隐藏会议记录' : '显示会议记录'}
+            {mode !== 'chat' && (
+              <button className="icon-btn" title={mode === 'meeting' ? (inspector ? '隐藏会议记录' : '显示会议记录') : (inspector ? '隐藏角色库' : '显示角色库')}
                 onClick={() => setInspector((open) => !open)}><Panel size={15} /></button>
             )}
           </div>
@@ -177,7 +193,7 @@ export function App() {
             <div className="stage-body">
               {mode === 'chat' && conversation && <ChatView conversation={conversation} roleName={role.name} />}
               {mode === 'meeting' && <MeetingView state={meeting} onChange={setMeeting} roles={roleList} />}
-              {mode === 'flow' && <FlowView />}
+              {mode === 'flow' && <FlowView state={flow} onChange={setFlow} roles={roleList} onPickRole={() => setSettings(true)} />}
             </div>
             <Composer
               mode={mode}
@@ -197,6 +213,12 @@ export function App() {
       {inspector && !settings && mode === 'meeting' && (
         <aside className="inspector">
           <MeetingLog state={meeting} />
+        </aside>
+      )}
+
+      {inspector && !settings && mode === 'flow' && (
+        <aside className="inspector">
+          <RolePalette roles={roleList} onAdd={addFlowBlock} />
         </aside>
       )}
 
