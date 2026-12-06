@@ -30,6 +30,15 @@ export type Workspace = {
   conversations: Conversation[]
 }
 
+export type Provider = {
+  id: string
+  name: string
+  url: string
+  keyEnv: string
+  models: string[]
+  defaultModel: string
+}
+
 export type Role = {
   id: string
   name: string
@@ -37,6 +46,7 @@ export type Role = {
   description: string
   model: string
   avatar?: string
+  provider?: string
 }
 
 export const roles: Role[] = [
@@ -134,3 +144,15 @@ export const flowEdges = [
 ]
 
 export const workspaceById = (id: string) => workspaces.find((workspace) => workspace.id === id) ?? workspaces[0]
+
+
+export const providers: Provider[] = [
+  {
+    id: 'deepseek', name: 'DeepSeek', url: 'https://api.deepseek.com',
+    keyEnv: 'DEEPSEEK_API_KEY', models: ['deepseek-chat', 'deepseek-reasoner'], defaultModel: 'deepseek-chat',
+  },
+  {
+    id: 'openai', name: 'OpenAI', url: 'https://api.openai.com/v1',
+    keyEnv: 'OPENAI_API_KEY', models: ['gpt-4o', 'gpt-4o-mini'], defaultModel: 'gpt-4o',
+  },
+]

@@ -849,3 +849,54 @@ label { display: grid; gap: 5px; color: var(--text); font-size: 12px; }
   border-radius: 50%; background: var(--accent); color: var(--accent-ink);
   display: grid; place-items: center;
 }
+
+.role-avatar { display: grid; place-items: center; background: var(--accent-dim); color: var(--accent); border-radius: 7px; overflow: hidden; flex: none; }
+.role-avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+/* 席位发言切换：光环交叉淡入，不再硬切 */
+.seat-avatar { position: relative; transition: background .45s ease, color .45s ease, border-color .45s ease, box-shadow .45s ease; }
+.seat-avatar::after {
+  content: ''; position: absolute; inset: -5px; border-radius: 50%;
+  border: 1.5px solid var(--accent); opacity: 0; transform: scale(.92);
+  transition: opacity .5s ease, transform .5s cubic-bezier(.22,.7,.3,1);
+  pointer-events: none;
+}
+.seat-card.speaking .seat-avatar::after { opacity: 1; transform: scale(1); animation: ring 2.4s ease-in-out .5s infinite; }
+@keyframes ring {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 30%, transparent); }
+  50% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--accent) 0%, transparent); }
+}
+.seat-card.speaking .seat-avatar { animation: breathe 2.4s ease-in-out infinite; }
+.seat-label { transition: color .45s ease; }
+.seat-card.speaking .seat-label { color: var(--accent); }
+.meeting-controls button.danger { background: var(--danger-soft); border-color: var(--danger); color: var(--danger); }
+.meeting-controls button.danger:hover:not(:disabled) { background: var(--danger); color: #fff; }
+.avatar-upload {
+  display: inline-flex; align-items: center; gap: 5px; min-height: 26px; padding: 0 9px;
+  border-radius: 7px; border: 1px dashed var(--line-strong); background: transparent;
+  color: var(--muted); font-size: 11.5px; cursor: pointer;
+}
+.avatar-upload:hover { border-color: var(--accent); color: var(--accent); }
+.avatar-upload input { display: none; }
+
+/* API 库 */
+.tree-count { margin-inline-start: auto; color: var(--muted-2); font-size: 10.5px; }
+.api-list { display: grid; gap: 10px; max-width: 560px; }
+.api-card { display: grid; gap: 6px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+.api-card.on { border-color: var(--accent); }
+.api-head { display: flex; align-items: center; gap: 8px; }
+.api-head strong { font-size: 13px; }
+.api-models { color: var(--muted-2); font-size: 11px; }
+.api-head button { margin-inline-start: auto; }
+.api-meta { display: flex; gap: 8px; align-items: center; color: var(--muted-2); font-size: 11.5px; }
+.api-meta code { padding: 1px 6px; border-radius: 5px; background: var(--hover); color: var(--muted); font-size: 10.5px; }
+.api-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.api-chips span { padding: 1px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); font-size: 10.5px; }
+.api-add {
+  display: flex; align-items: center; gap: 6px; min-height: 34px; padding: 0 12px;
+  border: 1px dashed var(--line-strong); border-radius: 10px; background: transparent;
+  color: var(--muted-2); font-size: 12px; justify-content: flex-start;
+}
+.api-add:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); background: transparent; }
+.api-form { display: grid; gap: 2px; max-width: 560px; margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
+.inline-actions .danger { background: var(--danger-soft); border-color: var(--danger); color: var(--danger); }

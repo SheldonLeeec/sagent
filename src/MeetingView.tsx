@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Check, Chevron, Download, Plus, Send, Users, X } from './icons'
+import { RoleAvatar } from './RoleAvatar'
 import { roles as seedRoles } from './data'
 import type { Role } from './data'
 
@@ -163,7 +164,9 @@ export function MeetingView({ state, onChange, roles = seedRoles }: {
             return (
               <div key={roleId} className={speaking ? 'seat-card speaking' : 'seat-card'}
                 style={{ left: `${left}%`, top: `${top}%` }}>
-                <span className="seat-avatar">{roles.find((role) => role.id === roleId)?.avatar ?? mark(roleId)}</span>
+                <span className="seat-avatar">
+                  <RoleAvatar value={roles.find((role) => role.id === roleId)?.avatar} name={roles.find((role) => role.id === roleId)?.name ?? '?'} size={38} />
+                </span>
                 <span className="seat-label">{roles.find((role) => role.id === roleId)?.name}</span>
                 {speaking && <span className="seat-wave"><i /><i /><i /></span>}
                 {roleId !== 'host' && state.round === 0 && (
@@ -198,7 +201,7 @@ export function MeetingView({ state, onChange, roles = seedRoles }: {
                   <span className="popover-label">常用</span>
                   {topCandidates.length ? topCandidates.map((role) => (
                     <button key={role.id} onClick={() => inviteRole(role.id)}>
-                      <span><i className="role-avatar">{role.avatar ?? role.name.slice(0, 1)}</i>{role.name}</span>
+                      <span><RoleAvatar value={role.avatar} name={role.name} size={22} />{role.name}</span>
                       <small>{role.model}</small>
                     </button>
                   )) : <span className="popover-empty">都已在座</span>}
@@ -207,7 +210,7 @@ export function MeetingView({ state, onChange, roles = seedRoles }: {
               )}
             </div>
           )}
-          {!state.result && state.round > 0 && <button onClick={finish}><X size={14} />结束会议</button>}
+          {!state.result && state.round > 0 && <button className="danger" onClick={finish}><X size={14} />结束会议</button>}
           {state.result && <button onClick={() => onChange(initialMeeting)}><X size={14} />重置</button>}
           {state.result && <button><Download size={14} />导出纪要</button>}
         </div>
@@ -226,7 +229,7 @@ export function MeetingView({ state, onChange, roles = seedRoles }: {
                 return (
                   <button key={role.id} className="picker-item" disabled={seated}
                     onClick={() => { inviteRole(role.id); setPicker(false) }}>
-                    <span className="role-avatar">{role.avatar ?? role.name.slice(0, 1)}</span>
+                    <RoleAvatar value={role.avatar} name={role.name} size={22} />
                     <span className="picker-text"><strong>{role.name}</strong><small>{role.description}</small></span>
                     <span className="picker-state">{seated ? '在座' : '邀请'}</span>
                   </button>

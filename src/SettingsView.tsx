@@ -3,23 +3,27 @@ import { ArrowLeft, Check, Chevron, Cpu, Folder, More, Pencil, Plus, Refresh, Sh
 import { ContextMenu } from './ContextMenu'
 import type { MenuItem } from './ContextMenu'
 import { roles as seedRoles } from './data'
-import type { Role } from './data'
+import type { Provider, Role } from './data'
+import { RoleAvatar } from './RoleAvatar'
 
-type Section = 'account' | 'roles' | 'appearance' | 'update' | 'about'
+type Section = 'account' | 'roles' | 'api' | 'appearance' | 'update' | 'about'
 const navItems: { id: Section; label: string }[] = [
   { id: 'account', label: '账户与工作区' },
-  { id: 'roles', label: '角色与 API' },
+  { id: 'roles', label: '角色库' },
+  { id: 'api', label: 'API 与模型' },
   { id: 'appearance', label: '外观' },
   { id: 'update', label: '更新' },
   { id: 'about', label: '关于' },
 ]
 
-export function SettingsView({ onClose, theme, onTheme, roles, onPatchRole }: {
+export function SettingsView({ onClose, theme, onTheme, roles, onPatchRole, providers, onChangeProviders }: {
   onClose: () => void
   theme: string
   onTheme: (theme: string) => void
   roles: Role[]
   onPatchRole: (id: string, patch: Partial<Role>) => void
+  providers: Provider[]
+  onChangeProviders: (next: Provider[]) => void
 }) {
   const [section, setSection] = useState<Section>('account')
   return (
@@ -36,7 +40,8 @@ export function SettingsView({ onClose, theme, onTheme, roles, onPatchRole }: {
 
       <div className="settings-pane">
         {section === 'account' && <AccountPane onEditRoles={() => setSection('roles')} />}
-        {section === 'roles' && <RolesPane roles={roles} onPatchRole={onPatchRole} />}
+        {section === 'roles' && <RolesPane roles={roles} onPatchRole={onPatchRole} providers={providers} />}
+        {section === 'api' && <ApiPane providers={providers} onChange={onChangeProviders} />}
         {section === 'appearance' && <AppearancePane theme={theme} onTheme={onTheme} />}
         {section === 'update' && <UpdatePane />}
         {section === 'about' && <AboutPane />}
@@ -126,7 +131,9 @@ function polish(name: string, text: string) {
   return `${head}${sentences}。遇到信息不足时先说明假设，再给结论。`
 }
 
-function RolesPane({ roles, onPatchRole }: { roles: Role[]; onPatchRole: (id: string, patch: Partial<Role>) => void }) {
+function RolesPane({ roles, onPatchRole, providers }: {
+  roles: Role[]; onPatchRole: (id: string, patch: Partial<Role>) => void; providers: Provider[]
+}) {
   const [groups, setGroups] = useState<Group[]>(seedGroups)
   const [extra, setExtra] = useState<Member[]>([])
   const [patched, setPatched] = useState<Record<string, Partial<Member>>>({})
@@ -180,7 +187,7 @@ function RolesPane({ roles, onPatchRole }: { roles: Role[]; onPatchRole: (id: st
 
   const startRole = (groupId: string) => {
     setSelectedGroup(groupId)
-    setDraft({ id: nextId('r'), name: '', description: '', useCases: '', groupId, model: 'deepseek-chat', avatar: '🙂' })
+    setDraft({ id: nextId('r'), name: '', description: '', useCases: '', groupId, model: providers[0]?.defaultModel ?? '', provider: providers[0]?.id, avatar: '🙂' })
   }
 
   const saveRole = () => {
@@ -269,7 +276,7 @@ function RolesPane({ roles, onPatchRole }: { roles: Role[]; onPatchRole: (id: st
               <div key={member.id} className={draft?.id === member.id ? 'tree-leaf on' : 'tree-leaf'}
                 style={{ paddingInlineStart: 6 + (depth + 1) * 14 + 18 }}>
                 <button className="tree-name" onClick={() => { setSelectedMember(member.id); setSelectedGroup(null); setDraft(null) }}>
-                  <span className="leaf-avatar">{member.avatar || member.name.slice(0, 1)}</span>
+                  <RoleAvatar value={member.avatar} name={member.name} size={18} />
                   <span className="tree-label">{member.name}</span>
                   {member.id === 'implementer' && <em>当前</em>}
                 </button>
@@ -302,7 +309,7 @@ function RolesPane({ roles, onPatchRole }: { roles: Role[]; onPatchRole: (id: st
         <div className="roles-tree">
           <div className="roles-tree-head">
             <span>角色库</span>
-            <button className="icon-btn" title="新建分组" onClick={() => addGroup(null)}><Plus size={14} /></button>
+            <small className="tree-count">{groups.length} 组 · {members.length} 人</small>
           </div>
 
           {rootGroups.map((group) => renderGroup(group, 0))}
@@ -335,7 +342,18 @@ function RolesPane({ roles, onPatchRole }: { roles: Role[]; onPatchRole: (id: st
               <div className="field">
                 <span>头像</span>
                 <div className="avatar-row">
-                  <span className="avatar-preview">{draft.avatar || draft.name.slice(0, 1) || '?'}</span>
+                  <RoleAvatar value={draft.avatar} name={draft.name || '?'} size={30} />
+                  <label className="avatar-upload">
+                    <input type="file" accept="image/*"
+                      onChange={(event) => {
+                        const file = event.target.files?.[0]
+                        if (!file) return
+                        const reader = new FileReader()
+                        reader.onload = () => setDraft((current) => current ? { ...current, avatar: String(reader.result) } : current)
+                        reader.readAsDataURL(file)
+                      }} />
+                    上传照片
+                  </label>
                   {['🧭', '🏛', '🛠', '🔍', '📊', '✍️', '🤖', '🧪', '🎯', '💡'].map((emoji) => (
                     <button key={emoji} className={draft.avatar === emoji ? 'emoji on' : 'emoji'}
                       onClick={() => setDraft({ ...draft, avatar: emoji })}>{emoji}</button>
@@ -364,8 +382,21 @@ function RolesPane({ roles, onPatchRole }: { roles: Role[]; onPatchRole: (id: st
                   ))}
                 </select>
               </div>
+              <div className="field"><span>API</span>
+                <select value={draft.provider ?? providers[0]?.id ?? ''} onChange={(event) => {
+                  const provider = providers.find((item) => item.id === event.target.value)
+                  setDraft({ ...draft, provider: event.target.value, model: provider?.defaultModel ?? draft.model })
+                }}>
+                  {providers.map((provider) => <option key={provider.id} value={provider.id}>{provider.name}</option>)}
+                </select>
+              </div>
               <div className="field"><span>模型</span>
-                <input value={draft.model} onChange={(event) => setDraft({ ...draft, model: event.target.value })} /></div>
+                <select value={draft.model} onChange={(event) => setDraft({ ...draft, model: event.target.value })}>
+                  {(providers.find((item) => item.id === (draft.provider ?? providers[0]?.id))?.models ?? [draft.model]).map((model) => (
+                    <option key={model} value={model}>{model}</option>
+                  ))}
+                </select>
+              </div>
               <div className="inline-actions">
                 <button onClick={() => setDraft(null)}>取消</button>
                 <button className="primary" disabled={!draft.name.trim()} onClick={saveRole}><Check size={13} />保存</button>
@@ -376,7 +407,7 @@ function RolesPane({ roles, onPatchRole }: { roles: Role[]; onPatchRole: (id: st
             return (
               <>
                 <div className="detail-head">
-                  <span className="avatar-preview">{member.avatar || member.name.slice(0, 1)}</span>
+                  <RoleAvatar value={member.avatar} name={member.name} size={30} />
                   <h4>{member.name}</h4>
                   <span className="detail-path">{pathOf(groups, member.groupId)}</span>
                   {member.id === 'implementer' && <span className="detail-badge">当前使用</span>}
@@ -447,6 +478,89 @@ function AppearancePane({ theme, onTheme }: { theme: string; onTheme: (theme: st
           </button>
         ))}
       </div>
+    </>
+  )
+}
+
+
+function ApiPane({ providers, onChange }: { providers: Provider[]; onChange: (next: Provider[]) => void }) {
+  const [editing, setEditing] = useState<string | null>(null)
+  const [draft, setDraft] = useState<Provider | null>(null)
+
+  const addProvider = () => {
+    const item: Provider = { id: `api-${Date.now().toString(36)}`, name: '', url: '', keyEnv: '', models: [], defaultModel: '' }
+    setDraft(item)
+    setEditing(item.id)
+  }
+
+  const save = () => {
+    if (!draft || !draft.name.trim() || !draft.url.trim()) return
+    const exists = providers.some((item) => item.id === draft.id)
+    onChange(exists ? providers.map((item) => item.id === draft.id ? draft : item) : [...providers, draft])
+    setDraft(null)
+    setEditing(null)
+  }
+
+  const remove = (id: string) => {
+    onChange(providers.filter((item) => item.id !== id))
+    if (editing === id) { setDraft(null); setEditing(null) }
+  }
+
+  return (
+    <>
+      <header><h3>API 与模型</h3><p>在这里登记可用的 API 和模型，角色只需要引用，不用每个角色单独配地址和密钥。</p></header>
+
+      <div className="api-list">
+        {providers.map((provider) => (
+          <div className={editing === provider.id ? 'api-card on' : 'api-card'} key={provider.id}>
+            <div className="api-head">
+              <strong>{provider.name || '未命名 API'}</strong>
+              <span className="api-models">{provider.models.length} 个模型</span>
+              <button className="icon-btn" title="编辑" onClick={() => { setDraft({ ...provider }); setEditing(provider.id) }}><Pencil size={13} /></button>
+            </div>
+            <div className="api-meta">
+              <span>{provider.url || '未填地址'}</span>
+              {provider.keyEnv && <code>{provider.keyEnv}</code>}
+            </div>
+            <div className="api-chips">
+              {provider.models.map((model) => <span key={model}>{model}</span>)}
+            </div>
+          </div>
+        ))}
+        <button className="api-add" onClick={addProvider}><Plus size={14} />添加 API</button>
+      </div>
+
+      {draft && editing && (
+        <div className="api-form">
+          <div className="detail-head"><h4>编辑 API</h4></div>
+          <div className="field"><span>名称</span>
+            <input value={draft.name} placeholder="例如：DeepSeek"
+              onChange={(event) => setDraft({ ...draft, name: event.target.value })} /></div>
+          <div className="field"><span>地址</span>
+            <input value={draft.url} placeholder="https://api.example.com/v1"
+              onChange={(event) => setDraft({ ...draft, url: event.target.value })} /></div>
+          <div className="field"><span>密钥环境变量</span>
+            <input value={draft.keyEnv} placeholder="例如：DEEPSEEK_API_KEY"
+              onChange={(event) => setDraft({ ...draft, keyEnv: event.target.value })} /></div>
+          <div className="field"><span>模型（逗号分隔）</span>
+            <input value={draft.models.join(', ')} placeholder="model-a, model-b"
+              onChange={(event) => {
+                const models = event.target.value.split(',').map((item) => item.trim()).filter(Boolean)
+                setDraft({ ...draft, models, defaultModel: models.includes(draft.defaultModel) ? draft.defaultModel : (models[0] ?? '') })
+              }} /></div>
+          <div className="field"><span>默认模型</span>
+            <select value={draft.defaultModel} onChange={(event) => setDraft({ ...draft, defaultModel: event.target.value })}>
+              {draft.models.map((model) => <option key={model} value={model}>{model}</option>)}
+            </select></div>
+          <div className="inline-actions">
+            <button onClick={() => { setDraft(null); setEditing(null) }}>取消</button>
+            <button className="primary" disabled={!draft.name.trim() || !draft.url.trim()} onClick={save}><Check size={13} />保存</button>
+            {providers.some((item) => item.id === draft.id) && (
+              <button className="danger" onClick={() => remove(draft.id)}><Trash size={13} />删除</button>
+            )}
+          </div>
+        </div>
+      )}
     </>
   )
 }

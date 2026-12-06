@@ -6,10 +6,10 @@ import { MeetingLog, MeetingView, initialMeeting } from './MeetingView'
 import { FlowView } from './FlowView'
 import { Composer } from './Composer'
 import { SettingsView } from './SettingsView'
-import { roles as seedRoles, workspaceById, workspaces } from './data'
+import { providers as seedProviders, roles as seedRoles, workspaceById, workspaces } from './data'
 import type { Mode } from './data'
 import type { MeetingState } from './MeetingView'
-import type { Role } from './data'
+import type { Provider, Role } from './data'
 
 const modes: { id: Mode; label: string }[] = [
   { id: 'chat', label: '对话' },
@@ -30,6 +30,7 @@ export function App() {
   const [zoom, setZoom] = useState(0)
   const [meeting, setMeeting] = useState<MeetingState>(initialMeeting)
   const [roleList, setRoleList] = useState<Role[]>(seedRoles)
+  const [providerList, setProviderList] = useState<Provider[]>(seedProviders)
   const [theme, setTheme] = useState(() => localStorage.getItem('sagent-theme') ?? 'slate')
 
   useEffect(() => {
@@ -166,7 +167,8 @@ export function App() {
 
         {settings ? (
           <SettingsView onClose={() => setSettings(false)} theme={theme} onTheme={setTheme}
-            roles={roleList} onPatchRole={(id, patch) => setRoleList((current) => current.map((item) => item.id === id ? { ...item, ...patch } : item))} />
+            roles={roleList} onPatchRole={(id, patch) => setRoleList((current) => current.map((item) => item.id === id ? { ...item, ...patch } : item))}
+            providers={providerList} onChangeProviders={setProviderList} />
         ) : (
           <>
             <div className="stage-body">
