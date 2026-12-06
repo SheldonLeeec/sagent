@@ -11,6 +11,7 @@ type Props = {
   running: boolean
   onChangeDraft: (value: string) => void
   onChangeRole: (roleId: string) => void
+  onSend: (text: string) => void
 }
 
 const hints: Record<Mode, string> = {
@@ -19,7 +20,7 @@ const hints: Record<Mode, string> = {
   flow: '描述工作流的目标与交付要求…',
 }
 
-export function Composer({ mode, workspaceId, roleId, draft, running, onChangeDraft, onChangeRole }: Props) {
+export function Composer({ mode, workspaceId, roleId, draft, running, onChangeDraft, onChangeRole, onSend }: Props) {
   const [roleOpen, setRoleOpen] = useState(false)
   const [fullAccess, setFullAccess] = useState(true)
   const workspace = workspaceById(workspaceId)
@@ -29,7 +30,10 @@ export function Composer({ mode, workspaceId, roleId, draft, running, onChangeDr
     <div className="composer">
       <div className="composer-card">
         <textarea rows={2} placeholder={hints[mode]} value={draft}
-          onChange={(event) => onChangeDraft(event.target.value)} />
+          onChange={(event) => onChangeDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); onSend(draft) }
+          }} />
         <div className="composer-bar">
           <button className="icon-btn" title="新建会话"><Plus size={15} /></button>
           <button className="chip" title={workspace.directory}><Folder size={12} />{workspace.name}</button>
@@ -53,7 +57,8 @@ export function Composer({ mode, workspaceId, roleId, draft, running, onChangeDr
               </div>
             )}
           </div>
-          <button className={running ? 'send stop' : 'send'} title={running ? '停止' : '发送'}>
+          <button className={running ? 'send stop' : 'send'} title={running ? '停止' : '发送'}
+            disabled={!draft.trim() && !running} onClick={() => onSend(draft)}>
             {running ? <Stop size={14} /> : <Send size={15} />}
           </button>
         </div>

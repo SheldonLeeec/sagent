@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Chat, Flow, Folder, Panel, Shield, Users } from './icons'
 import { Rail } from './Rail'
 import { ChatView } from './ChatView'
@@ -22,22 +22,58 @@ export function App() {
   const [roleId, setRoleId] = useState('implementer')
   const [draft, setDraft] = useState('')
   const [settings, setSettings] = useState(false)
+  const [spaces, setSpaces] = useState(workspaces)
+  const [seq, setSeq] = useState(1)
   const [inspector, setInspector] = useState(true)
   const [zoom, setZoom] = useState(0)
 
-  const workspace = workspaceById(wsId)
+  const workspace = spaces.find((item) => item.id === wsId) ?? spaces[0]
   const conversation = workspace.conversations.find((item) => item.id === convId) ?? workspace.conversations[0]
+
+  const addConversation = (workspaceId: string) => {
+    const id = `new-${seq}`
+    setSeq((value) => value + 1)
+    setSpaces((current) => current.map((item) => item.id === workspaceId
+      ? { ...item, conversations: [{ id, title: '新对话', updatedAt: '刚刚', role: roleId, entries: [] }, ...item.conversations] }
+      : item))
+    setWsId(workspaceId)
+    setConvId(id)
+    setMode('chat')
+  }
+
+  const sendMessage = (text: string) => {
+    const body = text.trim()
+    if (!body) return
+    const now = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+    setSpaces((current) => current.map((item) => item.id !== wsId ? item : {
+      ...item,
+      conversations: item.conversations.map((chat) => chat.id !== convId ? chat : {
+        ...chat,
+        title: chat.title === '新对话' ? body.slice(0, 24) : chat.title,
+        updatedAt: '刚刚',
+        entries: [
+          ...chat.entries,
+          { id: `u-${Date.now()}`, kind: 'user', title: '你', text: body, at: now },
+          { id: `r-${Date.now()}`, kind: 'reply', title: role.name, at: now, ms: 3200, model: role.model,
+            text: '收到。这里是壳子：真实回复会由模型流式写入，布局按长回复验证过。' },
+        ],
+      }),
+    }))
+    setDraft('')
+  }
   const role = roles.find((item) => item.id === roleId) ?? roles[0]
 
   return (
     <div className={inspector && !settings ? 'shell with-inspector' : 'shell'}>
       <Rail
-        workspaces={workspaces}
+        workspaces={spaces}
         activeWorkspace={wsId}
         activeConversation={convId}
         roleName={role.name}
         onSelectWorkspace={setWsId}
         onSelectConversation={(workspaceId, conversationId) => { setWsId(workspaceId); setConvId(conversationId); setMode('chat') }}
+        onNewConversation={() => addConversation(wsId)}
+        onNewWorkspace={() => addConversation(wsId)}
         onOpenSettings={() => setSettings(true)}
       />
 
@@ -76,6 +112,7 @@ export function App() {
               running={false}
               onChangeDraft={setDraft}
               onChangeRole={setRoleId}
+              onSend={sendMessage}
             />
           </>
         )}

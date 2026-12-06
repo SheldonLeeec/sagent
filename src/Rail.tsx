@@ -9,10 +9,12 @@ type Props = {
   roleName: string
   onSelectWorkspace: (id: string) => void
   onSelectConversation: (workspaceId: string, conversationId: string) => void
+  onNewConversation: () => void
+  onNewWorkspace: () => void
   onOpenSettings: () => void
 }
 
-export function Rail({ workspaces, activeWorkspace, activeConversation, roleName, onSelectWorkspace, onSelectConversation, onOpenSettings }: Props) {
+export function Rail({ workspaces, activeWorkspace, activeConversation, roleName, onSelectWorkspace, onSelectConversation, onNewConversation, onNewWorkspace, onOpenSettings }: Props) {
   const [recentLevel, setRecentLevel] = useState(0)
   const [workspaceLevel, setWorkspaceLevel] = useState(0)
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
@@ -43,8 +45,8 @@ export function Rail({ workspaces, activeWorkspace, activeConversation, roleName
       </div>
 
       <nav className="nav">
-        <button className="nav-row"><Chat size={15} />新建会话</button>
-        <button className="nav-row"><Folder size={15} />新建工作区</button>
+        <button className="nav-row" onClick={onNewConversation}><Chat size={15} />新建会话</button>
+        <button className="nav-row" onClick={onNewWorkspace}><Folder size={15} />新建工作区</button>
         <button className="nav-row" onClick={onOpenSettings}><Users size={15} />角色与 API<span className="badge">6</span></button>
       </nav>
 
@@ -83,7 +85,7 @@ export function Rail({ workspaces, activeWorkspace, activeConversation, roleName
                     <Folder size={14} />
                     <span>{workspace.name}</span>
                   </button>
-                  <button className="icon-btn row-actions" title="新建会话"><Plus size={13} /></button>
+                  <button className="icon-btn row-actions" title="新建会话" onClick={onNewConversation}><Plus size={13} /></button>
                   <button className="icon-btn row-actions" data-open={menu === workspace.id}
                     onClick={() => setMenu(menu === workspace.id ? null : workspace.id)}><More size={14} /></button>
                   {menu === workspace.id && (
