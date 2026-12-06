@@ -48,35 +48,49 @@ function useClock(active?: boolean) {
 }
 
 function traceIcon(item: TraceItem) {
-  if (item.command) return <Play size={13} />
+  if (item.command) return <Cpu size={13} />
   if (item.files?.length) return <Pencil size={13} />
   return <Folder size={13} />
 }
 
+/** 一条过程记录：灰字是工具动作、白字是关键节点；有细节的右侧带箭头，点了才展开。 */
 function TraceRow({ item, live }: { item: TraceItem; live?: boolean }) {
+  const [open, setOpen] = useState(false)
   const hasMore = Boolean(item.command || item.detail || item.files?.length || item.duration)
+
+  const head = (
+    <>
+      <span className="trace-icon" aria-hidden>
+        {live ? <span className="trace-spin" /> : item.kind === 'note' ? <Spark size={13} /> : traceIcon(item)}
+      </span>
+      <span className="trace-text">{item.text}</span>
+      {hasMore && <Chevron size={12} className="trace-chev" />}
+    </>
+  )
+
   return (
-    <div className={`trace-row ${item.kind}${hasMore ? ' has-more' : ''}`} tabIndex={hasMore ? 0 : undefined}>
-      <span className="trace-icon" aria-hidden>{item.kind === 'note' ? <Spark size={13} /> : traceIcon(item)}</span>
-      <div className="trace-main">
-        <p className="trace-text">{item.text}{live && <i className="trace-live" aria-hidden />}</p>
-        {hasMore && (
-          <div className="trace-more">
-            {item.files?.map((file) => (
-              <div className="trace-file" key={file.path}>
-                <span>{file.path}</span>
+    <div className={`trace-row ${item.kind}${open ? ' open' : ''}${live ? ' live' : ''}`}>
+      {hasMore ? (
+        <button className="trace-head" aria-expanded={open} onClick={() => setOpen((value) => !value)}>{head}</button>
+      ) : (
+        <div className="trace-head">{head}</div>
+      )}
+      {hasMore && (
+        <div className="trace-more">
+          {item.files?.map((file) => (
+            <div className="trace-file" key={file.path}>
+              <span className="trace-file-path">{file.path}</span>
+              <span className="trace-diff">
                 {typeof file.additions === 'number' && file.additions > 0 && <b className="add">+{file.additions}</b>}
                 {typeof file.deletions === 'number' && file.deletions > 0 && <b className="del">−{file.deletions}</b>}
-              </div>
-            ))}
-            {item.command && (
-              <pre className="trace-cmd"><Cpu size={11} />{item.command}</pre>
-            )}
-            {item.detail && <p className="trace-detail">{item.detail}</p>}
-            {item.duration ? <span className="trace-cost">耗时 {fmtDuration(item.duration)}</span> : null}
-          </div>
-        )}
-      </div>
+              </span>
+            </div>
+          ))}
+          {item.command && <pre className="trace-cmd"><Cpu size={11} />{item.command}</pre>}
+          {item.detail && <p className="trace-detail">{item.detail}</p>}
+          {item.duration ? <span className="trace-cost">耗时 {fmtDuration(item.duration)}</span> : null}
+        </div>
+      )}
     </div>
   )
 }

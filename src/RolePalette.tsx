@@ -1,14 +1,15 @@
 import { useState } from 'react'
 import { RoleAvatar } from './RoleAvatar'
-import { Chevron, Folder } from './icons'
+import { Chevron, Folder, Panel } from './icons'
 import { groupOfRole } from './data'
 import type { Role, RoleGroup } from './data'
 
 /** 右侧角色库：与角色页同一套分组树，可折叠，组内角色可拖可点。 */
-export function RolePalette({ roles, groups, onAdd }: {
+export function RolePalette({ roles, groups, onAdd, onCollapse }: {
   roles: Role[]
   groups: RoleGroup[]
   onAdd: (roleId: string) => void
+  onCollapse?: () => void
 }) {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
 
@@ -67,6 +68,11 @@ export function RolePalette({ roles, groups, onAdd }: {
       <div className="inspector-head">
         <h2>角色库</h2>
         <span className="palette-count">{roles.length} 个角色</span>
+        {onCollapse && (
+          <button className="icon-btn palette-collapse" title="收起角色库" aria-label="收起角色库" onClick={onCollapse}>
+            <Panel size={14} />
+          </button>
+        )}
       </div>
       <div className="palette-tree">{childrenOf(null).map((group) => renderGroup(group, 0))}</div>
       <p className="palette-hint">拖到画布即为一块积木，也可以点一下添加；同一角色可放多次。</p>

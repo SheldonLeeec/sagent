@@ -324,7 +324,7 @@ export function App() {
 
       {inspector && !settings && mode === 'flow' && (
         <aside className="inspector">
-          <RolePalette roles={roleList} groups={roleGroups} onAdd={addFlowBlock} />
+          <RolePalette roles={roleList} groups={roleGroups} onAdd={addFlowBlock} onCollapse={() => setInspector(false)} />
         </aside>
       )}
 
