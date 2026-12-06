@@ -83,7 +83,7 @@ export function AccountPanel({ account, version, onClose, onOpenSettings, onOpen
           <strong>{account.name}</strong>
           <span>{account.email}</span>
         </div>
-        <button className="acc-bell" title="通知" disabled><Bell size={14} /></button>
+        <button className="acc-bell" title="通知" onClick={() => setNotice('通知中心还没接后端，暂时没有新消息')}><Bell size={14} /></button>
       </header>
 
       <div className="acc-card">

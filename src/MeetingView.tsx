@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check, Chevron, Download, Plus, Send, Users, X } from './icons'
+import { Download, Plus, Send, X } from './icons'
 import { RoleAvatar } from './RoleAvatar'
 import { roles as seedRoles } from './data'
 import type { Role } from './data'
@@ -21,17 +21,20 @@ export type MeetingState = {
  * 结论逐字出现：先按长度算每字间隔，短文本慢一点、长文本快一点，
  * 但都控制在 14–55ms，避免几十个字磨半天、几百个字瞬间吐完。
  */
+const typedOnce = new Set<string>()
+
 function useTypewriter(text: string) {
-  const [shown, setShown] = useState(0)
+  const [shown, setShown] = useState(() => (text && typedOnce.has(text) ? text.length : 0))
   useEffect(() => {
+    if (!text) { setShown(0); return }
+    if (typedOnce.has(text)) { setShown(text.length); return }
     setShown(0)
-    if (!text) return
     const delay = Math.min(55, Math.max(14, Math.round(2400 / text.length)))
     let index = 0
     const timer = window.setInterval(() => {
       index += 1
       setShown(index)
-      if (index >= text.length) window.clearInterval(timer)
+      if (index >= text.length) { typedOnce.add(text); window.clearInterval(timer) }
     }, delay)
     return () => window.clearInterval(timer)
   }, [text])
@@ -40,10 +43,9 @@ function useTypewriter(text: string) {
 
 const hostRole = seedRoles.find((role) => role.id === 'host')!
 const host = hostRole
-const mark = (id: string) => seedRoles.find((role) => role.id === id)?.avatar ?? seedRoles.find((role) => role.id === id)?.name.slice(0, 1) ?? '?'
 
 export const initialMeeting: MeetingState = {
-  seats: ['host'],
+  seats: ['host', 'architect', 'implementer', 'reviewer'],
   round: 0,
   speaking: null,
   running: false,
@@ -78,6 +80,21 @@ export function MeetingView({ state, onChange, roles = seedRoles }: {
   const timer = useRef<number | null>(null)
   const askRef = useRef<HTMLDivElement>(null)
   const answered = useRef(false)
+  const timers = useRef<number[]>([])
+
+  const later = (fn: () => void, ms: number) => {
+    const id = window.setTimeout(fn, ms)
+    timers.current.push(id)
+    return id
+  }
+  const clearTimers = () => {
+    timers.current.forEach((id) => window.clearTimeout(id))
+    timers.current = []
+  }
+  useEffect(() => clearTimers, [])
+
+  // 只有坐在桌边的人才会发言；主持人例外
+  const seated = (roleId: string) => roleId === 'host' || state.seats.includes(roleId)
   const step = useRef(0)
 
   const push = (line: Omit<MeetingLine, 'id'>) => onChange((current) => ({
@@ -89,7 +106,7 @@ export function MeetingView({ state, onChange, roles = seedRoles }: {
     // 回答过补充信息之后就不再自动往下推，否则脚本跑空会再弹一次提问
     if (!state.running || state.asking || answered.current) return
     timer.current = window.setTimeout(() => {
-      const line = script[step.current]
+      const line = script.filter((item) => seated(item.roleId))[step.current]
       if (!line) {
         onChange((current) => ({ ...current, running: false, speaking: null, asking: {
           question: '顺序上你更希望哪一种？我会按你的选择安排后续。',
@@ -103,7 +120,7 @@ export function MeetingView({ state, onChange, roles = seedRoles }: {
       push({ roleId: line.roleId, name: roles.find((role) => role.id === line.roleId)?.name ?? line.roleId, round, kind: 'talk', text: line.text })
     }, 1100)
     return () => { if (timer.current) window.clearTimeout(timer.current) }
-  }, [state.running, state.asking, state.log.length])
+  }, [state.running, state.asking, state.log.length, state.seats])
 
   useEffect(() => {
     if (state.asking) askRef.current?.scrollIntoView({ block: 'end', behavior: 'smooth' })
@@ -111,6 +128,7 @@ export function MeetingView({ state, onChange, roles = seedRoles }: {
 
   const start = () => {
     answered.current = false
+    if (state.round === 0) clearTimers()
     if (state.round === 0) {
       step.current = 0
       onChange({ ...initialMeeting, seats: state.seats, running: true, round: 1, speaking: 'host' })
@@ -123,6 +141,7 @@ export function MeetingView({ state, onChange, roles = seedRoles }: {
   const answer = (value: string) => {
     if (!value.trim()) return
     answered.current = true
+    clearTimers()
     onChange((current) => ({
       ...current,
       asking: null,
@@ -131,9 +150,9 @@ export function MeetingView({ state, onChange, roles = seedRoles }: {
     }))
     setOther('')
     // 收尾：补两条发言，再由主持人给结论
-    window.setTimeout(() => {
-      tail.forEach((line, index) => {
-        window.setTimeout(() => {
+    later(() => {
+      tail.filter((line) => seated(line.roleId)).forEach((line, index) => {
+        later(() => {
           onChange((current) => ({
             ...current,
             speaking: line.roleId,
@@ -141,7 +160,7 @@ export function MeetingView({ state, onChange, roles = seedRoles }: {
           }))
         }, index * 900)
       })
-      window.setTimeout(() => {
+      later(() => {
         onChange((current) => ({
           ...current,
           running: false,
@@ -149,7 +168,7 @@ export function MeetingView({ state, onChange, roles = seedRoles }: {
           result: `结论：\n1. 先定 Entry / Conversation 契约，字段够用即可。\n2. 对话模式先迁移，会议室与工作流保持原样。\n3. 每迁移一个模式跑一次冒烟，不通过就回退。\n\n你选的「${value}」已并入执行顺序。`,
           log: [...current.log, { id: `result-${Date.now()}`, roleId: 'host', name: host.name, round: current.round, kind: 'result', text: '以上是本次结论，已写入会议记录。' }],
         }))
-      }, tail.length * 900 + 500)
+      }, tail.filter((line) => seated(line.roleId)).length * 900 + 500)
     }, 500)
   }
 
@@ -168,6 +187,18 @@ export function MeetingView({ state, onChange, roles = seedRoles }: {
     .filter((role) => role.id !== 'host' && !state.seats.includes(role.id))
     .sort((left, right) => (usage[right.id] ?? 0) - (usage[left.id] ?? 0))
   const topCandidates = candidates.slice(0, 5)
+
+  const exportMinutes = () => {
+    const lines = state.log.map((line) => `- ${line.name}（第 ${line.round} 轮）：${line.text}`)
+    const body = [`# 会议纪要`, '', `- 与席：${state.seats.length} 位（含主持人）`, `- 轮次：${state.round}`, '', '## 记录', ...lines, '', '## 结论', state.result ?? '（无）'].join('\n')
+    const blob = new Blob([body], { type: 'text/markdown;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `会议纪要-${new Date().toISOString().slice(0, 10)}.md`
+    link.click()
+    URL.revokeObjectURL(url)
+  }
 
   const finish = () => onChange((current) => ({
     ...current,
@@ -239,7 +270,7 @@ export function MeetingView({ state, onChange, roles = seedRoles }: {
           )}
           {!state.result && state.round > 0 && <button className="danger" onClick={finish}><X size={14} />结束会议</button>}
           {state.result && <button onClick={() => onChange(initialMeeting)}><X size={14} />重置</button>}
-          {state.result && <button><Download size={14} />导出纪要</button>}
+          {state.result && <button onClick={exportMinutes}><Download size={14} />导出纪要</button>}
         </div>
       </div>
 
@@ -332,24 +363,3 @@ export function MeetingLog({ state, roles = seedRoles }: { state: MeetingState; 
     </div>
   )
 }
-
-export function SeatList({ state }: { state: MeetingState }) {
-  return (
-    <div className="seats">
-      {state.seats.map((roleId) => (
-        <span className="seat" key={roleId}>
-          <span className="mark">{mark(roleId)}</span>{roles.find((role) => role.id === roleId)?.name}
-          {state.speaking === roleId && <i className="speaking-dot" />}
-        </span>
-      ))}
-    </div>
-  )
-}
-
-export const meetingSummary = (state: MeetingState) => ({
-  seats: state.seats.length ? state.seats : ['host'],
-  round: state.round,
-  done: Boolean(state.result),
-})
-
-export const meetingIcons = { Check, Users, Chevron }

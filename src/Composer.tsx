@@ -16,6 +16,7 @@ type Props = {
   usage: Record<string, number>
   draft: string
   running: boolean
+  sendHint?: string
   onChangeDraft: (value: string) => void
   onChangeRole: (roleId: string) => void
   onRoleUsed: (roleId: string) => void
@@ -34,7 +35,7 @@ const hints: Record<Mode, string> = {
 const COMMON = 5
 
 export function Composer({
-  mode, workspaceId, roleId, roles, groups, usage, draft, running,
+  mode, workspaceId, roleId, roles, groups, usage, draft, running, sendHint,
   onChangeDraft, onChangeRole, onRoleUsed, onManageRoles, onStop, onChangeMode, onSend,
 }: Props) {
   const [roleOpen, setRoleOpen] = useState(false)
@@ -100,13 +101,17 @@ export function Composer({
               </div>
             )}
           </div>
-          <button className={running ? 'send stop' : 'send'} title={running ? '停止' : '发送'}
-            disabled={!running && !draft.trim()} onClick={() => (running ? onStop() : onSend(draft))}>
+          <button className={running ? 'send stop' : 'send'}
+            title={running ? '停止' : sendHint ?? '发送'}
+            disabled={Boolean(sendHint) || (!running && !draft.trim())}
+            onClick={() => (running ? onStop() : onSend(draft))}>
             {running ? <Stop size={14} /> : <Send size={15} />}
           </button>
         </div>
       </div>
-      <p className="composer-foot" hidden={folded}>Enter 发送 · Shift + Enter 换行 · 记录与凭据保存在本机</p>
+      <p className="composer-foot" hidden={folded}>
+        {sendHint ?? 'Enter 发送 · Shift + Enter 换行 · 记录与凭据保存在本机'}
+      </p>
       {plus && (
         <ContextMenu x={plus.x} y={plus.y} items={plusItems(onChangeMode)} onClose={() => setPlus(null)} />
       )}

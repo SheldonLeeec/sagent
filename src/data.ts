@@ -98,7 +98,7 @@ export const workspaces: Workspace[] = [
         id: 'c1',
         title: '梳理项目结构并给出重构建议',
         updatedAt: '刚刚',
-        role: '实现工程师',
+        role: 'implementer',
         entries: [
           { id: 'u1', kind: 'user', title: '你', text: '看一下这个目录，给我一个重构建议，重点说清楚为什么要这么拆。', at: '17:40' },
           reply('我扫了一遍，主要问题是三处耦合：渲染层直接读数据、模式分支散落在同一份 JSX 里、状态更新没有边界。\n\n### 建议的拆分\n\n- **渲染层**：只接收 props，不碰全局状态。\n- **模式注册**：对话 / 会议室 / 工作流各自一个模块，公共部分下沉。\n- **数据层**：单一入口读写，界面不直接改状态。\n\n先拆这三处，其余问题会被一并带出来。', {
@@ -111,9 +111,9 @@ export const workspaces: Workspace[] = [
           }),
         ],
       },
-      { id: 'c2', title: '发布说明草稿', updatedAt: '昨天', role: '文案', entries: [] },
-      { id: 'c3', title: '检查最近的代码改动', updatedAt: '3 天前', role: '评审员', entries: [] },
-      { id: 'c4', title: '会议室接入方案', updatedAt: '11/28', role: '架构师', entries: [] },
+      { id: 'c2', title: '发布说明草稿', updatedAt: '昨天', role: 'writer', entries: [] },
+      { id: 'c3', title: '检查最近的代码改动', updatedAt: '3 天前', role: 'reviewer', entries: [] },
+      { id: 'c4', title: '会议室接入方案', updatedAt: '11/28', role: 'architect', entries: [] },
     ],
   },
   {
@@ -122,7 +122,7 @@ export const workspaces: Workspace[] = [
     directory: 'D:\\Astro\\pipeline',
     fullAccess: false,
     conversations: [
-      { id: 'c5', title: '调试赤道仪连接', updatedAt: '昨天', role: '实现工程师', entries: [] },
+      { id: 'c5', title: '调试赤道仪连接', updatedAt: '昨天', role: 'implementer', entries: [] },
     ],
   },
   {

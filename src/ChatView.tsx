@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Chevron, Copy, Pencil, Play, Refresh, Clock, Folder, Spark, Cpu } from './icons'
+import { Chevron, Copy, Pencil, Refresh, Clock, Folder, Spark, Cpu, Check } from './icons'
 import type { Conversation, Entry, TraceItem } from './data'
 
 /** 极简 Markdown：段落、### 标题、- 列表、**加粗**。真实实现会接渲染库。 */
@@ -34,6 +34,15 @@ const fmtDuration = (ms?: number) => {
   const minutes = Math.floor(ms / 60_000)
   const seconds = Math.round((ms % 60_000) / 1000)
   return `${minutes}m${seconds}s`
+}
+
+async function copyText(text: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    return true
+  } catch {
+    return false
+  }
 }
 
 /** 运行中每 500ms 走一次表，让「已处理 19m30s」自己往上走。 */
@@ -105,7 +114,21 @@ function TraceList({ items, live }: { items: TraceItem[]; live?: boolean }) {
   )
 }
 
-function AssistantEntry({ entry }: { entry: Entry }) {
+function CopyButton({ text, label }: { text: string; label: string }) {
+  const [copied, setCopied] = useState(false)
+  useEffect(() => {
+    if (!copied) return
+    const timer = window.setTimeout(() => setCopied(false), 1400)
+    return () => window.clearTimeout(timer)
+  }, [copied])
+  return (
+    <button onClick={async () => { if (await copyText(text)) setCopied(true) }} title={label || '复制'}>
+      {copied ? <Check size={12} /> : <Copy size={12} />}{copied ? '已复制' : label}
+    </button>
+  )
+}
+
+function AssistantEntry({ entry, onRegenerate }: { entry: Entry; onRegenerate: (entryId: string) => void }) {
   const [open, setOpen] = useState(false)
   const now = useClock(entry.running)
   const elapsed = entry.running && entry.startedAt ? now - entry.startedAt : entry.elapsed ?? entry.ms
@@ -140,8 +163,8 @@ function AssistantEntry({ entry }: { entry: Entry }) {
 
       {!entry.running && (
         <div className="msg-actions">
-          <button><Copy size={12} />复制</button>
-          <button><Refresh size={12} />重新生成</button>
+          <CopyButton text={entry.text} label="复制" />
+          <button onClick={() => onRegenerate(entry.id)} title="重新生成这条回复"><Refresh size={12} />重新生成</button>
           {entry.model && <span className="meta">{entry.model}</span>}
           {entry.at && <time>{entry.at}</time>}
         </div>
@@ -150,15 +173,77 @@ function AssistantEntry({ entry }: { entry: Entry }) {
   )
 }
 
-export function ChatView({ conversation, roleName }: { conversation: Conversation; roleName: string }) {
+function UserEntry({ entry, onEdit, onRewind }: {
+  entry: Entry
+  onEdit: (entryId: string, text: string) => void
+  onRewind: (entryId: string) => void
+}) {
+  const [editing, setEditing] = useState(false)
+  const [value, setValue] = useState(entry.text)
+
+  const save = () => {
+    const body = value.trim()
+    if (body && body !== entry.text) onEdit(entry.id, body)
+    setEditing(false)
+  }
+
+  return (
+    <article className="entry user">
+      {editing ? (
+        <div className="bubble-edit">
+          <textarea rows={3} value={value} autoFocus onChange={(event) => setValue(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); save() }
+              if (event.key === 'Escape') { setValue(entry.text); setEditing(false) }
+            }} />
+          <div className="inline-actions">
+            <button onClick={() => { setValue(entry.text); setEditing(false) }}>取消</button>
+            <button className="primary" onClick={save}><Check size={13} />保存</button>
+          </div>
+        </div>
+      ) : (
+        <div className="bubble">{entry.text}</div>
+      )}
+
+      {!editing && (
+        <div className="msg-actions">
+          {entry.at && <time>{entry.at}</time>}
+          <CopyButton text={entry.text} label="" />
+          <button onClick={() => { setValue(entry.text); setEditing(true) }} title="编辑这条消息"><Pencil size={12} /></button>
+          <button onClick={() => onRewind(entry.id)} title="回到这条之前，并把文字放回输入框"><Clock size={12} /></button>
+        </div>
+      )}
+    </article>
+  )
+}
+
+export function ChatView({ conversation, roleName, onRegenerate, onEditUser, onRewind, onPickSample }: {
+  conversation: Conversation
+  roleName: string
+  onRegenerate: (entryId: string) => void
+  onEditUser: (entryId: string, text: string) => void
+  onRewind: (entryId: string) => void
+  onPickSample: (text: string) => void
+}) {
   const end = useRef<HTMLDivElement>(null)
   const last = conversation.entries[conversation.entries.length - 1]
   const follow = `${conversation.entries.length}:${last?.id ?? ''}:${last?.trace?.length ?? 0}:${last?.running ? 1 : 0}`
 
-  // 新消息或新的过程条目出现时跟到底部，和真实对话一样
+  // 只有贴着底部时才跟随，用户翻历史时不会被拽回去
   useEffect(() => {
-    end.current?.scrollIntoView({ block: 'end', behavior: 'smooth' })
+    const node = end.current
+    if (!node) return
+    const scroller = node.closest('.stage-body')
+    if (scroller) {
+      const distance = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
+      if (distance > 220) return
+    }
+    node.scrollIntoView({ block: 'end', behavior: 'smooth' })
   }, [follow])
+
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: 'end' })
+  }, [conversation.id])
 
   if (!conversation.entries.length) {
     return (
@@ -168,7 +253,7 @@ export function ChatView({ conversation, roleName }: { conversation: Conversatio
         <p>{roleName} 会直接动手，需要时通过 OpenCode 读写工作区文件。也可以切到会议室先讨论方案，或让工作流按节点自动交接。</p>
         <div className="welcome-chips">
           {['梳理这个目录的结构', '写一份发布说明', '检查最近的代码改动'].map((sample) => (
-            <button key={sample}>{sample}</button>
+            <button key={sample} onClick={() => onPickSample(sample)}>{sample}</button>
           ))}
         </div>
       </div>
@@ -178,17 +263,9 @@ export function ChatView({ conversation, roleName }: { conversation: Conversatio
   return (
     <div className="thread">
       {conversation.entries.map((entry) => entry.kind === 'user' ? (
-        <article className="entry user" key={entry.id}>
-          <div className="bubble">{entry.text}</div>
-          <div className="msg-actions">
-            {entry.at && <time>{entry.at}</time>}
-            <button><Copy size={12} /></button>
-            <button><Pencil size={12} /></button>
-            <button><Clock size={12} /></button>
-          </div>
-        </article>
+        <UserEntry key={entry.id} entry={entry} onEdit={onEditUser} onRewind={onRewind} />
       ) : (
-        <AssistantEntry entry={entry} key={entry.id} />
+        <AssistantEntry entry={entry} key={entry.id} onRegenerate={onRegenerate} />
       ))}
       <div ref={end} className="thread-end" />
     </div>

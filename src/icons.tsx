@@ -52,3 +52,4 @@ export const Comment = (p: IconProps) => <svg {...base(p)}><path d="M20 12a7 7 0
 export const LogOut = (p: IconProps) => <svg {...base(p)}><path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4" /><path d="M10 8 6 12l4 4M6 12h9" /></svg>
 export const Bell = (p: IconProps) => <svg {...base(p)}><path d="M6 10a6 6 0 1 1 12 0c0 3 .6 4.5 1.5 5.5H4.5C5.4 14.5 6 13 6 10Z" /><path d="M10 19a2 2 0 0 0 4 0" /></svg>
 export const SwitchUser = (p: IconProps) => <svg {...base(p)}><circle cx="9" cy="8" r="3" /><path d="M3.5 19a5.5 5.5 0 0 1 11 0" /><path d="M15 9h6M18.5 6.5 21 9l-2.5 2.5" /></svg>
+export const Search = (p: IconProps) => <svg {...base(p)}><circle cx="11" cy="11" r="6.5" /><path d="m16 16 4 4" /></svg>

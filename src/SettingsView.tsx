@@ -2,7 +2,6 @@ import { useState } from 'react'
 import { ArrowLeft, Check, Chevron, Cpu, Folder, More, Pencil, Plus, Refresh, Shield, Trash, Users, Wand } from './icons'
 import { ContextMenu } from './ContextMenu'
 import type { MenuItem } from './ContextMenu'
-import { roles as seedRoles } from './data'
 import type { Provider, Role, RoleGroup } from './data'
 import { RoleAvatar } from './RoleAvatar'
 import type { Account } from './Accounts'
@@ -69,6 +68,8 @@ function AccountPane({ account, accounts, onEditRoles, onSwitchAccount, onSignOu
   onSwitchAccount: () => void
   onSignOut: () => void
 }) {
+  const [fullAccess, setFullAccess] = useState(true)
+  const [notice, setNotice] = useState('')
   return (
     <>
       <header><h3>账户与工作区</h3><p>账户只保存在本机；当前角色决定谁在回答你，工作区决定它能碰哪些文件。</p></header>
@@ -88,10 +89,17 @@ function AccountPane({ account, accounts, onEditRoles, onSwitchAccount, onSignOu
         <div className="kv-row"><span>工作区</span><strong>sagent</strong></div>
         <div className="kv-row"><span>目录</span><strong>D:\Apps\sagent</strong></div>
         <div className="kv-row"><span>本机数据</span><strong>%APPDATA%\Sagent</strong></div>
+        <div className="kv-row"><span>文件权限</span><strong>{fullAccess ? '完全访问' : '只读'}</strong></div>
       </div>
+      {notice && <p className="settings-notice">{notice}</p>}
       <div className="inline-actions">
-        <button><Folder size={13} />打开文件夹</button>
-        <button><Shield size={13} />完全访问</button>
+        <button disabled title="桌面端才有系统文件管理器" onClick={() => setNotice('浏览器预览里没有文件管理器，装成桌面端后可用')}>
+          <Folder size={13} />打开文件夹
+        </button>
+        <button className={fullAccess ? 'on' : ''} aria-pressed={fullAccess}
+          onClick={() => { setFullAccess((value) => !value); setNotice(fullAccess ? '已切到只读：Agent 只能读文件' : '已开启完全访问：Agent 可以在工作区写入') }}>
+          <Shield size={13} />{fullAccess ? '完全访问' : '只读'}
+        </button>
       </div>
     </>
   )
@@ -100,17 +108,8 @@ function AccountPane({ account, accounts, onEditRoles, onSwitchAccount, onSignOu
 /* ---------------- 角色库：分组树 + 角色 ---------------- */
 
 type Group = { id: string; name: string; parentId: string | null }
-type Member = { id: string; name: string; description: string; useCases: string; groupId: string; model: string; avatar: string }
+type Member = { id: string; name: string; description: string; useCases: string; groupId: string; model: string; avatar: string; provider?: string }
 
-const seedGroups: Group[] = [
-  { id: 'g-dev', name: '研发', parentId: null },
-  { id: 'g-arch', name: '架构', parentId: 'g-dev' },
-  { id: 'g-build', name: '工程', parentId: 'g-dev' },
-  { id: 'g-quality', name: '质量', parentId: 'g-dev' },
-  { id: 'g-collab', name: '协作', parentId: null },
-  { id: 'g-research', name: '研究', parentId: null },
-  { id: 'g-writing', name: '写作', parentId: null },
-]
 
 const groupOfRole: Record<string, string> = {
   host: 'g-collab',
@@ -590,6 +589,17 @@ function ApiPane({ providers, onChange }: { providers: Provider[]; onChange: (ne
 }
 
 function UpdatePane() {
+  const [checking, setChecking] = useState(false)
+  const [result, setResult] = useState('')
+  const check = () => {
+    setChecking(true)
+    setResult('')
+    window.setTimeout(() => {
+      setChecking(false)
+      setResult('已是最新版本：0.1.0（本地预览版没有更新源）')
+    }, 900)
+  }
+
   return (
     <>
       <header><h3>更新</h3><p>从本机更新源检查新版本，下载完成后重启安装。</p></header>
@@ -598,14 +608,19 @@ function UpdatePane() {
         <div className="kv-row"><span>更新源</span><strong>http://127.0.0.1:4319/latest</strong></div>
       </div>
       <div className="inline-actions">
-        <button><Refresh size={13} />检查更新</button>
+        <button onClick={check} disabled={checking}>
+          <Refresh size={13} />{checking ? '检查中…' : '检查更新'}
+        </button>
       </div>
-      <p style={{ marginTop: 14, color: 'var(--muted-2)', fontSize: 11.5 }}>尚未检查。更新仅在本地进行，不上传任何数据。</p>
+      <p style={{ marginTop: 14, color: 'var(--muted-2)', fontSize: 11.5 }}>
+        {result || '尚未检查。更新仅在本地进行，不上传任何数据。'}
+      </p>
     </>
   )
 }
 
 function AboutPane() {
+  const [doc, setDoc] = useState<'readme' | 'license' | null>(null)
   const rows = [
     ['Sagent', '0.1.0（UI 壳子）'],
     ['运行环境', '浏览器预览'],
@@ -621,9 +636,16 @@ function AboutPane() {
         ))}
       </div>
       <div className="inline-actions">
-        <button><Users size={13} />项目说明</button>
-        <button><Cpu size={13} />开源许可</button>
+        <button onClick={() => setDoc(doc === 'readme' ? null : 'readme')}><Users size={13} />项目说明</button>
+        <button onClick={() => setDoc(doc === 'license' ? null : 'license')}><Cpu size={13} />开源许可</button>
       </div>
+      {doc && (
+        <div className="about-doc">
+          {doc === 'readme'
+            ? '界面先行：先把屏幕与交互定下来，再往里面填实现。当前是本地预览，没有后端与模型调用；对话、会议室、工作流的运行都是演示脚本。'
+            : '本项目使用 React 19（MIT）、Vite（MIT）与内置 SVG 图标；assistant-ui 相关依赖已在重构中移除。'}
+        </div>
+      )}
     </>
   )
 }

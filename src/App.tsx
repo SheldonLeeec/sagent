@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { Chat, Flow, Folder, Panel, Shield, Users } from './icons'
+import { useEffect, useRef, useState } from 'react'
+import { Folder, Panel } from './icons'
 import { Rail } from './Rail'
 import { ChatView } from './ChatView'
 import { RolePalette } from './RolePalette'
@@ -11,8 +11,10 @@ import { SettingsView } from './SettingsView'
 import type { SettingsSection } from './SettingsView'
 import { SignInDialog, loadAccounts, loadActiveAccount, saveAccounts, saveActiveAccount, seedAccounts } from './Accounts'
 import type { Account } from './Accounts'
-import { demoConclusion, demoTrace, providers as seedProviders, roles as seedRoles, seedGroups, workspaceById, workspaces } from './data'
-import type { Entry, Mode } from './data'
+import { WorkspaceDialog } from './WorkspaceDialog'
+import { loadJson, saveJson } from './storage'
+import { demoConclusion, demoTrace, providers as seedProviders, roles as seedRoles, seedGroups, workspaces } from './data'
+import type { Conversation, Entry, Mode } from './data'
 import type { MeetingState } from './MeetingView'
 import type { Provider, Role, RoleGroup } from './data'
 
@@ -22,6 +24,8 @@ const modes: { id: Mode; label: string }[] = [
   { id: 'flow', label: '工作流' },
 ]
 
+const savedFlow = loadJson<Partial<FlowState>>('sagent-flow', {})
+
 export function App() {
   const [mode, setMode] = useState<Mode>('chat')
   const [wsId, setWsId] = useState('ws-main')
@@ -29,28 +33,37 @@ export function App() {
   const [roleId, setRoleId] = useState('implementer')
   const [draft, setDraft] = useState('')
   const [settings, setSettings] = useState(false)
-  const [spaces, setSpaces] = useState(workspaces)
+  const [spaces, setSpaces] = useState(() => loadJson('sagent-workspaces', workspaces))
   const [seq, setSeq] = useState(1)
   const [inspector, setInspector] = useState(true)
-  const [zoom, setZoom] = useState(0)
   const [meeting, setMeeting] = useState<MeetingState>(initialMeeting)
-  const [flow, setFlow] = useState<FlowState>(initialFlow)
-  const [roleList, setRoleList] = useState<Role[]>(seedRoles)
-  const [providerList, setProviderList] = useState<Provider[]>(seedProviders)
-  const [roleGroups, setRoleGroups] = useState<RoleGroup[]>(seedGroups)
+  const [flow, setFlow] = useState<FlowState>(() => ({ ...initialFlow, ...savedFlow, running: false, activeIds: [], doneIds: [], log: [], progress: '' }))
+  const [roleList, setRoleList] = useState<Role[]>(() => loadJson('sagent-roles', seedRoles))
+  const [providerList, setProviderList] = useState<Provider[]>(() => loadJson('sagent-providers', seedProviders))
+  const [roleGroups, setRoleGroups] = useState<RoleGroup[]>(() => loadJson('sagent-groups', seedGroups))
   const [theme, setTheme] = useState(() => localStorage.getItem('sagent-theme') ?? 'slate')
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('account')
   const [accounts, setAccounts] = useState<Account[]>(loadAccounts)
   const [accountId, setAccountId] = useState<string | null>(() => loadActiveAccount(loadAccounts()))
   const [accountDialog, setAccountDialog] = useState(false)
-  const [roleUsage, setRoleUsage] = useState<Record<string, number>>({
+  const [wsDialog, setWsDialog] = useState(false)
+  const [roleUsage, setRoleUsage] = useState<Record<string, number>>(() => loadJson('sagent-role-usage', {
     implementer: 24, architect: 18, reviewer: 12, analyst: 9, writer: 6, host: 4,
-  })
+  }))
 
   const account = accounts.find((item) => item.id === accountId) ?? null
 
   useEffect(() => saveAccounts(accounts), [accounts])
   useEffect(() => saveActiveAccount(accountId), [accountId])
+  useEffect(() => saveJson('sagent-workspaces', spaces), [spaces])
+  useEffect(() => saveJson('sagent-roles', roleList), [roleList])
+  useEffect(() => saveJson('sagent-providers', providerList), [providerList])
+  useEffect(() => saveJson('sagent-groups', roleGroups), [roleGroups])
+  useEffect(() => saveJson('sagent-role-usage', roleUsage), [roleUsage])
+  useEffect(() => {
+    const { blocks, edges, startId, zoom, panX, panY } = flow
+    saveJson('sagent-flow', { blocks, edges, startId, zoom, panX, panY })
+  }, [flow])
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -64,10 +77,32 @@ export function App() {
 
   const role = roleList.find((item) => item.id === roleId) ?? roleList[0]
   const runTimers = useRef<number[]>([])
+  const flowHistory = useRef<FlowState[]>([])
   useEffect(() => () => runTimers.current.forEach((timer) => window.clearTimeout(timer)), [])
 
   const workspace = spaces.find((item) => item.id === wsId) ?? spaces[0]
-  const conversation = workspace.conversations.find((item) => item.id === convId) ?? workspace.conversations[0]
+  const blank: Conversation = { id: 'blank', title: '新对话', updatedAt: '', role: roleId, entries: [] }
+  const conversation = workspace.conversations.find((item) => item.id === convId) ?? workspace.conversations[0] ?? blank
+  const running = Boolean(conversation.entries.find((entry) => entry.kind === 'reply' && entry.running))
+
+  /* 会话自带角色：切换会话时跟着切，改角色时写回会话 */
+  const resolveRoleId = (value?: string) => roleList.find((item) => item.id === value || item.name === value)?.id ?? 'implementer'
+
+  const switchTo = (workspaceId: string, conversationId: string) => {
+    setWsId(workspaceId)
+    setConvId(conversationId)
+    setMode('chat')
+    const target = spaces.find((item) => item.id === workspaceId)?.conversations.find((chat) => chat.id === conversationId)
+    if (target?.role) setRoleId(resolveRoleId(target.role))
+  }
+
+  const changeRole = (nextRoleId: string) => {
+    setRoleId(nextRoleId)
+    setSpaces((current) => current.map((item) => ({
+      ...item,
+      conversations: item.conversations.map((chat) => chat.id === convId ? { ...chat, role: nextRoleId } : chat),
+    })))
+  }
 
   const addConversation = (workspaceId: string) => {
     const id = `new-${seq}`
@@ -80,19 +115,45 @@ export function App() {
     setMode('chat')
   }
 
+  const addWorkspace = (name: string, directory: string) => {
+    const id = `ws-${Date.now().toString(36)}`
+    setSpaces((current) => [...current, { id, name, directory, fullAccess: false, conversations: [] }])
+    setWsId(id)
+    setConvId('')
+    setWsDialog(false)
+    setMode('chat')
+  }
+
   const addFlowBlock = (roleId: string) => {
-    setFlow((current) => {
+    updateFlow((current) => {
       const index = current.blocks.length
       const block: FlowBlock = {
         id: `b-${Date.now().toString(36)}-${index}`,
         kind: 'agent',
         roleId,
-        label: roleList.find((role) => role.id === roleId)?.name ?? '任务',
+        label: roleList.find((item) => item.id === roleId)?.name ?? '任务',
         x: 40 + (index % 3) * 210,
         y: 40 + Math.floor(index / 3) * 96,
       }
       return { ...current, blocks: [...current.blocks, block], startId: current.startId ?? block.id }
     })
+  }
+
+  /* 工作流撤销：运行中的状态变化不进历史，避免把动画步骤当成可撤销操作 */
+  function updateFlow(next: FlowState | ((current: FlowState) => FlowState)) {
+    setFlow((current) => {
+      const resolved = typeof next === 'function' ? next(current) : next
+      if (!current.running && resolved !== current) {
+        flowHistory.current.push(current)
+        if (flowHistory.current.length > 40) flowHistory.current.shift()
+      }
+      return resolved
+    })
+  }
+
+  const undoFlow = () => {
+    const previous = flowHistory.current.pop()
+    if (previous) setFlow({ ...previous, running: false, activeIds: [] })
   }
 
   const pinWorkspace = (workspaceId: string) => {
@@ -159,16 +220,33 @@ export function App() {
     }))
   }
 
-  /**
-   * 没有后端时的一次「运行」：先插入一条 running 的回复，再按节奏把过程条目推上去。
-   * 接真实 Agent 时把这里的定时器换成流式事件即可，渲染层不用改。
-   */
+  /** 演示运行：接真实 Agent 时把定时器换成流式事件，渲染层不用改。 */
+  const startDemoRun = (workspaceId: string, conversationId: string, entryId: string, startedAt: number) => {
+    runTimers.current.forEach((timer) => window.clearTimeout(timer))
+    runTimers.current = []
+    const pace = 640
+    demoTrace.forEach((item, index) => {
+      runTimers.current.push(window.setTimeout(() => {
+        updateEntry(workspaceId, conversationId, entryId, (entry) => entry.running
+          ? { ...entry, trace: [...(entry.trace ?? []), item] }
+          : entry)
+      }, pace * (index + 1)))
+    })
+    runTimers.current.push(window.setTimeout(() => {
+      updateEntry(workspaceId, conversationId, entryId, (entry) => {
+        if (!entry.running) return entry
+        const spent = Date.now() - startedAt
+        return { ...entry, running: false, elapsed: spent, ms: spent, text: demoConclusion }
+      })
+    }, pace * (demoTrace.length + 2)))
+  }
+
   const stopRun = () => {
     runTimers.current.forEach((timer) => window.clearTimeout(timer))
     runTimers.current = []
-    const running = conversation?.entries.find((entry) => entry.kind === 'reply' && entry.running)
-    if (!running) return
-    updateEntry(wsId, convId, running.id, (entry) => ({
+    const current = conversation.entries.find((entry) => entry.kind === 'reply' && entry.running)
+    if (!current) return
+    updateEntry(wsId, convId, current.id, (entry) => ({
       ...entry,
       running: false,
       stopped: true,
@@ -177,13 +255,49 @@ export function App() {
     }))
   }
 
+  const regenerate = (entryId: string) => {
+    if (running) return
+    const startedAt = Date.now()
+    updateEntry(wsId, convId, entryId, (entry) => ({
+      ...entry, text: '', trace: [], running: true, stopped: false,
+      startedAt, elapsed: undefined, ms: undefined,
+    }))
+    startDemoRun(wsId, convId, entryId, startedAt)
+  }
+
+  const editUserEntry = (entryId: string, text: string) => {
+    const body = text.trim()
+    if (!body) return
+    updateEntry(wsId, convId, entryId, (entry) => ({ ...entry, text: body }))
+  }
+
+  const rewindTo = (entryId: string) => {
+    const index = conversation.entries.findIndex((entry) => entry.id === entryId)
+    if (index < 0) return
+    const text = conversation.entries[index].text
+    setSpaces((current) => current.map((item) => item.id !== wsId ? item : {
+      ...item,
+      conversations: item.conversations.map((chat) => chat.id !== convId ? chat : { ...chat, entries: chat.entries.slice(0, index) }),
+    }))
+    setDraft(text)
+    setMode('chat')
+  }
+
   const sendMessage = (text: string) => {
     const body = text.trim()
     if (!body) return
-    // 一次只跑一个：上一条还在跑就先别叠新的，否则两条流会互相覆盖
-    if (conversation?.entries.some((entry) => entry.kind === 'reply' && entry.running)) return
+    if (mode === 'meeting') {
+      setMeeting((current) => ({
+        ...current,
+        log: [...current.log, { id: `you-${Date.now()}`, roleId: 'you', name: '你', round: current.round, kind: 'answer', text: body }],
+      }))
+      setDraft('')
+      return
+    }
+    if (mode !== 'chat') return
+    if (running) return
     const startedAt = Date.now()
-    const now = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+    const at = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
     const replyId = `r-${startedAt}`
     setSpaces((current) => current.map((item) => item.id !== wsId ? item : {
       ...item,
@@ -193,34 +307,34 @@ export function App() {
         updatedAt: '刚刚',
         entries: [
           ...chat.entries,
-          { id: `u-${startedAt}`, kind: 'user', title: '你', text: body, at: now },
-          { id: replyId, kind: 'reply', title: role.name, at: now, model: role.model, text: '', running: true, startedAt, trace: [] },
+          { id: `u-${startedAt}`, kind: 'user', title: '你', text: body, at },
+          { id: replyId, kind: 'reply', title: role.name, at, model: role.model, text: '', running: true, startedAt, trace: [] },
         ],
       }),
     }))
     setDraft('')
-
-    runTimers.current.forEach((timer) => window.clearTimeout(timer))
-    runTimers.current = []
-    const pace = 640
-    demoTrace.forEach((item, index) => {
-      runTimers.current.push(window.setTimeout(() => {
-        updateEntry(wsId, convId, replyId, (entry) => entry.running
-          ? { ...entry, trace: [...(entry.trace ?? []), item] }
-          : entry)
-      }, pace * (index + 1)))
-    })
-    runTimers.current.push(window.setTimeout(() => {
-      updateEntry(wsId, convId, replyId, (entry) => {
-        if (!entry.running) return entry
-        const spent = Date.now() - startedAt
-        return { ...entry, running: false, elapsed: spent, ms: spent, text: demoConclusion }
-      })
-    }, pace * (demoTrace.length + 2)))
+    startDemoRun(wsId, convId, replyId, startedAt)
   }
 
-  const activeReply = conversation?.entries.find((entry) => entry.kind === 'reply' && entry.running)
-  const running = Boolean(activeReply)
+  /* Ctrl/Cmd + , 打开设置；工作流里 Ctrl/Cmd + Z 撤销 */
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null
+      const typing = target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA' || target?.isContentEditable
+      if (!(event.metaKey || event.ctrlKey)) return
+      if (event.key === ',') {
+        event.preventDefault()
+        openSettings('account')
+        return
+      }
+      if (!typing && event.key.toLowerCase() === 'z' && mode === 'flow') {
+        event.preventDefault()
+        undoFlow()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [mode])
 
   return (
     <div className={inspector && mode !== 'chat' && !settings ? 'shell with-inspector' : 'shell'}>
@@ -230,9 +344,9 @@ export function App() {
         activeConversation={convId}
         account={account ?? accounts[0] ?? seedAccounts[0]}
         version="0.1.0"
-        onSelectWorkspace={setWsId}
-        onSelectConversation={(workspaceId, conversationId) => { setWsId(workspaceId); setConvId(conversationId); setMode('chat') }}
+        onSelectConversation={switchTo}
         onNewConversation={addConversation}
+        onNewWorkspace={() => setWsDialog(true)}
         onRenameConversation={renameConversation}
         onDeleteConversation={deleteConversation}
         onPinConversation={pinConversation}
@@ -249,8 +363,10 @@ export function App() {
       <main className="stage">
         <header className="stage-head">
           <div className="stage-heading">
-            <button className="stage-path"><Folder size={11} />{workspace.directory}</button>
-            <h1>{conversation?.title ?? '新对话'}</h1>
+            <button className="stage-path" title={workspace.directory || '尚未选择目录'} disabled={!workspace.directory}>
+              <Folder size={11} />{workspace.directory || workspace.name}
+            </button>
+            <h1>{conversation.title}</h1>
           </div>
           <div className="stage-tools">
             <div className="segmented">
@@ -279,9 +395,19 @@ export function App() {
         ) : (
           <>
             <div className="stage-body">
-              {mode === 'chat' && conversation && <ChatView conversation={conversation} roleName={role.name} />}
+              {mode === 'chat' && (
+                <ChatView conversation={conversation} roleName={role.name}
+                  onRegenerate={regenerate}
+                  onEditUser={editUserEntry}
+                  onRewind={rewindTo}
+                  onPickSample={setDraft} />
+              )}
               {mode === 'meeting' && <MeetingView state={meeting} onChange={setMeeting} roles={roleList} />}
-              {mode === 'flow' && <FlowView state={flow} onChange={setFlow} roles={roleList} onOpenLibrary={() => setInspector(true)} />}
+              {mode === 'flow' && (
+                <FlowView state={flow} onChange={updateFlow} roles={roleList}
+                  canUndo={flowHistory.current.length > 0} onUndo={undoFlow}
+                  onOpenLibrary={() => setInspector(true)} />
+              )}
             </div>
             <Composer
               mode={mode}
@@ -291,10 +417,11 @@ export function App() {
               groups={roleGroups}
               usage={roleUsage}
               draft={draft}
-              running={running}
+              running={mode === 'chat' && running}
+              sendHint={mode === 'flow' ? '工作流用上方的「启动」和模板，输入区不参与' : undefined}
               onStop={stopRun}
               onChangeDraft={setDraft}
-              onChangeRole={setRoleId}
+              onChangeRole={changeRole}
               onRoleUsed={(id) => setRoleUsage((current) => ({ ...current, [id]: (current[id] ?? 0) + 1 }))}
               onManageRoles={() => openSettings('roles')}
               onChangeMode={setMode}
@@ -315,6 +442,8 @@ export function App() {
           }}
           onClose={() => { if (account) setAccountDialog(false) }} />
       )}
+
+      {wsDialog && <WorkspaceDialog onClose={() => setWsDialog(false)} onCreate={addWorkspace} />}
 
       {inspector && !settings && mode === 'meeting' && (
         <aside className="inspector">

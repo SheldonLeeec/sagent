@@ -4,7 +4,14 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Sagent</title>
-  </head>
+    <script>
+    try {
+      var theme = localStorage.getItem('sagent-theme')
+      if (theme) document.documentElement.dataset.theme = theme
+      else document.documentElement.dataset.theme = 'slate'
+    } catch (error) {}
+  </script>
+</head>
   <body>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>

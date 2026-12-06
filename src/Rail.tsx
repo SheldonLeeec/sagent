@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Archive, ChatPlus, Chevron, Folder, Layers, ListChecks, More, Pencil, Pin, Settings, Share, Trash, Users } from './icons'
+import { Archive, ChatPlus, Chevron, Folder, Layers, ListChecks, More, Pencil, Pin, Plus, Search, Settings, Share, Trash, Users } from './icons'
 import { ContextMenu } from './ContextMenu'
 import type { MenuItem } from './ContextMenu'
 import type { Workspace } from './data'
@@ -15,6 +15,7 @@ type Props = {
   version: string
   onSelectConversation: (workspaceId: string, conversationId: string) => void
   onNewConversation: (workspaceId: string) => void
+  onNewWorkspace: () => void
   onRenameConversation: (conversationId: string, title: string) => void
   onDeleteConversation: (conversationId: string) => void
   onPinConversation: (conversationId: string) => void
@@ -34,7 +35,7 @@ const later = { disabled: true, hint: '待接入' }
 
 export function Rail({
   workspaces, activeWorkspace, activeConversation, account, version,
-  onSelectConversation, onNewConversation, onRenameConversation, onDeleteConversation,
+  onSelectConversation, onNewConversation, onNewWorkspace, onRenameConversation, onDeleteConversation,
   onPinConversation, onPinWorkspace, onRenameWorkspace, onDeleteWorkspace, onOpenSettings,
   onOpenAppearance, onCheckUpdate, onSwitchAccount, onSignOut,
 }: Props) {
@@ -43,6 +44,7 @@ export function Rail({
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const [menu, setMenu] = useState<MenuState | null>(null)
   const [accountOpen, setAccountOpen] = useState(false)
+  const [query, setQuery] = useState('')
 
   useEffect(() => {
     if (!accountOpen) return
@@ -79,6 +81,7 @@ export function Rail({
       },
     },
     { id: 'sep', label: '', separator: true },
+    { id: 'new-ws', label: '新建工作区', icon: <Plus size={14} />, onSelect: onNewWorkspace },
     { id: 'remove', label: '移除分组', icon: <Trash size={14} />, danger: true, onSelect: () => onDeleteWorkspace(workspace.id) },
   ]
 
@@ -131,6 +134,14 @@ export function Rail({
 
   const visibleRecent = recentLevel === 0 ? recent : recentLevel === 1 ? recent.slice(0, 4) : []
 
+  const keyword = query.trim().toLowerCase()
+  const searchResults = keyword
+    ? workspaces
+      .flatMap((workspace) => workspace.conversations.map((conversation) => ({ workspace, conversation })))
+      .filter(({ conversation }) => conversation.title.toLowerCase().includes(keyword))
+      .slice(0, 30)
+    : []
+
   return (
     <aside className="rail">
       <div className="rail-head">
@@ -141,11 +152,33 @@ export function Rail({
 
       <nav className="nav">
         <button className="nav-row" onClick={() => onNewConversation(activeWorkspace)}><ChatPlus size={15} />新建会话</button>
-        <button className="nav-row" disabled title="待接入"><Folder size={15} />新建工作区</button>
+        <button className="nav-row" onClick={onNewWorkspace}><Folder size={15} />新建工作区</button>
         <button className="nav-row" onClick={onOpenSettings}><Users size={15} />角色与 API<span className="badge">6</span></button>
       </nav>
 
+      <div className="rail-search">
+        <Search size={13} />
+        <input value={query} placeholder="搜索会话" aria-label="搜索会话"
+          onChange={(event) => setQuery(event.target.value)} />
+        {query && <button className="icon-btn" title="清空搜索" onClick={() => setQuery('')}>×</button>}
+      </div>
+
       <div className="rail-scroll">
+        {query.trim() ? (
+          <div className="section">
+            <div className="section-head"><span className="section-title static">搜索 · {searchResults.length}</span></div>
+            {searchResults.map(({ workspace, conversation }) => (
+              <div className="row" key={conversation.id}>
+                <button className="leaf" onClick={() => { onSelectConversation(workspace.id, conversation.id); setQuery('') }}>
+                  <span className="leaf-title">{conversation.title}</span>
+                  <span className="leaf-time">{workspace.name}</span>
+                </button>
+              </div>
+            ))}
+            {!searchResults.length && <p className="section-hint">没有匹配的会话</p>}
+          </div>
+        ) : (
+        <>
         <div className="section">
           <div className="section-head">
             <button className="section-title" data-level={recentLevel} onClick={() => setRecentLevel((level) => (level + 1) % 3)}>
@@ -216,6 +249,8 @@ export function Rail({
             )
           })}
         </div>
+        </>
+        )}
       </div>
 
       <div className="rail-foot">
