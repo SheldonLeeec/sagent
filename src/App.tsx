@@ -5,7 +5,7 @@ import { ChatView } from './ChatView'
 import { RolePalette } from './RolePalette'
 import { MeetingLog, MeetingView, initialMeeting } from './MeetingView'
 import { FlowView, initialFlow } from './FlowView'
-import type { FlowState } from './FlowView'
+import type { FlowBlock, FlowState } from './FlowView'
 import { Composer } from './Composer'
 import { SettingsView } from './SettingsView'
 import { providers as seedProviders, roles as seedRoles, seedGroups, workspaceById, workspaces } from './data'
@@ -59,9 +59,11 @@ export function App() {
   const addFlowBlock = (roleId: string) => {
     setFlow((current) => {
       const index = current.blocks.length
-      const block = {
+      const block: FlowBlock = {
         id: `b-${Date.now().toString(36)}-${index}`,
+        kind: 'agent',
         roleId,
+        label: roleList.find((role) => role.id === roleId)?.name ?? '任务',
         x: 40 + (index % 3) * 210,
         y: 40 + Math.floor(index / 3) * 96,
       }

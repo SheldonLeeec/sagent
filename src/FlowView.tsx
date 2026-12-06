@@ -1,4 +1,5 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { groupByWave, planFlow } from './flowEngine'
 import { Check, Copy, Flag, Link, Play, Plus, Stop, Trash } from './icons'
 import { RoleAvatar } from './RoleAvatar'
 import { ContextMenu } from './ContextMenu'
@@ -7,15 +8,21 @@ import type { Role } from './data'
 
 export type BlockKind = 'input' | 'agent' | 'review' | 'gate' | 'output'
 export type FlowBlock = { id: string; kind: BlockKind; roleId?: string; label: string; x: number; y: number }
-export type FlowEdge = { id: string; from: string; to: string }
+export type FlowEdge = { id: string; from: string; to: string; loop?: boolean }
+export type FlowLogEntry = { key: string; text: string; round: number; kind: BlockKind }
 export type FlowState = {
   blocks: FlowBlock[]
   edges: FlowEdge[]
   zoom: number
+  panX: number
+  panY: number
+  rounds: number
   running: boolean
-  activeId: string | null
+  activeIds: string[]
+  doneIds: string[]
   startId: string | null
-  log: string[]
+  log: FlowLogEntry[]
+  progress: string
 }
 
 export const blockWidth = 186
@@ -29,47 +36,70 @@ const kindMeta: Record<BlockKind, { label: string; color: string }> = {
   output: { label: '交付', color: '#e07a7a' },
 }
 
-export const initialFlow: FlowState = { blocks: [], edges: [], zoom: 1, running: false, activeId: null, startId: null, log: [] }
+export const initialFlow: FlowState = {
+  blocks: [], edges: [], zoom: 1, panX: 0, panY: 0, rounds: 3,
+  running: false, activeIds: [], doneIds: [], startId: null, log: [], progress: '',
+}
 
 let seq = 0
 const nextId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${seq++}`
 
-function templates(roles: Role[]): Record<string, FlowBlock[]> {
+type Template = { blocks: FlowBlock[]; links: Array<{ from: number; to: number; loop?: boolean }> }
+
+function templates(roles: Role[]): Record<string, Template> {
   const find = (name: string) => roles.find((role) => role.name === name)?.id
   const mk = (kind: BlockKind, label: string, x: number, y: number, roleName?: string): FlowBlock => ({
     id: nextId('b'), kind, label, x, y, roleId: roleName ? find(roleName) : undefined,
   })
   return {
-    pipeline: [
-      mk('input', '接到任务', 40, 80),
-      mk('agent', '理解并写成规格', 280, 80, '架构师'),
-      mk('agent', '拆成小任务', 520, 80, '主持人'),
-      mk('agent', '实现', 760, 80, '实现工程师'),
-      mk('review', '评审', 1000, 80, '评审员'),
-      mk('output', '交付给你', 1240, 80),
-    ],
-    parallel: [
-      mk('input', '接到任务', 40, 150),
-      mk('agent', '实现', 280, 150, '实现工程师'),
-      mk('review', '检查 · 风险', 520, 40, '评审员'),
-      mk('review', '检查 · 架构', 520, 150, '架构师'),
-      mk('review', '检查 · 资料', 520, 260, '调研员'),
-      mk('gate', '全部通过', 760, 150),
-      mk('output', '交付给你', 1000, 150),
-    ],
-    company: [
-      mk('input', '接到需求', 40, 120),
-      mk('agent', '理解 · 写成规格', 260, 120, '架构师'),
-      mk('agent', '拆成小任务', 480, 120, '主持人'),
-      mk('agent', '执行一个任务', 700, 40, '实现工程师'),
-      mk('review', '复核 · 风险', 920, -40, '评审员'),
-      mk('review', '复核 · 架构', 920, 40, '架构师'),
-      mk('gate', '全部确认', 1140, 40),
-      mk('agent', '回派单人确认', 1360, 60, '主持人'),
-      mk('gate', '小任务全部完成', 1580, 60),
-      mk('agent', '终审', 1800, 60, '架构师'),
-      mk('output', '交给你', 2020, 60),
-    ],
+    pipeline: {
+      blocks: [
+        mk('input', '接到任务', 40, 80),
+        mk('agent', '理解并写成规格', 250, 80, '架构师'),
+        mk('agent', '拆成小任务', 460, 80, '主持人'),
+        mk('agent', '实现', 670, 80, '实现工程师'),
+        mk('review', '评审', 880, 80, '评审员'),
+        mk('output', '交付给你', 1090, 80),
+      ],
+      links: [0, 1, 2, 3, 4, 5].slice(0, -1).map((index) => ({ from: index, to: index + 1 })),
+    },
+    parallel: {
+      blocks: [
+        mk('input', '接到任务', 40, 150),
+        mk('agent', '实现', 250, 150, '实现工程师'),
+        mk('review', '检查 · 风险', 460, 40, '评审员'),
+        mk('review', '检查 · 架构', 460, 150, '架构师'),
+        mk('review', '检查 · 资料', 460, 260, '调研员'),
+        mk('gate', '全部通过', 670, 150),
+        mk('output', '交付给你', 880, 150),
+      ],
+      links: [
+        { from: 0, to: 1 }, { from: 1, to: 2 }, { from: 1, to: 3 }, { from: 1, to: 4 },
+        { from: 2, to: 5 }, { from: 3, to: 5 }, { from: 4, to: 5 }, { from: 5, to: 6 },
+      ],
+    },
+    company: {
+      blocks: [
+        mk('input', '接到需求', 40, 80),
+        mk('agent', '理解 · 写成规格', 250, 80, '架构师'),
+        mk('agent', '拆成小任务', 460, 80, '主持人'),
+        mk('agent', '执行一个任务', 670, 80, '实现工程师'),
+        mk('review', '复核 · 风险', 880, 10, '评审员'),
+        mk('review', '复核 · 架构', 880, 150, '架构师'),
+        mk('gate', '全部确认', 1090, 80),
+        mk('agent', '回派单人确认', 1300, 80, '主持人'),
+        mk('gate', '小任务全部完成', 1510, 80),
+        mk('agent', '终审', 1720, 80, '架构师'),
+        mk('output', '交给你', 1930, 80),
+      ],
+      links: [
+        { from: 0, to: 1 }, { from: 1, to: 2 }, { from: 2, to: 3 },
+        { from: 3, to: 4 }, { from: 3, to: 5 },
+        { from: 4, to: 6 }, { from: 5, to: 6 }, { from: 6, to: 7 },
+        { from: 7, to: 3, loop: true },
+        { from: 7, to: 8 }, { from: 8, to: 9 }, { from: 9, to: 10 },
+      ],
+    },
   }
 }
 
@@ -82,16 +112,51 @@ export function FlowView({ state, onChange, roles, onOpenLibrary }: {
   const canvas = useRef<HTMLDivElement>(null)
   const [pending, setPending] = useState<string | null>(null)
   const [drag, setDrag] = useState<{ id: string; dx: number; dy: number; moved: boolean } | null>(null)
+  const [pan, setPan] = useState<{ sx: number; sy: number; px: number; py: number } | null>(null)
   const [menu, setMenu] = useState<{ x: number; y: number; block: FlowBlock } | null>(null)
   const timers = useRef<number[]>([])
+  const token = useRef(0)
 
   const roleOf = (id?: string) => roles.find((role) => role.id === id)
 
   const toLocal = (clientX: number, clientY: number) => {
     const rect = canvas.current?.getBoundingClientRect()
     if (!rect) return { x: 0, y: 0 }
-    return { x: (clientX - rect.left) / state.zoom, y: (clientY - rect.top) / state.zoom }
+    return { x: (clientX - rect.left - state.panX) / state.zoom, y: (clientY - rect.top - state.panY) / state.zoom }
   }
+
+  /* 滚轮缩放：以光标为锚点，缩放前后光标下的点不动 */
+  useEffect(() => {
+    const element = canvas.current
+    if (!element) return
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault()
+      const rect = element.getBoundingClientRect()
+      const px = event.clientX - rect.left
+      const py = event.clientY - rect.top
+      const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12
+      onChange((current) => {
+        const zoom = Math.min(1.8, Math.max(0.4, Number((current.zoom * factor).toFixed(3))))
+        if (zoom === current.zoom) return current
+        const ratio = zoom / current.zoom
+        return {
+          ...current,
+          zoom,
+          panX: px - (px - current.panX) * ratio,
+          panY: py - (py - current.panY) * ratio,
+        }
+      })
+    }
+    element.addEventListener('wheel', onWheel, { passive: false })
+    return () => element.removeEventListener('wheel', onWheel)
+  }, [onChange])
+
+  useEffect(() => {
+    if (!pending) return
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setPending(null) }
+    window.addEventListener('keydown', escape)
+    return () => window.removeEventListener('keydown', escape)
+  }, [pending])
 
   const addBlock = (roleId: string, x: number, y: number) => {
     const role = roleOf(roleId)
@@ -113,74 +178,108 @@ export function FlowView({ state, onChange, roles, onOpenLibrary }: {
 
   const connect = (from: string, to: string) => {
     if (from === to) return
-    onChange((current) => current.edges.some((edge) => edge.from === from && edge.to === to)
-      ? current
-      : { ...current, edges: [...current.edges, { id: nextId('e'), from, to }] })
+    onChange((current) => {
+      if (current.edges.some((edge) => edge.from === from && edge.to === to)) return current
+      const source = current.blocks.find((block) => block.id === from)
+      const target = current.blocks.find((block) => block.id === to)
+      // 往左连视为回环：运行时会被当作「下一轮」而不是下一步
+      const loop = Boolean(source && target && target.x < source.x)
+      return { ...current, edges: [...current.edges, { id: nextId('e'), from, to, loop }] }
+    })
   }
 
   const applyTemplate = (key: string) => {
-    const blocks = templates(roles)[key]
-    if (!blocks) return
-    const link = (from: number, to: number) => ({ id: nextId('e'), from: blocks[from].id, to: blocks[to].id })
-    const edges: FlowEdge[] = key === 'pipeline'
-      ? blocks.slice(0, -1).map((_, index) => link(index, index + 1))
-      : key === 'parallel'
-        ? [link(0, 1), link(1, 2), link(1, 3), link(1, 4), link(2, 5), link(3, 5), link(4, 5), link(5, 6)]
-        : [link(0, 1), link(1, 2), link(2, 3), link(3, 4), link(3, 5), link(4, 6), link(5, 6),
-          link(6, 7), link(7, 8), link(8, 9), link(9, 10)]
-    onChange({ ...initialFlow, zoom: state.zoom, blocks, edges, startId: blocks[0].id })
+    const template = templates(roles)[key]
+    if (!template) return
+    const { blocks, links } = template
+    const edges: FlowEdge[] = links.map((link) => ({
+      id: nextId('e'), from: blocks[link.from].id, to: blocks[link.to].id, loop: link.loop,
+    }))
+    onChange({ ...initialFlow, zoom: state.zoom, panX: state.panX, panY: state.panY, rounds: state.rounds, blocks, edges, startId: blocks[0].id })
   }
 
-  const run = () => {
-    if (!state.blocks.length || state.running) return
+  const clearTimers = () => {
     timers.current.forEach((timer) => window.clearTimeout(timer))
     timers.current = []
+  }
 
-    const start = state.startId ?? state.blocks[0].id
-    const done = new Set<string>()
-    const order: string[] = []
-    const incoming = (id: string) => state.edges.filter((edge) => edge.to === id)
+  const sleep = (ms: number) => new Promise<void>((resolve) => {
+    const timer = window.setTimeout(resolve, ms)
+    timers.current.push(timer)
+  })
 
-    const visit = (id: string) => {
-      if (done.has(id)) return
-      const parents = incoming(id)
-      if (parents.length && !parents.every((edge) => done.has(edge.from))) return
-      done.add(id)
-      order.push(id)
-      state.edges.filter((edge) => edge.from === id).forEach((edge) => visit(edge.to))
+  /**
+   * 运行：先由 flowEngine 算出「按波次排好的执行计划」，再照计划播放。
+   * 计划是纯函数，语义（等待所有入边、多条出边并行、回环按轮次重复）在 tests/flow-engine.test.mjs 里有断言。
+   */
+  const run = () => {
+    if (!state.blocks.length || state.running) return
+    clearTimers()
+    const current = ++token.current
+    const alive = () => token.current === current
+    const byId = new Map(state.blocks.map((block) => [block.id, block]))
+    const rounds = Math.max(1, state.rounds)
+    const pace = 620
+    const steps = planFlow(state.blocks, state.edges, rounds, state.startId ?? state.blocks[0].id)
+    if (!steps.length) {
+      onChange((item) => ({ ...item, progress: '没有可执行的路径，检查起点和连线' }))
+      return
     }
-    visit(start)
-    // 未被起点连通的部分不参与运行
+    const waves = groupByWave(steps)
 
-    onChange((current) => ({ ...current, running: true, log: [], activeId: order[0] ?? null }))
-    order.forEach((id, index) => {
-      const timer = window.setTimeout(() => {
-        const block = state.blocks.find((item) => item.id === id)
-        const name = block?.roleId ? roleOf(block.roleId)?.name : block?.label
-        onChange((current) => ({
-          ...current,
-          activeId: id,
-          log: [...current.log, `${index + 1}/${order.length} · ${name ?? '节点'}${block?.kind === 'gate' ? '（汇聚确认）' : ''}`],
+    const detail = (id: string) => {
+      const block = byId.get(id)
+      const role = block?.roleId ? roleOf(block.roleId)?.name : undefined
+      const suffix = block?.kind === 'review' ? ' · 给出结论' : block?.kind === 'gate' ? ' · 等齐入边' : role ? ` · ${role}` : ''
+      return `${block?.label ?? id}${suffix}`
+    }
+
+    onChange((item) => ({ ...item, running: true, activeIds: [], doneIds: [], log: [], progress: `准备执行 · ${rounds} 轮` }))
+
+    const play = async () => {
+      for (const wave of waves) {
+        if (!alive()) return
+        const ids = wave.map((step) => step.id)
+        onChange((item) => ({
+          ...item,
+          activeIds: ids,
+          progress: `第 ${wave[0].round} 轮 · ${wave.map((step) => detail(step.id)).join(' / ')}`,
+          log: [
+            ...item.log,
+            ...wave.map((step, index) => ({
+              key: `${step.id}-${step.round}-${item.log.length + index}`,
+              text: detail(step.id),
+              round: step.round,
+              kind: byId.get(step.id)?.kind ?? 'agent' as BlockKind,
+            })),
+          ],
         }))
-      }, index * 820)
-      timers.current.push(timer)
-    })
-    timers.current.push(window.setTimeout(() => {
-      onChange((current) => ({ ...current, running: false, activeId: null }))
-    }, order.length * 820 + 400))
+        await sleep(pace)
+        if (!alive()) return
+        onChange((item) => ({ ...item, activeIds: [], doneIds: [...new Set([...item.doneIds, ...ids])] }))
+      }
+      if (!alive()) return
+      clearTimers()
+      onChange((item) => ({ ...item, running: false, activeIds: [], progress: `已跑完 ${rounds} 轮` }))
+    }
+    void play()
   }
 
   const stop = () => {
-    timers.current.forEach((timer) => window.clearTimeout(timer))
-    timers.current = []
-    onChange((current) => ({ ...current, running: false, activeId: null }))
+    token.current += 1
+    clearTimers()
+    onChange((item) => ({ ...item, running: false, activeIds: [], progress: '已手动停止' }))
   }
 
-  const path = (from: FlowBlock, to: FlowBlock) => {
+  const path = (from: FlowBlock, to: FlowBlock, loop?: boolean) => {
     const x1 = from.x + blockWidth
     const y1 = from.y + blockHeight / 2
     const x2 = to.x
     const y2 = to.y + blockHeight / 2
+    if (loop) {
+      const drop = Math.max(from.y, to.y) + blockHeight + 54
+      return `M ${x1} ${y1} C ${x1 + 70} ${drop}, ${x2 - 70} ${drop}, ${x2} ${y2}`
+    }
     const bend = Math.max(36, Math.abs(x2 - x1) / 2)
     return `M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}`
   }
@@ -189,14 +288,14 @@ export function FlowView({ state, onChange, roles, onOpenLibrary }: {
     { id: 'copy', label: '复制积木', icon: <Copy size={14} />, onSelect: () => duplicate(block) },
     {
       id: 'start', label: state.startId === block.id ? '取消起点' : '设为起点', icon: <Flag size={14} />,
-      onSelect: () => onChange((current) => ({ ...current, startId: current.startId === block.id ? null : block.id })),
+      onSelect: () => onChange((item) => ({ ...item, startId: item.startId === block.id ? null : block.id })),
     },
     {
       id: 'kind', label: '切换类型', icon: <Check size={14} />,
       children: (Object.keys(kindMeta) as BlockKind[]).map((kind) => ({
         id: kind, label: kindMeta[kind].label, disabled: block.kind === kind,
-        onSelect: () => onChange((current) => ({
-          ...current, blocks: current.blocks.map((item) => item.id === block.id ? { ...item, kind } : item),
+        onSelect: () => onChange((item) => ({
+          ...item, blocks: item.blocks.map((value) => value.id === block.id ? { ...value, kind } : value),
         })),
       })),
     },
@@ -211,21 +310,33 @@ export function FlowView({ state, onChange, roles, onOpenLibrary }: {
         <button onClick={stop} disabled={!state.running}><Stop size={12} />停止</button>
         <span className="flow-count">{state.blocks.length} 个积木 · {state.edges.length} 条连线</span>
         <div className="flow-zoom">
-          <button className="icon-btn" onClick={() => onChange((current) => ({ ...current, zoom: Math.max(0.5, Number((current.zoom - 0.1).toFixed(2))) }))} title="缩小">−</button>
-          <span>{Math.round(state.zoom * 100)}%</span>
-          <button className="icon-btn" onClick={() => onChange((current) => ({ ...current, zoom: Math.min(1.8, Number((current.zoom + 0.1).toFixed(2))) }))} title="放大">＋</button>
+          <button className="icon-btn" onClick={() => onChange((item) => ({ ...item, zoom: Math.max(0.4, Number((item.zoom - 0.1).toFixed(2))) }))} title="缩小">−</button>
+          <button className="flow-zoom-value" title="复位视图"
+            onClick={() => onChange((item) => ({ ...item, zoom: 1, panX: 0, panY: 0 }))}>{Math.round(state.zoom * 100)}%</button>
+          <button className="icon-btn" onClick={() => onChange((item) => ({ ...item, zoom: Math.min(1.8, Number((item.zoom + 0.1).toFixed(2))) }))} title="放大">＋</button>
         </div>
+        <label className="flow-rounds" title="回环节点最多跑几轮，对应「有几个小任务」">
+          <span>轮次</span>
+          <select value={state.rounds} disabled={state.running}
+            onChange={(event) => onChange((item) => ({ ...item, rounds: Number(event.target.value) }))}>
+            {[1, 2, 3, 4, 5].map((value) => <option key={value} value={value}>{value}</option>)}
+          </select>
+        </label>
         <select className="flow-template" defaultValue=""
           onChange={(event) => { if (event.target.value) applyTemplate(event.target.value); event.target.value = '' }}>
           <option value="">套用模板…</option>
           <option value="pipeline">部门流水线</option>
           <option value="parallel">并行检查</option>
-          <option value="company">全自动交付（含复核）</option>
+          <option value="company">全自动交付（含回派复核）</option>
         </select>
         <button className="icon-btn" title="清空画布" onClick={() => onChange(initialFlow)} disabled={state.running}><Trash size={14} /></button>
       </div>
 
-      <div className="flow-canvas-wrap" ref={canvas}
+      <div className={state.running ? 'flow-status live' : 'flow-status'}>
+        <span className="flow-dot" />{state.progress || '就绪：滚轮缩放，拖空白处平移'}
+      </div>
+
+      <div className={pan ? 'flow-canvas-wrap panning' : 'flow-canvas-wrap'} ref={canvas}
         onDragOver={(event) => event.preventDefault()}
         onDrop={(event) => {
           event.preventDefault()
@@ -233,17 +344,35 @@ export function FlowView({ state, onChange, roles, onOpenLibrary }: {
           if (!roleId) return
           const point = toLocal(event.clientX, event.clientY)
           addBlock(roleId, Math.max(8, point.x - blockWidth / 2), Math.max(8, point.y - blockHeight / 2))
-        }}>
-        <div className="flow-stage" style={{ transform: `scale(${state.zoom})` }}>
+        }}
+        onPointerDown={(event) => {
+          if ((event.target as HTMLElement).closest('.flow-block, button')) return
+          setPan({ sx: event.clientX, sy: event.clientY, px: state.panX, py: state.panY })
+          event.currentTarget.setPointerCapture(event.pointerId)
+        }}
+        onPointerMove={(event) => {
+          if (!pan) return
+          onChange((item) => ({
+            ...item,
+            panX: pan.px + (event.clientX - pan.sx),
+            panY: pan.py + (event.clientY - pan.sy),
+          }))
+        }}
+        onPointerUp={() => setPan(null)}
+        onPointerCancel={() => setPan(null)}>
+        <div className="flow-stage" style={{ transform: `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})` }}>
           <svg className="flow-paths">
             {state.edges.map((edge) => {
               const from = state.blocks.find((block) => block.id === edge.from)
               const to = state.blocks.find((block) => block.id === edge.to)
               if (!from || !to) return null
+              const live = state.activeIds.includes(edge.from) && state.activeIds.includes(edge.to)
               return (
-                <g key={edge.id} className={state.activeId === edge.from ? 'flow-path on' : 'flow-path'}>
-                  <path d={path(from, to)} />
+                <g key={edge.id} className={`flow-path${live ? ' on' : ''}${edge.loop ? ' loop' : ''}`}>
+                  {edge.loop && <path d={path(from, to, true)} />}
+                  {!edge.loop && <path d={path(from, to)} />}
                   <circle cx={to.x} cy={to.y + blockHeight / 2} r={3} />
+                  {edge.loop && <text x={(from.x + to.x) / 2 + blockWidth / 2} y={Math.max(from.y, to.y) + blockHeight + 46} className="flow-loop-label">回环 · 下一个小任务</text>}
                 </g>
               )
             })}
@@ -252,11 +381,13 @@ export function FlowView({ state, onChange, roles, onOpenLibrary }: {
           {state.blocks.map((block) => {
             const role = roleOf(block.roleId)
             const meta = kindMeta[block.kind]
-            const active = state.activeId === block.id
-            const gates = state.edges.filter((edge) => edge.to === block.id).length
+            const active = state.activeIds.includes(block.id)
+            const done = state.doneIds.includes(block.id) && !active
+            const gates = state.edges.filter((edge) => edge.to === block.id && !edge.loop).length
+            const loops = state.edges.filter((edge) => edge.from === block.id && edge.loop).length > 0
             return (
               <div key={block.id}
-                className={`flow-block${active ? ' active' : ''}${state.startId === block.id ? ' is-start' : ''}`}
+                className={`flow-block${active ? ' active' : ''}${done ? ' done' : ''}${state.startId === block.id ? ' is-start' : ''}`}
                 style={{ left: block.x, top: block.y, borderLeftColor: meta.color }}
                 onContextMenu={(event) => {
                   event.preventDefault()
@@ -272,11 +403,11 @@ export function FlowView({ state, onChange, roles, onOpenLibrary }: {
                   if (!drag || drag.id !== block.id) return
                   const point = toLocal(event.clientX, event.clientY)
                   if (!drag.moved) setDrag({ ...drag, moved: true })
-                  onChange((current) => ({
-                    ...current,
-                    blocks: current.blocks.map((item) => item.id === block.id
-                      ? { ...item, x: Math.max(4, point.x - drag.dx), y: Math.max(4, point.y - drag.dy) }
-                      : item),
+                  onChange((item) => ({
+                    ...item,
+                    blocks: item.blocks.map((value) => value.id === block.id
+                      ? { ...value, x: Math.max(4, point.x - drag.dx), y: Math.max(4, point.y - drag.dy) }
+                      : value),
                   }))
                 }}
                 onPointerUp={() => setDrag(null)}
@@ -289,7 +420,10 @@ export function FlowView({ state, onChange, roles, onOpenLibrary }: {
                   <span className="block-icon"><RoleAvatar value={role?.avatar} name={block.label} size={20} /></span>
                   <span className="block-text">
                     <strong>{block.label}</strong>
-                    <small>{role ? role.name : block.kind === 'gate' ? `${gates} 路汇入` : meta.label}</small>
+                    <small>
+                      {role ? role.name : block.kind === 'gate' ? `${gates} 路汇入` : meta.label}
+                      {loops ? ` · ↻ ${state.rounds} 轮` : ''}
+                    </small>
                   </span>
                 </span>
                 <button className={pending === block.id ? 'block-btn link on' : 'block-btn link'} title="从这里连到下一块"
@@ -309,15 +443,26 @@ export function FlowView({ state, onChange, roles, onOpenLibrary }: {
         {!state.blocks.length && (
           <div className="flow-empty">
             <strong>把右边的角色拖进来，或套用模板</strong>
-            <span>每个角色是一块积木。链接按钮 → 点下一块形成流程；一块积木可以连出多条，形成并行；汇聚积木会等所有上游完成。</span>
-            <button onClick={onOpenLibrary}><Plus size={13} />角色库</button>
+            <span>滚轮缩放，按住空白处拖动画布。链接按钮 → 点下一块形成流程；一块可连出多条形成并行；汇聚积木等齐所有上游；往左连是回环，按「轮次」重复。</span>
+            <div className="flow-empty-actions">
+              {[['pipeline', '部门流水线'], ['parallel', '并行检查'], ['company', '全自动交付']].map(([key, label]) => (
+                <button key={key} onClick={() => applyTemplate(key)}>{label}</button>
+              ))}
+              <button onClick={onOpenLibrary}><Plus size={13} />角色库</button>
+            </div>
           </div>
         )}
         {pending && <div className="flow-hint">已选中起点，点击目标积木完成连线（Esc 取消）</div>}
       </div>
 
       <div className="flow-log">
-        {state.log.length ? state.log.map((line, index) => <span key={index}>{line}</span>) : <span className="muted">运行后这里显示每一步的进度。</span>}
+        {state.log.length
+          ? state.log.map((entry) => (
+            <span key={entry.key} className={`log-chip ${entry.kind}`}>
+              <b>{entry.round}</b>{entry.text}
+            </span>
+          ))
+          : <span className="muted">运行后这里显示每一步的进度，前面的数字是轮次。</span>}
       </div>
 
       {menu && <ContextMenu x={menu.x} y={menu.y} items={blockMenu(menu.block)} onClose={() => setMenu(null)} />}

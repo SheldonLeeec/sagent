@@ -33,13 +33,11 @@ export function Composer({ mode, workspaceId, roleId, draft, running, onChangeDr
 
   return (
     <div className={folded ? 'composer folded' : 'composer'}>
-      {mode === 'meeting' && (
-        <button className="composer-fold" onClick={() => setFolded((value) => !value)}
-          title={folded ? '展开输入区' : '收起输入区'}>
-          <Chevron size={13} className="fold-chev" />
-          <span>{folded ? '展开输入' : '收起输入'}</span>
-        </button>
-      )}
+      <button className="composer-fold" onClick={() => setFolded((value) => !value)}
+        aria-expanded={!folded} title={folded ? '展开输入区' : '收起输入区'}>
+        <Chevron size={13} className="fold-chev" />
+        <span>{folded ? '展开输入' : '收起输入'}</span>
+      </button>
       <div className="composer-card" hidden={folded}>
         <textarea rows={2} placeholder={hints[mode]} value={draft}
           onChange={(event) => onChangeDraft(event.target.value)}

@@ -906,7 +906,7 @@ label { display: grid; gap: 5px; color: var(--text); font-size: 12px; }
 .inline-actions .danger { background: var(--danger-soft); border-color: var(--danger); color: var(--danger); }
 
 /* ---------- 工作流：积木画布 ---------- */
-.flow-shell { display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto; gap: 10px; height: 100%; min-height: 0; }
+.flow-shell { display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto auto; gap: 10px; height: 100%; min-height: 0; }
 .flow-toolbar { display: flex; align-items: center; gap: 8px; width: min(100%, 1000px); margin: 0 auto; }
 .flow-count { color: var(--muted-2); font-size: 11.5px; margin-inline-start: 4px; }
 .flow-toolbar .icon-btn { margin-inline-start: auto; }
@@ -914,10 +914,35 @@ label { display: grid; gap: 5px; color: var(--text); font-size: 12px; }
   position: relative; width: min(100%, 1000px); margin: 0 auto; min-height: 0;
   border: 1px solid var(--line); border-radius: 14px; background:
     radial-gradient(circle at 1px 1px, var(--line) 1px, transparent 0) 0 0 / 18px 18px, var(--bg);
-  overflow: hidden; touch-action: none;
+  overflow: hidden; touch-action: none; cursor: grab; min-height: 320px;
 }
+.flow-canvas-wrap.panning { cursor: grabbing; }
+.flow-canvas-wrap .flow-block { cursor: grab; }
+.flow-canvas-wrap.panning .flow-block { cursor: grabbing; }
+
+/* 工具条新增：缩放数值按钮、轮次 */
+.flow-zoom-value {
+  min-width: 44px; min-height: 22px; padding: 0 4px; border: 0; background: transparent;
+  color: var(--muted-2); font-size: 11px; font-variant-numeric: tabular-nums; text-align: center;
+}
+.flow-zoom-value:hover:not(:disabled) { background: transparent; color: var(--text); }
+.flow-rounds { display: inline-flex; align-items: center; gap: 5px; color: var(--muted-2); font-size: 11px; white-space: nowrap; flex: none; }
+.flow-rounds select { min-height: 24px; padding: 0 6px; border-radius: 7px; font-size: 11.5px; }
+
+/* 运行状态 */
+.flow-status {
+  display: flex; align-items: center; gap: 7px; width: min(100%, 1000px); margin: -2px auto 0;
+  color: var(--muted-2); font-size: 11.5px; min-height: 16px;
+}
+.flow-status.live { color: var(--accent); }
+.flow-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.flow-status.live .flow-dot { animation: pulseDot 1.2s ease-in-out infinite; }
+@keyframes pulseDot { 0%, 100% { opacity: .35; transform: scale(.85) } 50% { opacity: 1; transform: scale(1.15) } }
 .flow-paths { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .flow-path path { fill: none; stroke: var(--line-strong); stroke-width: 1.6; }
+.flow-path.loop path { stroke-dasharray: 5 4; stroke: color-mix(in srgb, var(--accent) 45%, var(--line-strong)); }
+.flow-loop-label { fill: var(--muted-2); font-size: 9.5px; text-anchor: middle; }
+.flow-path.loop .flow-loop-label { fill: var(--accent); }
 .flow-path circle { fill: var(--line-strong); }
 .flow-path.on path { stroke: var(--accent); stroke-width: 2.2; }
 .flow-path.on circle { fill: var(--accent); }
@@ -938,6 +963,8 @@ label { display: grid; gap: 5px; color: var(--text); font-size: 12px; }
 }
 .flow-block:active { cursor: grabbing; }
 .flow-block:hover { box-shadow: 0 10px 26px #0008; }
+.flow-block.done { border-color: color-mix(in srgb, var(--accent) 34%, var(--line)); }
+.flow-block.done .block-kind { opacity: .75; }
 .flow-block.active {
   box-shadow: 0 0 0 2px var(--accent), 0 0 24px color-mix(in srgb, var(--accent) 35%, transparent);
   transform: translateY(-1px);
@@ -976,10 +1003,16 @@ label { display: grid; gap: 5px; color: var(--text); font-size: 12px; }
   color: var(--accent); font-size: 11px;
 }
 .flow-log {
-  display: flex; flex-wrap: wrap; gap: 6px; width: min(100%, 1000px); margin: 0 auto;
-  min-height: 26px; align-items: center;
+  display: flex; flex-wrap: wrap; align-content: flex-start; gap: 6px; width: min(100%, 1000px); margin: 0 auto;
+  min-height: 26px; max-height: 96px; overflow: auto;
 }
-.flow-log span { padding: 2px 8px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); color: var(--muted); font-size: 10.5px; }
+.flow-log span.log-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px 2px 3px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); color: var(--muted); font-size: 10.5px; }
+.flow-log span.log-chip b {
+  display: inline-grid; place-items: center; min-width: 15px; height: 15px; padding: 0 3px;
+  border-radius: 999px; background: var(--hover); color: var(--muted-2); font-weight: 600; font-size: 9.5px;
+}
+.flow-log span.log-chip.gate { border-color: color-mix(in srgb, #6fbf9a 45%, var(--line)); color: var(--text); }
+.flow-log span.log-chip.output { border-color: color-mix(in srgb, #e07a7a 45%, var(--line)); }
 .flow-log .muted { border: 0; background: transparent; color: var(--muted-2); }
 .flow-tip { width: min(100%, 1000px); margin: 0 auto; color: var(--muted-2); font-size: 11px; display: flex; align-items: center; gap: 8px; }
 
@@ -1036,3 +1069,6 @@ label { display: grid; gap: 5px; color: var(--text); font-size: 12px; }
 .palette-group-name:hover:not(:disabled) { background: transparent; color: var(--text); }
 .palette-group-name small { margin-inline-start: auto; color: var(--muted-2); font-size: 10px; }
 .palette-item { margin-block: 1px; }
+
+.flow-empty-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; pointer-events: auto; }
+.flow-empty-actions button { width: auto; min-height: 28px; padding: 0 10px; font-size: 11.5px; }
