@@ -29,3 +29,15 @@ export const Panel = (p: IconProps) => <svg {...base(p)}><rect x="3" y="4" width
 export const Spark = (p: IconProps) => <svg {...base(p)}><path d="M12 4v5M12 15v5M4 12h5M15 12h5M6.5 6.5 9 9M15 15l2.5 2.5M17.5 6.5 15 9M9 15l-2.5 2.5" /></svg>
 export const Clock = (p: IconProps) => <svg {...base(p)}><circle cx="12" cy="12" r="8" /><path d="M12 8v4l3 2" /></svg>
 export const Flow = (p: IconProps) => <svg {...base(p)}><rect x="3" y="4" width="6" height="5" rx="1.5" /><rect x="15" y="15" width="6" height="5" rx="1.5" /><path d="M9 6.5h3a3 3 0 0 1 3 3v5.5" /></svg>
+export const ChatPlus = (p: IconProps) => <svg {...base(p)}><path d="M21 11.5a7.5 7.5 0 0 1-10.8 6.7L5 20l1.4-4.3A7.5 7.5 0 1 1 21 11.5Z" /><path d="M12 8.5v6M9 11.5h6" /></svg>
+export const Pin = (p: IconProps) => <svg {...base(p)}><path d="M9 4h6l-1 5 3 3v2H7v-2l3-3-1-5Z" /><path d="M12 14v6" /></svg>
+export const Share = (p: IconProps) => <svg {...base(p)}><circle cx="6" cy="12" r="2.5" /><circle cx="18" cy="6" r="2.5" /><circle cx="18" cy="18" r="2.5" /><path d="m8.2 10.8 7.6-3.6M8.2 13.2l7.6 3.6" /></svg>
+export const Archive = (p: IconProps) => <svg {...base(p)}><rect x="3" y="4" width="18" height="5" rx="1.5" /><path d="M5 9v10h14V9M10 13h4" /></svg>
+export const Layers = (p: IconProps) => <svg {...base(p)}><path d="m12 4 8 4.5-8 4.5L4 8.5 12 4Z" /><path d="m4 13 8 4.5 8-4.5" /></svg>
+export const ListChecks = (p: IconProps) => <svg {...base(p)}><path d="M4 6h10M4 12h10M4 18h7" /><path d="m16 5 2 2 3-3M16 11l2 2 3-3" /></svg>
+export const Link = (p: IconProps) => <svg {...base(p)}><path d="M10 13a4 4 0 0 0 5.7 0l2.3-2.3a4 4 0 0 0-5.7-5.7L11 6.3" /><path d="M14 11a4 4 0 0 0-5.7 0L6 13.3a4 4 0 0 0 5.7 5.7l1.3-1.3" /></svg>
+export const Scissors = (p: IconProps) => <svg {...base(p)}><circle cx="6" cy="6" r="2.5" /><circle cx="6" cy="18" r="2.5" /><path d="M8 8l11 8M8 16 19 8" /></svg>
+export const Puzzle = (p: IconProps) => <svg {...base(p)}><path d="M10 4h4v2a2 2 0 1 0 4 0h2v4h-2a2 2 0 1 0 0 4h2v4h-4v-2a2 2 0 1 0-4 0v2H6v-4h2a2 2 0 1 0 0-4H6V6h4V4Z" /></svg>
+export const Graduation = (p: IconProps) => <svg {...base(p)}><path d="M4 8l8-3 8 3-8 3-8-3Z" /><path d="M7 10v4c0 1.7 2.2 3 5 3s5-1.3 5-3v-4" /></svg>
+export const Wand = (p: IconProps) => <svg {...base(p)}><path d="M5 19 16 8" /><path d="M14 4v3M18 8h-3M17.5 5.5 15.5 7.5M19 12l1.5 1.5" /></svg>
+export const ArrowLeft = (p: IconProps) => <svg {...base(p)}><path d="M15 5l-7 7 7 7" /></svg>

@@ -41,6 +41,56 @@ export function App() {
     setMode('chat')
   }
 
+  const pinWorkspace = (workspaceId: string) => {
+    setSpaces((current) => {
+      const target = current.find((item) => item.id === workspaceId)
+      if (!target) return current
+      return [target, ...current.filter((item) => item.id !== workspaceId)]
+    })
+  }
+
+  const renameWorkspace = (workspaceId: string, name: string) => {
+    setSpaces((current) => current.map((item) => item.id === workspaceId ? { ...item, name } : item))
+  }
+
+  const deleteWorkspace = (workspaceId: string) => {
+    setSpaces((current) => {
+      const left = current.filter((item) => item.id !== workspaceId)
+      if (!left.length) return current
+      if (workspaceId === wsId) {
+        setWsId(left[0].id)
+        setConvId(left[0].conversations[0]?.id ?? '')
+      }
+      return left
+    })
+  }
+
+  const pinConversation = (conversationId: string) => {
+    setSpaces((current) => current.map((item) => {
+      const target = item.conversations.find((chat) => chat.id === conversationId)
+      if (!target) return item
+      return { ...item, conversations: [target, ...item.conversations.filter((chat) => chat.id !== conversationId)] }
+    }))
+  }
+
+  const renameConversation = (conversationId: string, title: string) => {
+    setSpaces((current) => current.map((item) => ({
+      ...item,
+      conversations: item.conversations.map((chat) => chat.id === conversationId ? { ...chat, title } : chat),
+    })))
+  }
+
+  const deleteConversation = (conversationId: string) => {
+    setSpaces((current) => current.map((item) => ({
+      ...item,
+      conversations: item.conversations.filter((chat) => chat.id !== conversationId),
+    })))
+    if (conversationId === convId) {
+      const left = workspace.conversations.filter((chat) => chat.id !== conversationId)
+      setConvId(left[0]?.id ?? '')
+    }
+  }
+
   const sendMessage = (text: string) => {
     const body = text.trim()
     if (!body) return
@@ -72,8 +122,13 @@ export function App() {
         roleName={role.name}
         onSelectWorkspace={setWsId}
         onSelectConversation={(workspaceId, conversationId) => { setWsId(workspaceId); setConvId(conversationId); setMode('chat') }}
-        onNewConversation={() => addConversation(wsId)}
-        onNewWorkspace={() => addConversation(wsId)}
+        onNewConversation={addConversation}
+        onRenameConversation={renameConversation}
+        onDeleteConversation={deleteConversation}
+        onPinConversation={pinConversation}
+        onPinWorkspace={pinWorkspace}
+        onRenameWorkspace={renameWorkspace}
+        onDeleteWorkspace={deleteWorkspace}
         onOpenSettings={() => setSettings(true)}
       />
 
@@ -112,6 +167,7 @@ export function App() {
               running={false}
               onChangeDraft={setDraft}
               onChangeRole={setRoleId}
+              onChangeMode={setMode}
               onSend={sendMessage}
             />
           </>

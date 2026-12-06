@@ -1,5 +1,7 @@
 import { useState } from 'react'
-import { Chevron, Chat, Folder, More, Plus, Settings, Shield, Users } from './icons'
+import { Archive, ChatPlus, Chevron, Folder, Layers, ListChecks, More, Pencil, Pin, Settings, Share, Trash, Users } from './icons'
+import { ContextMenu } from './ContextMenu'
+import type { MenuItem } from './ContextMenu'
 import type { Workspace } from './data'
 
 type Props = {
@@ -7,18 +9,30 @@ type Props = {
   activeWorkspace: string
   activeConversation: string
   roleName: string
-  onSelectWorkspace: (id: string) => void
   onSelectConversation: (workspaceId: string, conversationId: string) => void
-  onNewConversation: () => void
-  onNewWorkspace: () => void
+  onNewConversation: (workspaceId: string) => void
+  onRenameConversation: (conversationId: string, title: string) => void
+  onDeleteConversation: (conversationId: string) => void
+  onPinConversation: (conversationId: string) => void
+  onPinWorkspace: (workspaceId: string) => void
+  onRenameWorkspace: (workspaceId: string, name: string) => void
+  onDeleteWorkspace: (workspaceId: string) => void
   onOpenSettings: () => void
 }
 
-export function Rail({ workspaces, activeWorkspace, activeConversation, roleName, onSelectWorkspace, onSelectConversation, onNewConversation, onNewWorkspace, onOpenSettings }: Props) {
+type MenuState = { x: number; y: number; items: MenuItem[] }
+
+const later = { disabled: true, hint: '待接入' }
+
+export function Rail({
+  workspaces, activeWorkspace, activeConversation, roleName,
+  onSelectConversation, onNewConversation, onRenameConversation, onDeleteConversation,
+  onPinConversation, onPinWorkspace, onRenameWorkspace, onDeleteWorkspace, onOpenSettings,
+}: Props) {
   const [recentLevel, setRecentLevel] = useState(0)
   const [workspaceLevel, setWorkspaceLevel] = useState(0)
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
-  const [menu, setMenu] = useState<string | null>(null)
+  const [menu, setMenu] = useState<MenuState | null>(null)
 
   const recent = workspaces
     .flatMap((workspace) => workspace.conversations.map((conversation) => ({ workspace, conversation })))
@@ -34,6 +48,62 @@ export function Rail({ workspaces, activeWorkspace, activeConversation, roleName
   const groupOpen = (id: string) =>
     workspaceLevel === 2 ? false : workspaceLevel === 1 ? id === activeWorkspace : !collapsed.has(id)
 
+  const workspaceMenu = (workspace: Workspace): MenuItem[] => [
+    { id: 'pin', label: '置顶', icon: <Pin size={14} />, onSelect: () => onPinWorkspace(workspace.id) },
+    { id: 'folder', label: '打开文件夹', icon: <Folder size={14} />, disabled: true, hint: '桌面端' },
+    {
+      id: 'rename', label: '编辑分组', icon: <Pencil size={14} />,
+      onSelect: () => {
+        const next = window.prompt('编辑分组名称', workspace.name)
+        if (next && next.trim()) onRenameWorkspace(workspace.id, next.trim())
+      },
+    },
+    { id: 'sep', label: '', separator: true },
+    { id: 'remove', label: '移除分组', icon: <Trash size={14} />, danger: true, onSelect: () => onDeleteWorkspace(workspace.id) },
+  ]
+
+  const conversationMenu = (workspace: Workspace, conversationId: string, title: string): MenuItem[] => [
+    { id: 'pin', label: '置顶', icon: <Pin size={14} />, onSelect: () => onPinConversation(conversationId) },
+    {
+      id: 'rename',
+      label: '重命名',
+      icon: <Pencil size={14} />,
+      onSelect: () => {
+        const next = window.prompt('重命名会话', title)
+        if (next && next.trim()) onRenameConversation(conversationId, next.trim())
+      },
+    },
+    { id: 'share', label: '分享任务', icon: <Share size={14} />, ...later },
+    {
+      id: 'group',
+      label: '分组',
+      icon: <Layers size={14} />,
+      children: workspaces.map((item) => ({
+        id: `group-${item.id}`,
+        label: item.name,
+        icon: <Folder size={14} />,
+        disabled: item.id === workspace.id,
+        onSelect: () => onSelectConversation(item.id, item.conversations[0]?.id ?? conversationId),
+      })),
+    },
+    { id: 'folder', label: '打开文件夹', icon: <Folder size={14} />, disabled: true, hint: '桌面端' },
+    { id: 'batch', label: '批量操作', icon: <ListChecks size={14} />, ...later },
+    { id: 'sep', label: '', separator: true },
+    { id: 'archive', label: '归档', icon: <Archive size={14} />, ...later },
+    { id: 'delete', label: '删除任务', icon: <Trash size={14} />, danger: true, onSelect: () => onDeleteConversation(conversationId) },
+  ]
+
+  const openAt = (event: React.MouseEvent, items: MenuItem[]) => {
+    event.preventDefault()
+    event.stopPropagation()
+    setMenu({ x: event.clientX, y: event.clientY, items })
+  }
+
+  const openBeside = (element: HTMLElement, items: MenuItem[]) => {
+    const rect = element.getBoundingClientRect()
+    setMenu({ x: rect.right - 200, y: rect.bottom + 4, items })
+  }
+
   const visibleRecent = recentLevel === 0 ? recent : recentLevel === 1 ? recent.slice(0, 4) : []
 
   return (
@@ -45,8 +115,8 @@ export function Rail({ workspaces, activeWorkspace, activeConversation, roleName
       </div>
 
       <nav className="nav">
-        <button className="nav-row" onClick={onNewConversation}><Chat size={15} />新建会话</button>
-        <button className="nav-row" onClick={onNewWorkspace}><Folder size={15} />新建工作区</button>
+        <button className="nav-row" onClick={() => onNewConversation(activeWorkspace)}><ChatPlus size={15} />新建会话</button>
+        <button className="nav-row" disabled title="待接入"><Folder size={15} />新建工作区</button>
         <button className="nav-row" onClick={onOpenSettings}><Users size={15} />角色与 API<span className="badge">6</span></button>
       </nav>
 
@@ -58,11 +128,16 @@ export function Rail({ workspaces, activeWorkspace, activeConversation, roleName
             </button>
           </div>
           {visibleRecent.map(({ workspace, conversation }) => (
-            <div className="row" key={conversation.id}>
+            <div className="row" key={conversation.id}
+              onContextMenu={(event) => openAt(event, conversationMenu(workspace, conversation.id, conversation.title))}>
               <button className={conversation.id === activeConversation ? 'leaf on' : 'leaf'}
                 onClick={() => onSelectConversation(workspace.id, conversation.id)}>
                 <span className="leaf-title">{conversation.title}</span>
                 <span className="leaf-time">{conversation.updatedAt}</span>
+              </button>
+              <button className="icon-btn row-actions" title="更多"
+                onClick={(event) => openBeside(event.currentTarget, conversationMenu(workspace, conversation.id, conversation.title))}>
+                <More size={14} />
               </button>
             </div>
           ))}
@@ -79,37 +154,34 @@ export function Rail({ workspaces, activeWorkspace, activeConversation, roleName
             const open = groupOpen(workspace.id)
             return (
               <div className={workspace.id === activeWorkspace ? 'ws-group on' : 'ws-group'} key={workspace.id}>
-                <div className="ws-head">
+                <div className="ws-head" onContextMenu={(event) => openAt(event, workspaceMenu(workspace))}>
                   <button className="ws-toggle" aria-expanded={open} onClick={() => toggleGroup(workspace.id)}>
                     <Chevron size={11} className="chev" />
                     <Folder size={14} />
                     <span>{workspace.name}</span>
                   </button>
-                  <button className="icon-btn row-actions" title="新建会话" onClick={onNewConversation}><Plus size={13} /></button>
-                  <button className="icon-btn row-actions" data-open={menu === workspace.id}
-                    onClick={() => setMenu(menu === workspace.id ? null : workspace.id)}><More size={14} /></button>
-                  {menu === workspace.id && (
-                    <div className="popover">
-                      <button><Plus size={14} />新建会话</button>
-                      <button><Folder size={14} />新建工作区</button>
-                      <button><Folder size={14} />打开文件夹</button>
-                      <button><Shield size={14} />完全访问</button>
-                    </div>
-                  )}
+                  <button className="icon-btn row-actions" title="新建会话" aria-label="新建会话"
+                    onClick={() => onNewConversation(workspace.id)}><ChatPlus size={14} /></button>
+                  <button className="icon-btn row-actions" title="更多" aria-label="更多操作"
+                    onClick={(event) => openBeside(event.currentTarget, workspaceMenu(workspace))}><More size={14} /></button>
                 </div>
                 {open && (
                   <div className="ws-items">
                     {workspace.conversations.map((conversation) => (
-                      <div className="row" key={conversation.id}>
+                      <div className="row" key={conversation.id}
+                        onContextMenu={(event) => openAt(event, conversationMenu(workspace, conversation.id, conversation.title))}>
                         <button className={conversation.id === activeConversation ? 'leaf sub on' : 'leaf sub'}
                           onClick={() => onSelectConversation(workspace.id, conversation.id)}>
                           <span className="leaf-title">{conversation.title}</span>
                           <span className="leaf-time">{conversation.updatedAt}</span>
                         </button>
-                        <button className="icon-btn row-actions"><More size={14} /></button>
+                        <button className="icon-btn row-actions" title="更多"
+                          onClick={(event) => openBeside(event.currentTarget, conversationMenu(workspace, conversation.id, conversation.title))}>
+                          <More size={14} />
+                        </button>
                       </div>
                     ))}
-                    {!workspace.conversations.length && <p className="ws-empty">还没有会话，点上面的 ＋ 新建</p>}
+                    {!workspace.conversations.length && <p className="ws-empty">还没有会话</p>}
                   </div>
                 )}
               </div>
@@ -128,6 +200,8 @@ export function Rail({ workspaces, activeWorkspace, activeConversation, roleName
           </span>
         </button>
       </div>
+
+      {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
     </aside>
   )
 }
