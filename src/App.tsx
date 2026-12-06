@@ -8,10 +8,10 @@ import { FlowView, initialFlow } from './FlowView'
 import type { FlowState } from './FlowView'
 import { Composer } from './Composer'
 import { SettingsView } from './SettingsView'
-import { providers as seedProviders, roles as seedRoles, workspaceById, workspaces } from './data'
+import { providers as seedProviders, roles as seedRoles, seedGroups, workspaceById, workspaces } from './data'
 import type { Mode } from './data'
 import type { MeetingState } from './MeetingView'
-import type { Provider, Role } from './data'
+import type { Provider, Role, RoleGroup } from './data'
 
 const modes: { id: Mode; label: string }[] = [
   { id: 'chat', label: '对话' },
@@ -34,6 +34,7 @@ export function App() {
   const [flow, setFlow] = useState<FlowState>(initialFlow)
   const [roleList, setRoleList] = useState<Role[]>(seedRoles)
   const [providerList, setProviderList] = useState<Provider[]>(seedProviders)
+  const [roleGroups, setRoleGroups] = useState<RoleGroup[]>(seedGroups)
   const [theme, setTheme] = useState(() => localStorage.getItem('sagent-theme') ?? 'slate')
 
   useEffect(() => {
@@ -187,13 +188,14 @@ export function App() {
         {settings ? (
           <SettingsView onClose={() => setSettings(false)} theme={theme} onTheme={setTheme}
             roles={roleList} onPatchRole={(id, patch) => setRoleList((current) => current.map((item) => item.id === id ? { ...item, ...patch } : item))}
-            providers={providerList} onChangeProviders={setProviderList} />
+            providers={providerList} onChangeProviders={setProviderList}
+            groups={roleGroups} onChangeGroups={setRoleGroups} />
         ) : (
           <>
             <div className="stage-body">
               {mode === 'chat' && conversation && <ChatView conversation={conversation} roleName={role.name} />}
               {mode === 'meeting' && <MeetingView state={meeting} onChange={setMeeting} roles={roleList} />}
-              {mode === 'flow' && <FlowView state={flow} onChange={setFlow} roles={roleList} onPickRole={() => setSettings(true)} />}
+              {mode === 'flow' && <FlowView state={flow} onChange={setFlow} roles={roleList} onOpenLibrary={() => setInspector(true)} />}
             </div>
             <Composer
               mode={mode}
@@ -218,7 +220,7 @@ export function App() {
 
       {inspector && !settings && mode === 'flow' && (
         <aside className="inspector">
-          <RolePalette roles={roleList} onAdd={addFlowBlock} />
+          <RolePalette roles={roleList} groups={roleGroups} onAdd={addFlowBlock} />
         </aside>
       )}
 

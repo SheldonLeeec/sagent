@@ -156,3 +156,21 @@ export const providers: Provider[] = [
     keyEnv: 'OPENAI_API_KEY', models: ['gpt-4o', 'gpt-4o-mini'], defaultModel: 'gpt-4o',
   },
 ]
+
+
+export type RoleGroup = { id: string; name: string; parentId: string | null }
+
+export const seedGroups: RoleGroup[] = [
+  { id: 'g-dev', name: '研发', parentId: null },
+  { id: 'g-arch', name: '架构', parentId: 'g-dev' },
+  { id: 'g-build', name: '工程', parentId: 'g-dev' },
+  { id: 'g-quality', name: '质量', parentId: 'g-dev' },
+  { id: 'g-collab', name: '协作', parentId: null },
+  { id: 'g-research', name: '研究', parentId: null },
+  { id: 'g-writing', name: '写作', parentId: null },
+]
+
+export const groupOfRole: Record<string, string> = {
+  host: 'g-collab', architect: 'g-arch', implementer: 'g-build',
+  reviewer: 'g-quality', analyst: 'g-research', writer: 'g-writing',
+}

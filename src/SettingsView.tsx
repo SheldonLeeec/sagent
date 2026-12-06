@@ -3,7 +3,7 @@ import { ArrowLeft, Check, Chevron, Cpu, Folder, More, Pencil, Plus, Refresh, Sh
 import { ContextMenu } from './ContextMenu'
 import type { MenuItem } from './ContextMenu'
 import { roles as seedRoles } from './data'
-import type { Provider, Role } from './data'
+import type { Provider, Role, RoleGroup } from './data'
 import { RoleAvatar } from './RoleAvatar'
 
 type Section = 'account' | 'roles' | 'api' | 'appearance' | 'update' | 'about'
@@ -16,7 +16,7 @@ const navItems: { id: Section; label: string }[] = [
   { id: 'about', label: '关于' },
 ]
 
-export function SettingsView({ onClose, theme, onTheme, roles, onPatchRole, providers, onChangeProviders }: {
+export function SettingsView({ onClose, theme, onTheme, roles, onPatchRole, providers, onChangeProviders, groups, onChangeGroups }: {
   onClose: () => void
   theme: string
   onTheme: (theme: string) => void
@@ -24,6 +24,8 @@ export function SettingsView({ onClose, theme, onTheme, roles, onPatchRole, prov
   onPatchRole: (id: string, patch: Partial<Role>) => void
   providers: Provider[]
   onChangeProviders: (next: Provider[]) => void
+  groups: RoleGroup[]
+  onChangeGroups: (next: RoleGroup[]) => void
 }) {
   const [section, setSection] = useState<Section>('account')
   return (
@@ -40,7 +42,7 @@ export function SettingsView({ onClose, theme, onTheme, roles, onPatchRole, prov
 
       <div className="settings-pane">
         {section === 'account' && <AccountPane onEditRoles={() => setSection('roles')} />}
-        {section === 'roles' && <RolesPane roles={roles} onPatchRole={onPatchRole} providers={providers} />}
+        {section === 'roles' && <RolesPane roles={roles} onPatchRole={onPatchRole} providers={providers} groups={groups} onChangeGroups={onChangeGroups} />}
         {section === 'api' && <ApiPane providers={providers} onChange={onChangeProviders} />}
         {section === 'appearance' && <AppearancePane theme={theme} onTheme={onTheme} />}
         {section === 'update' && <UpdatePane />}
@@ -131,10 +133,12 @@ function polish(name: string, text: string) {
   return `${head}${sentences}。遇到信息不足时先说明假设，再给结论。`
 }
 
-function RolesPane({ roles, onPatchRole, providers }: {
+function RolesPane({ roles, onPatchRole, providers, groups, onChangeGroups }: {
   roles: Role[]; onPatchRole: (id: string, patch: Partial<Role>) => void; providers: Provider[]
+  groups: RoleGroup[]; onChangeGroups: (next: RoleGroup[]) => void
 }) {
-  const [groups, setGroups] = useState<Group[]>(seedGroups)
+  const setGroups = (next: RoleGroup[] | ((current: RoleGroup[]) => RoleGroup[])) =>
+    onChangeGroups(typeof next === 'function' ? next(groups) : next)
   const [extra, setExtra] = useState<Member[]>([])
   const [patched, setPatched] = useState<Record<string, Partial<Member>>>({})
   const members: Member[] = [...membersOfRoles(roles).map((member) => ({ ...member, ...patched[member.id] })), ...extra]
