@@ -1301,3 +1301,14 @@ label { display: grid; gap: 5px; color: var(--text); font-size: 12px; }
 .inspector-head { gap: 8px; }
 .palette-count { margin-inline-start: auto; }
 .palette-collapse { flex: none; margin-inline-start: 2px; }
+
+/* 会议结论逐字输出 */
+.type-caret {
+  display: inline-block; width: 2px; height: 1em; margin-inline-start: 2px;
+  background: var(--accent); vertical-align: -0.16em; border-radius: 1px;
+  animation: caretBlink 1s steps(1) infinite;
+}
+@keyframes caretBlink { 0%, 49% { opacity: 1 } 50%, 100% { opacity: 0 } }
+
+/* 席位头像：统一成圆形，避免方头像压在圆底上露出边角 */
+.seat-avatar .role-avatar { border-radius: 50%; background: transparent; }

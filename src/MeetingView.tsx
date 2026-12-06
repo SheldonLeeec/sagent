@@ -16,6 +16,28 @@ export type MeetingState = {
   result: string | null
 }
 
+
+/**
+ * 结论逐字出现：先按长度算每字间隔，短文本慢一点、长文本快一点，
+ * 但都控制在 14–55ms，避免几十个字磨半天、几百个字瞬间吐完。
+ */
+function useTypewriter(text: string) {
+  const [shown, setShown] = useState(0)
+  useEffect(() => {
+    setShown(0)
+    if (!text) return
+    const delay = Math.min(55, Math.max(14, Math.round(2400 / text.length)))
+    let index = 0
+    const timer = window.setInterval(() => {
+      index += 1
+      setShown(index)
+      if (index >= text.length) window.clearInterval(timer)
+    }, delay)
+    return () => window.clearInterval(timer)
+  }, [text])
+  return { text: text.slice(0, shown), typing: shown < text.length }
+}
+
 const hostRole = seedRoles.find((role) => role.id === 'host')!
 const host = hostRole
 const mark = (id: string) => seedRoles.find((role) => role.id === id)?.avatar ?? seedRoles.find((role) => role.id === id)?.name.slice(0, 1) ?? '?'
@@ -50,10 +72,12 @@ export function MeetingView({ state, onChange, roles = seedRoles }: {
   roles?: Role[]
 }) {
   const [invite, setInvite] = useState(false)
+  const typed = useTypewriter(state.result ?? '')
   const [picker, setPicker] = useState(false)
   const [other, setOther] = useState('')
   const timer = useRef<number | null>(null)
   const askRef = useRef<HTMLDivElement>(null)
+  const answered = useRef(false)
   const step = useRef(0)
 
   const push = (line: Omit<MeetingLine, 'id'>) => onChange((current) => ({
@@ -62,7 +86,8 @@ export function MeetingView({ state, onChange, roles = seedRoles }: {
   }))
 
   useEffect(() => {
-    if (!state.running || state.asking) return
+    // 回答过补充信息之后就不再自动往下推，否则脚本跑空会再弹一次提问
+    if (!state.running || state.asking || answered.current) return
     timer.current = window.setTimeout(() => {
       const line = script[step.current]
       if (!line) {
@@ -85,6 +110,7 @@ export function MeetingView({ state, onChange, roles = seedRoles }: {
   }, [state.asking])
 
   const start = () => {
+    answered.current = false
     if (state.round === 0) {
       step.current = 0
       onChange({ ...initialMeeting, seats: state.seats, running: true, round: 1, speaking: 'host' })
@@ -96,6 +122,7 @@ export function MeetingView({ state, onChange, roles = seedRoles }: {
 
   const answer = (value: string) => {
     if (!value.trim()) return
+    answered.current = true
     onChange((current) => ({
       ...current,
       asking: null,
@@ -240,7 +267,7 @@ export function MeetingView({ state, onChange, roles = seedRoles }: {
         </div>
       )}
 
-      {state.asking && (
+      {state.asking && !state.result && (
         <div className="ask-card" ref={askRef}>
           <div className="ask-head"><span className="agent-avatar">主</span><strong>主持人需要你补充一点信息</strong></div>
           <p className="ask-question">{state.asking.question}</p>
@@ -263,9 +290,9 @@ export function MeetingView({ state, onChange, roles = seedRoles }: {
           <div className="assistant-heading">
             <span className="agent-avatar">主</span>
             <h3>会议结论</h3>
-            <small className="meta">主持人整理</small>
+            <small className="meta">{typed.typing ? '正在整理…' : '主持人整理'}</small>
           </div>
-          <p>{state.result}</p>
+          <p>{typed.text}{typed.typing && <i className="type-caret" aria-hidden />}</p>
         </div>
       )}
 
