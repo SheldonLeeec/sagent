@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Chat, Flow, Folder, Panel, Shield, Users } from './icons'
 import { Rail } from './Rail'
 import { ChatView } from './ChatView'
@@ -11,8 +11,8 @@ import { SettingsView } from './SettingsView'
 import type { SettingsSection } from './SettingsView'
 import { SignInDialog, loadAccounts, loadActiveAccount, saveAccounts, saveActiveAccount, seedAccounts } from './Accounts'
 import type { Account } from './Accounts'
-import { providers as seedProviders, roles as seedRoles, seedGroups, workspaceById, workspaces } from './data'
-import type { Mode } from './data'
+import { demoConclusion, demoTrace, providers as seedProviders, roles as seedRoles, seedGroups, workspaceById, workspaces } from './data'
+import type { Entry, Mode } from './data'
 import type { MeetingState } from './MeetingView'
 import type { Provider, Role, RoleGroup } from './data'
 
@@ -61,6 +61,10 @@ export function App() {
     setSettingsSection(section)
     setSettings(true)
   }
+
+  const role = roleList.find((item) => item.id === roleId) ?? roleList[0]
+  const runTimers = useRef<number[]>([])
+  useEffect(() => () => runTimers.current.forEach((timer) => window.clearTimeout(timer)), [])
 
   const workspace = spaces.find((item) => item.id === wsId) ?? spaces[0]
   const conversation = workspace.conversations.find((item) => item.id === convId) ?? workspace.conversations[0]
@@ -145,10 +149,42 @@ export function App() {
     }
   }
 
+  const updateEntry = (workspaceId: string, conversationId: string, entryId: string, patch: (entry: Entry) => Entry) => {
+    setSpaces((current) => current.map((item) => item.id !== workspaceId ? item : {
+      ...item,
+      conversations: item.conversations.map((chat) => chat.id !== conversationId ? chat : {
+        ...chat,
+        entries: chat.entries.map((entry) => entry.id === entryId ? patch(entry) : entry),
+      }),
+    }))
+  }
+
+  /**
+   * 没有后端时的一次「运行」：先插入一条 running 的回复，再按节奏把过程条目推上去。
+   * 接真实 Agent 时把这里的定时器换成流式事件即可，渲染层不用改。
+   */
+  const stopRun = () => {
+    runTimers.current.forEach((timer) => window.clearTimeout(timer))
+    runTimers.current = []
+    const running = conversation?.entries.find((entry) => entry.kind === 'reply' && entry.running)
+    if (!running) return
+    updateEntry(wsId, convId, running.id, (entry) => ({
+      ...entry,
+      running: false,
+      stopped: true,
+      elapsed: Date.now() - (entry.startedAt ?? Date.now()),
+      text: entry.text || '已停止。已经跑完的步骤留在上面，可以点「已完成」展开。',
+    }))
+  }
+
   const sendMessage = (text: string) => {
     const body = text.trim()
     if (!body) return
+    // 一次只跑一个：上一条还在跑就先别叠新的，否则两条流会互相覆盖
+    if (conversation?.entries.some((entry) => entry.kind === 'reply' && entry.running)) return
+    const startedAt = Date.now()
     const now = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+    const replyId = `r-${startedAt}`
     setSpaces((current) => current.map((item) => item.id !== wsId ? item : {
       ...item,
       conversations: item.conversations.map((chat) => chat.id !== convId ? chat : {
@@ -157,15 +193,34 @@ export function App() {
         updatedAt: '刚刚',
         entries: [
           ...chat.entries,
-          { id: `u-${Date.now()}`, kind: 'user', title: '你', text: body, at: now },
-          { id: `r-${Date.now()}`, kind: 'reply', title: role.name, at: now, ms: 3200, model: role.model,
-            text: '收到。这里是壳子：真实回复会由模型流式写入，布局按长回复验证过。' },
+          { id: `u-${startedAt}`, kind: 'user', title: '你', text: body, at: now },
+          { id: replyId, kind: 'reply', title: role.name, at: now, model: role.model, text: '', running: true, startedAt, trace: [] },
         ],
       }),
     }))
     setDraft('')
+
+    runTimers.current.forEach((timer) => window.clearTimeout(timer))
+    runTimers.current = []
+    const pace = 640
+    demoTrace.forEach((item, index) => {
+      runTimers.current.push(window.setTimeout(() => {
+        updateEntry(wsId, convId, replyId, (entry) => entry.running
+          ? { ...entry, trace: [...(entry.trace ?? []), item] }
+          : entry)
+      }, pace * (index + 1)))
+    })
+    runTimers.current.push(window.setTimeout(() => {
+      updateEntry(wsId, convId, replyId, (entry) => {
+        if (!entry.running) return entry
+        const spent = Date.now() - startedAt
+        return { ...entry, running: false, elapsed: spent, ms: spent, text: demoConclusion }
+      })
+    }, pace * (demoTrace.length + 2)))
   }
-  const role = roleList.find((item) => item.id === roleId) ?? roleList[0]
+
+  const activeReply = conversation?.entries.find((entry) => entry.kind === 'reply' && entry.running)
+  const running = Boolean(activeReply)
 
   return (
     <div className={inspector && mode !== 'chat' && !settings ? 'shell with-inspector' : 'shell'}>
@@ -236,7 +291,8 @@ export function App() {
               groups={roleGroups}
               usage={roleUsage}
               draft={draft}
-              running={false}
+              running={running}
+              onStop={stopRun}
               onChangeDraft={setDraft}
               onChangeRole={setRoleId}
               onRoleUsed={(id) => setRoleUsage((current) => ({ ...current, [id]: (current[id] ?? 0) + 1 }))}

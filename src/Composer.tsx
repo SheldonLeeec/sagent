@@ -20,6 +20,7 @@ type Props = {
   onChangeRole: (roleId: string) => void
   onRoleUsed: (roleId: string) => void
   onManageRoles: () => void
+  onStop: () => void
   onChangeMode: (mode: Mode) => void
   onSend: (text: string) => void
 }
@@ -34,7 +35,7 @@ const COMMON = 5
 
 export function Composer({
   mode, workspaceId, roleId, roles, groups, usage, draft, running,
-  onChangeDraft, onChangeRole, onRoleUsed, onManageRoles, onChangeMode, onSend,
+  onChangeDraft, onChangeRole, onRoleUsed, onManageRoles, onStop, onChangeMode, onSend,
 }: Props) {
   const [roleOpen, setRoleOpen] = useState(false)
   const [library, setLibrary] = useState(false)
@@ -100,7 +101,7 @@ export function Composer({
             )}
           </div>
           <button className={running ? 'send stop' : 'send'} title={running ? '停止' : '发送'}
-            disabled={!draft.trim() && !running} onClick={() => onSend(draft)}>
+            disabled={!running && !draft.trim()} onClick={() => (running ? onStop() : onSend(draft))}>
             {running ? <Stop size={14} /> : <Send size={15} />}
           </button>
         </div>

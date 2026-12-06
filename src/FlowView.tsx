@@ -9,14 +9,13 @@ import type { Role } from './data'
 export type BlockKind = 'input' | 'agent' | 'review' | 'gate' | 'output'
 export type FlowBlock = { id: string; kind: BlockKind; roleId?: string; label: string; x: number; y: number }
 export type FlowEdge = { id: string; from: string; to: string; loop?: boolean }
-export type FlowLogEntry = { key: string; text: string; round: number; kind: BlockKind }
+export type FlowLogEntry = { key: string; text: string; kind: BlockKind }
 export type FlowState = {
   blocks: FlowBlock[]
   edges: FlowEdge[]
   zoom: number
   panX: number
   panY: number
-  rounds: number
   running: boolean
   activeIds: string[]
   doneIds: string[]
@@ -37,7 +36,7 @@ const kindMeta: Record<BlockKind, { label: string; color: string }> = {
 }
 
 export const initialFlow: FlowState = {
-  blocks: [], edges: [], zoom: 1, panX: 0, panY: 0, rounds: 3,
+  blocks: [], edges: [], zoom: 1, panX: 0, panY: 0,
   running: false, activeIds: [], doneIds: [], startId: null, log: [], progress: '',
 }
 
@@ -182,7 +181,7 @@ export function FlowView({ state, onChange, roles, onOpenLibrary }: {
       if (current.edges.some((edge) => edge.from === from && edge.to === to)) return current
       const source = current.blocks.find((block) => block.id === from)
       const target = current.blocks.find((block) => block.id === to)
-      // 往左连视为回环：运行时会被当作「下一轮」而不是下一步
+      // 往左连 = 返回上级：不是重复执行，是把结果交回上面那个节点再判断
       const loop = Boolean(source && target && target.x < source.x)
       return { ...current, edges: [...current.edges, { id: nextId('e'), from, to, loop }] }
     })
@@ -195,7 +194,7 @@ export function FlowView({ state, onChange, roles, onOpenLibrary }: {
     const edges: FlowEdge[] = links.map((link) => ({
       id: nextId('e'), from: blocks[link.from].id, to: blocks[link.to].id, loop: link.loop,
     }))
-    onChange({ ...initialFlow, zoom: state.zoom, panX: state.panX, panY: state.panY, rounds: state.rounds, blocks, edges, startId: blocks[0].id })
+    onChange({ ...initialFlow, zoom: state.zoom, panX: state.panX, panY: state.panY, blocks, edges, startId: blocks[0].id })
   }
 
   const clearTimers = () => {
@@ -210,7 +209,8 @@ export function FlowView({ state, onChange, roles, onOpenLibrary }: {
 
   /**
    * 运行：先由 flowEngine 算出「按波次排好的执行计划」，再照计划播放。
-   * 计划是纯函数，语义（等待所有入边、多条出边并行、回环按轮次重复）在 tests/flow-engine.test.mjs 里有断言。
+   * 计划是纯函数，语义（等齐所有入边、多条出边并行、返回边不当作下一步）在 tests/flow-engine.test.mjs 里有断言。
+   * 这里只跑「一遍路径」做结构预览：真正的逐级回传由 docs/ORCHESTRATION.md 的调度器负责。
    */
   const run = () => {
     if (!state.blocks.length || state.running) return
@@ -218,7 +218,8 @@ export function FlowView({ state, onChange, roles, onOpenLibrary }: {
     const current = ++token.current
     const alive = () => token.current === current
     const byId = new Map(state.blocks.map((block) => [block.id, block]))
-    const rounds = Math.max(1, state.rounds)
+    // 单次路径预览：回传/派发由调度器实现，画布不假装自己会循环
+    const rounds = 1
     const pace = 620
     const steps = planFlow(state.blocks, state.edges, rounds, state.startId ?? state.blocks[0].id)
     if (!steps.length) {
@@ -234,7 +235,7 @@ export function FlowView({ state, onChange, roles, onOpenLibrary }: {
       return `${block?.label ?? id}${suffix}`
     }
 
-    onChange((item) => ({ ...item, running: true, activeIds: [], doneIds: [], log: [], progress: `准备执行 · ${rounds} 轮` }))
+    onChange((item) => ({ ...item, running: true, activeIds: [], doneIds: [], log: [], progress: '准备执行 · 预览一次路径' }))
 
     const play = async () => {
       for (const wave of waves) {
@@ -243,13 +244,12 @@ export function FlowView({ state, onChange, roles, onOpenLibrary }: {
         onChange((item) => ({
           ...item,
           activeIds: ids,
-          progress: `第 ${wave[0].round} 轮 · ${wave.map((step) => detail(step.id)).join(' / ')}`,
+          progress: wave.map((step) => detail(step.id)).join(' / '),
           log: [
             ...item.log,
             ...wave.map((step, index) => ({
-              key: `${step.id}-${step.round}-${item.log.length + index}`,
+              key: `${step.id}-${item.log.length + index}`,
               text: detail(step.id),
-              round: step.round,
               kind: byId.get(step.id)?.kind ?? 'agent' as BlockKind,
             })),
           ],
@@ -260,7 +260,7 @@ export function FlowView({ state, onChange, roles, onOpenLibrary }: {
       }
       if (!alive()) return
       clearTimers()
-      onChange((item) => ({ ...item, running: false, activeIds: [], progress: `已跑完 ${rounds} 轮` }))
+      onChange((item) => ({ ...item, running: false, activeIds: [], progress: '预览完成' }))
     }
     void play()
   }
@@ -315,13 +315,6 @@ export function FlowView({ state, onChange, roles, onOpenLibrary }: {
             onClick={() => onChange((item) => ({ ...item, zoom: 1, panX: 0, panY: 0 }))}>{Math.round(state.zoom * 100)}%</button>
           <button className="icon-btn" onClick={() => onChange((item) => ({ ...item, zoom: Math.min(1.8, Number((item.zoom + 0.1).toFixed(2))) }))} title="放大">＋</button>
         </div>
-        <label className="flow-rounds" title="回环节点最多跑几轮，对应「有几个小任务」">
-          <span>轮次</span>
-          <select value={state.rounds} disabled={state.running}
-            onChange={(event) => onChange((item) => ({ ...item, rounds: Number(event.target.value) }))}>
-            {[1, 2, 3, 4, 5].map((value) => <option key={value} value={value}>{value}</option>)}
-          </select>
-        </label>
         <select className="flow-template" defaultValue=""
           onChange={(event) => { if (event.target.value) applyTemplate(event.target.value); event.target.value = '' }}>
           <option value="">套用模板…</option>
@@ -372,7 +365,7 @@ export function FlowView({ state, onChange, roles, onOpenLibrary }: {
                   {edge.loop && <path d={path(from, to, true)} />}
                   {!edge.loop && <path d={path(from, to)} />}
                   <circle cx={to.x} cy={to.y + blockHeight / 2} r={3} />
-                  {edge.loop && <text x={(from.x + to.x) / 2 + blockWidth / 2} y={Math.max(from.y, to.y) + blockHeight + 46} className="flow-loop-label">回环 · 下一个小任务</text>}
+                  {edge.loop && <text x={(from.x + to.x) / 2 + blockWidth / 2} y={Math.max(from.y, to.y) + blockHeight + 46} className="flow-loop-label">返回上级</text>}
                 </g>
               )
             })}
@@ -422,7 +415,7 @@ export function FlowView({ state, onChange, roles, onOpenLibrary }: {
                     <strong>{block.label}</strong>
                     <small>
                       {role ? role.name : block.kind === 'gate' ? `${gates} 路汇入` : meta.label}
-                      {loops ? ` · ↻ ${state.rounds} 轮` : ''}
+                      {loops ? ' · 返回上级' : ''}
                     </small>
                   </span>
                 </span>
@@ -443,7 +436,7 @@ export function FlowView({ state, onChange, roles, onOpenLibrary }: {
         {!state.blocks.length && (
           <div className="flow-empty">
             <strong>把右边的角色拖进来，或套用模板</strong>
-            <span>滚轮缩放，按住空白处拖动画布。链接按钮 → 点下一块形成流程；一块可连出多条形成并行；汇聚积木等齐所有上游；往左连是回环，按「轮次」重复。</span>
+            <span>滚轮缩放，按住空白处拖动画布。链接按钮 → 点下一块形成流程；一块可连出多条形成并行；汇聚积木等齐所有上游；往左连是「返回上级」，表示把结果交回上一层再判断。</span>
             <div className="flow-empty-actions">
               {[['pipeline', '部门流水线'], ['parallel', '并行检查'], ['company', '全自动交付']].map(([key, label]) => (
                 <button key={key} onClick={() => applyTemplate(key)}>{label}</button>
@@ -458,11 +451,9 @@ export function FlowView({ state, onChange, roles, onOpenLibrary }: {
       <div className="flow-log">
         {state.log.length
           ? state.log.map((entry) => (
-            <span key={entry.key} className={`log-chip ${entry.kind}`}>
-              <b>{entry.round}</b>{entry.text}
-            </span>
+            <span key={entry.key} className={`log-chip ${entry.kind}`}>{entry.text}</span>
           ))
-          : <span className="muted">运行后这里显示每一步的进度，前面的数字是轮次。</span>}
+          : <span className="muted">运行后这里显示每一步的进度。</span>}
       </div>
 
       {menu && <ContextMenu x={menu.x} y={menu.y} items={blockMenu(menu.block)} onClose={() => setMenu(null)} />}

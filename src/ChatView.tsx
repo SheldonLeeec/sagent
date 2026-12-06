@@ -1,5 +1,6 @@
-import { Copy, Pencil, Refresh, Clock, Chevron } from './icons'
-import type { Conversation, Entry } from './data'
+import { useEffect, useRef, useState } from 'react'
+import { Chevron, Copy, Pencil, Play, Refresh, Clock, Folder, Spark, Cpu } from './icons'
+import type { Conversation, Entry, TraceItem } from './data'
 
 /** 极简 Markdown：段落、### 标题、- 列表、**加粗**。真实实现会接渲染库。 */
 function Rich({ text }: { text: string }) {
@@ -27,43 +28,124 @@ function inline(text: string) {
     : <span key={index}>{part}</span>)
 }
 
-function AssistantEntry({ entry }: { entry: Entry }) {
+const fmtDuration = (ms?: number) => {
+  if (!ms || ms < 0) return '0s'
+  if (ms < 60_000) return `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)}s`
+  const minutes = Math.floor(ms / 60_000)
+  const seconds = Math.round((ms % 60_000) / 1000)
+  return `${minutes}m${seconds}s`
+}
+
+/** 运行中每 500ms 走一次表，让「已处理 19m30s」自己往上走。 */
+function useClock(active?: boolean) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!active) return
+    const timer = window.setInterval(() => setNow(Date.now()), 500)
+    return () => window.clearInterval(timer)
+  }, [active])
+  return now
+}
+
+function traceIcon(item: TraceItem) {
+  if (item.command) return <Play size={13} />
+  if (item.files?.length) return <Pencil size={13} />
+  return <Folder size={13} />
+}
+
+function TraceRow({ item, live }: { item: TraceItem; live?: boolean }) {
+  const hasMore = Boolean(item.command || item.detail || item.files?.length || item.duration)
   return (
-    <article className="entry">
+    <div className={`trace-row ${item.kind}${hasMore ? ' has-more' : ''}`} tabIndex={hasMore ? 0 : undefined}>
+      <span className="trace-icon" aria-hidden>{item.kind === 'note' ? <Spark size={13} /> : traceIcon(item)}</span>
+      <div className="trace-main">
+        <p className="trace-text">{item.text}{live && <i className="trace-live" aria-hidden />}</p>
+        {hasMore && (
+          <div className="trace-more">
+            {item.files?.map((file) => (
+              <div className="trace-file" key={file.path}>
+                <span>{file.path}</span>
+                {typeof file.additions === 'number' && file.additions > 0 && <b className="add">+{file.additions}</b>}
+                {typeof file.deletions === 'number' && file.deletions > 0 && <b className="del">−{file.deletions}</b>}
+              </div>
+            ))}
+            {item.command && (
+              <pre className="trace-cmd"><Cpu size={11} />{item.command}</pre>
+            )}
+            {item.detail && <p className="trace-detail">{item.detail}</p>}
+            {item.duration ? <span className="trace-cost">耗时 {fmtDuration(item.duration)}</span> : null}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function TraceList({ items, live }: { items: TraceItem[]; live?: boolean }) {
+  return (
+    <div className="trace">
+      {items.map((item, index) => (
+        <TraceRow key={item.id} item={item} live={live && index === items.length - 1 && item.kind === 'progress'} />
+      ))}
+    </div>
+  )
+}
+
+function AssistantEntry({ entry }: { entry: Entry }) {
+  const [open, setOpen] = useState(false)
+  const now = useClock(entry.running)
+  const elapsed = entry.running && entry.startedAt ? now - entry.startedAt : entry.elapsed ?? entry.ms
+  const trace = entry.trace ?? []
+
+  return (
+    <article className={entry.running ? 'entry running' : 'entry'}>
       <div className="assistant-heading">
         <span className="agent-avatar">{entry.title.slice(0, 1)}</span>
         <h3>{entry.title}</h3>
-        {entry.ms ? <small className="meta">已处理 {(entry.ms / 1000).toFixed(1)}s</small> : null}
+        {entry.running && <small className="meta live">已处理 {fmtDuration(elapsed)}</small>}
       </div>
 
-      <div className="assistant-body"><Rich text={entry.text} /></div>
+      {entry.running ? (
+        <>
+          {trace.length > 0 && <TraceList items={trace} live />}
+          <p className="trace-wait"><i />等待模型响应…</p>
+        </>
+      ) : (
+        <>
+          {trace.length > 0 && (
+            <button className="run-summary" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+              <span>{entry.stopped ? '已停止' : '已完成'} {fmtDuration(elapsed)}</span>
+              <Chevron size={11} className="chev" />
+            </button>
+          )}
+          {open && <TraceList items={trace} />}
+        </>
+      )}
 
-      {entry.activities?.length ? (
-        <details className="activity">
-          <summary><Chevron size={11} />{entry.activities.length} 项执行记录</summary>
-          {entry.activities.map((activity) => (
-            <div className="activity-row" key={activity.id}>
-              <span className="dot" />
-              <div>
-                <strong>{activity.title}</strong>
-                {activity.detail && <pre title={activity.detail}>{activity.detail.replace(/\s*\n\s*/g, ' · ')}</pre>}
-              </div>
-            </div>
-          ))}
-        </details>
-      ) : null}
+      {!entry.running && entry.text && <div className="assistant-body"><Rich text={entry.text} /></div>}
 
-      <div className="msg-actions">
-        <button><Copy size={12} />复制</button>
-        <button><Refresh size={12} />重新生成</button>
-        {entry.model && <span className="meta">{entry.model}</span>}
-        {entry.at && <time>{entry.at}</time>}
-      </div>
+      {!entry.running && (
+        <div className="msg-actions">
+          <button><Copy size={12} />复制</button>
+          <button><Refresh size={12} />重新生成</button>
+          {entry.model && <span className="meta">{entry.model}</span>}
+          {entry.at && <time>{entry.at}</time>}
+        </div>
+      )}
     </article>
   )
 }
 
 export function ChatView({ conversation, roleName }: { conversation: Conversation; roleName: string }) {
+  const end = useRef<HTMLDivElement>(null)
+  const last = conversation.entries[conversation.entries.length - 1]
+  const follow = `${conversation.entries.length}:${last?.id ?? ''}:${last?.trace?.length ?? 0}:${last?.running ? 1 : 0}`
+
+  // 新消息或新的过程条目出现时跟到底部，和真实对话一样
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: 'end', behavior: 'smooth' })
+  }, [follow])
+
   if (!conversation.entries.length) {
     return (
       <div className="welcome">
@@ -94,6 +176,7 @@ export function ChatView({ conversation, roleName }: { conversation: Conversatio
       ) : (
         <AssistantEntry entry={entry} key={entry.id} />
       ))}
+      <div ref={end} className="thread-end" />
     </div>
   )
 }

@@ -1,5 +1,18 @@
 export type Mode = 'chat' | 'meeting' | 'flow'
 
+export type TraceFile = { path: string; additions?: number; deletions?: number }
+
+/** 一次回复的过程条目：progress 是灰字（工具动作），note 是白字（关键节点）。 */
+export type TraceItem = {
+  id: string
+  kind: 'progress' | 'note'
+  text: string
+  detail?: string
+  command?: string
+  files?: TraceFile[]
+  duration?: number
+}
+
 export type Entry = {
   id: string
   kind: 'user' | 'reply' | 'agenda' | 'decision' | 'result' | 'handoff' | 'error'
@@ -10,6 +23,11 @@ export type Entry = {
   model?: string
   round?: number
   activities?: { id: string; title: string; detail?: string }[]
+  trace?: TraceItem[]
+  running?: boolean
+  stopped?: boolean
+  startedAt?: number
+  elapsed?: number
 }
 
 export type Conversation = {
@@ -84,9 +102,11 @@ export const workspaces: Workspace[] = [
         entries: [
           { id: 'u1', kind: 'user', title: '你', text: '看一下这个目录，给我一个重构建议，重点说清楚为什么要这么拆。', at: '17:40' },
           reply('我扫了一遍，主要问题是三处耦合：渲染层直接读数据、模式分支散落在同一份 JSX 里、状态更新没有边界。\n\n### 建议的拆分\n\n- **渲染层**：只接收 props，不碰全局状态。\n- **模式注册**：对话 / 会议室 / 工作流各自一个模块，公共部分下沉。\n- **数据层**：单一入口读写，界面不直接改状态。\n\n先拆这三处，其余问题会被一并带出来。', {
-            activities: [
-              { id: 'a1', title: '读取目录结构', detail: 'src/\n  App.tsx\n  parts/' },
-              { id: 'a2', title: '统计文件规模', detail: '38 个文件 · 约 4200 行' },
+            trace: [
+              { id: 't1', kind: 'progress', text: '读取目录结构', detail: 'src/ · 38 个文件 · 约 4200 行', duration: 1200 },
+              { id: 't2', kind: 'progress', text: '查看文件、运行校验：App.tsx', command: 'rg -n "useState\\(|setMode" src/App.tsx', duration: 2400 },
+              { id: 't3', kind: 'note', text: '渲染层直接读数据、模式分支混在一份 JSX 里、状态更新没有边界，这三处互相牵连。' },
+              { id: 't4', kind: 'progress', text: '整理重构建议', files: [{ path: 'docs/refactor.md', additions: 42, deletions: 0 }], duration: 3100 },
             ],
           }),
         ],
@@ -174,3 +194,15 @@ export const groupOfRole: Record<string, string> = {
   host: 'g-collab', architect: 'g-arch', implementer: 'g-build',
   reviewer: 'g-quality', analyst: 'g-research', writer: 'g-writing',
 }
+
+/** 演示用的一次运行：真实实现里由 Agent 流式推送，这里按固定节奏回放。 */
+export const demoTrace: TraceItem[] = [
+  { id: 'd1', kind: 'progress', text: '查看文件、运行校验：Composer.tsx', files: [{ path: 'src/Composer.tsx', additions: 18, deletions: 6 }], duration: 1800 },
+  { id: 'd2', kind: 'note', text: '先把输入区的角色选择拆成两层：常用按使用次数取前五，其余走完整的角色库。' },
+  { id: 'd3', kind: 'progress', text: '运行校验、修改：RoleLibrary.tsx', command: 'npx vite build', duration: 2600 },
+  { id: 'd4', kind: 'progress', text: '已读取 34 张图片', detail: 'clipboard/*.png · 4.2 MB', duration: 900 },
+  { id: 'd5', kind: 'progress', text: '运行 找到卡住的原因了', command: 'node --experimental-strip-types tests/flow-engine.test.mjs', duration: 1400 },
+  { id: 'd6', kind: 'note', text: '父节点等子节点、子节点又在等父节点，互相等把运行锁死了；改成只等「自己被激活」。' },
+]
+
+export const demoConclusion = '改完了：输入区「常用前五 + 其他角色…」，其余走文件夹式角色库；`npm test` 6 项断言通过，`vite build` 通过。'
