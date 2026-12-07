@@ -14,9 +14,13 @@ import type { Account } from './Accounts'
 import { WorkspaceDialog } from './WorkspaceDialog'
 import { loadJson, saveJson } from './storage'
 import { demoConclusion, demoTrace, providers as seedProviders, roles as seedRoles, seedGroups, workspaces } from './data'
-import type { Conversation, Entry, Mode } from './data'
+import type { Conversation, Entry, Mode, Workspace } from './data'
 import type { MeetingState } from './MeetingView'
 import type { Provider, Role, RoleGroup } from './data'
+
+/** 会话/工作区 id 用时间戳 + 递增，避免刷新后 seq 归零撞号。 */
+let localSeq = 0
+const uid = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${localSeq++}`
 
 const modes: { id: Mode; label: string }[] = [
   { id: 'chat', label: '对话' },
@@ -26,6 +30,19 @@ const modes: { id: Mode; label: string }[] = [
 
 const savedFlow = loadJson<Partial<FlowState>>('sagent-flow', {})
 
+/** 上次关窗/刷新时正在跑的回复：定时器已经没了，恢复成「已停止」，否则会永久占着输入区。 */
+function reviveWorkspaces(list: Workspace[]): Workspace[] {
+  return list.map((workspace) => ({
+    ...workspace,
+    conversations: workspace.conversations.map((chat) => ({
+      ...chat,
+      entries: chat.entries.map((entry) => entry.running
+        ? { ...entry, running: false, stopped: true, text: entry.text || '上次运行被中断，没有留下结论。' }
+        : entry),
+    })),
+  }))
+}
+
 export function App() {
   const [mode, setMode] = useState<Mode>('chat')
   const [wsId, setWsId] = useState('ws-main')
@@ -33,9 +50,9 @@ export function App() {
   const [roleId, setRoleId] = useState('implementer')
   const [draft, setDraft] = useState('')
   const [settings, setSettings] = useState(false)
-  const [spaces, setSpaces] = useState(() => loadJson('sagent-workspaces', workspaces))
-  const [seq, setSeq] = useState(1)
-  const [inspector, setInspector] = useState(true)
+  const [spaces, setSpaces] = useState<Workspace[]>(() => reviveWorkspaces(loadJson('sagent-workspaces', workspaces)))
+  /* 窄窗口里侧栏是抽屉，默认收起；宽屏才默认展开，免得一进来就盖住画布 */
+  const [inspector, setInspector] = useState(() => window.innerWidth > 1180)
   const [meeting, setMeeting] = useState<MeetingState>(initialMeeting)
   const [flow, setFlow] = useState<FlowState>(() => ({ ...initialFlow, ...savedFlow, running: false, activeIds: [], doneIds: [], log: [], progress: '' }))
   const [roleList, setRoleList] = useState<Role[]>(() => loadJson('sagent-roles', seedRoles))
@@ -47,6 +64,8 @@ export function App() {
   const [accountId, setAccountId] = useState<string | null>(() => loadActiveAccount(loadAccounts()))
   const [accountDialog, setAccountDialog] = useState(false)
   const [wsDialog, setWsDialog] = useState(false)
+  const [confirm, setConfirm] = useState<{ title: string; body: string; label: string; run: () => void } | null>(null)
+  const [composerFocus, setComposerFocus] = useState(0)
   const [roleUsage, setRoleUsage] = useState<Record<string, number>>(() => loadJson('sagent-role-usage', {
     implementer: 24, architect: 18, reviewer: 12, analyst: 9, writer: 6, host: 4,
   }))
@@ -76,9 +95,9 @@ export function App() {
   }
 
   const role = roleList.find((item) => item.id === roleId) ?? roleList[0]
-  const runTimers = useRef<number[]>([])
+  const runTimers = useRef<Map<string, number[]>>(new Map())
   const flowHistory = useRef<FlowState[]>([])
-  useEffect(() => () => runTimers.current.forEach((timer) => window.clearTimeout(timer)), [])
+  useEffect(() => () => runTimers.current.forEach((list) => list.forEach((timer) => window.clearTimeout(timer))), [])
 
   const workspace = spaces.find((item) => item.id === wsId) ?? spaces[0]
   const blank: Conversation = { id: 'blank', title: '新对话', updatedAt: '', role: roleId, entries: [] }
@@ -105,10 +124,10 @@ export function App() {
   }
 
   const addConversation = (workspaceId: string) => {
-    const id = `new-${seq}`
-    setSeq((value) => value + 1)
+    const id = uid('c')
+    const created: Conversation = { id, title: '新对话', updatedAt: '刚刚', role: roleId, entries: [] }
     setSpaces((current) => current.map((item) => item.id === workspaceId
-      ? { ...item, conversations: [{ id, title: '新对话', updatedAt: '刚刚', role: roleId, entries: [] }, ...item.conversations] }
+      ? { ...item, conversations: [created, ...item.conversations] }
       : item))
     setWsId(workspaceId)
     setConvId(id)
@@ -116,12 +135,38 @@ export function App() {
   }
 
   const addWorkspace = (name: string, directory: string) => {
-    const id = `ws-${Date.now().toString(36)}`
-    setSpaces((current) => [...current, { id, name, directory, fullAccess: false, conversations: [] }])
+    const id = uid('ws')
+    const conversationId = uid('c')
+    setSpaces((current) => [...current, {
+      id, name, directory, fullAccess: false,
+      conversations: [{ id: conversationId, title: '新对话', updatedAt: '刚刚', role: roleId, entries: [] }],
+    }])
     setWsId(id)
-    setConvId('')
+    setConvId(conversationId)
     setWsDialog(false)
     setMode('chat')
+  }
+
+  /** 右键「分组」：把会话挪到目标工作区，而不是只跳过去。 */
+  const moveConversation = (conversationId: string, targetWorkspaceId: string) => {
+    setSpaces((current) => {
+      const source = current.find((item) => item.conversations.some((chat) => chat.id === conversationId))
+      const target = current.find((item) => item.id === targetWorkspaceId)
+      if (!source || !target || source.id === target.id) return current
+      const moving = source.conversations.find((chat) => chat.id === conversationId)!
+      return current.map((item) => {
+        if (item.id === source.id) return { ...item, conversations: item.conversations.filter((chat) => chat.id !== conversationId) }
+        if (item.id === target.id) return { ...item, conversations: [moving, ...item.conversations] }
+        return item
+      })
+    })
+    setWsId(targetWorkspaceId)
+    setConvId(conversationId)
+    setMode('chat')
+  }
+
+  const toggleAccess = (workspaceId: string) => {
+    setSpaces((current) => current.map((item) => item.id === workspaceId ? { ...item, fullAccess: !item.fullAccess } : item))
   }
 
   const addFlowBlock = (roleId: string) => {
@@ -171,14 +216,30 @@ export function App() {
   }
 
   const deleteWorkspace = (workspaceId: string) => {
-    setSpaces((current) => {
-      const left = current.filter((item) => item.id !== workspaceId)
-      if (!left.length) return current
-      if (workspaceId === wsId) {
-        setWsId(left[0].id)
-        setConvId(left[0].conversations[0]?.id ?? '')
-      }
-      return left
+    if (spaces.length <= 1) return
+    const target = spaces.find((item) => item.id === workspaceId)
+    target?.conversations.forEach((chat) => chat.entries.forEach((entry) => {
+      runTimers.current.get(entry.id)?.forEach((timer) => window.clearTimeout(timer))
+      runTimers.current.delete(entry.id)
+    }))
+    const left = spaces.filter((item) => item.id !== workspaceId)
+    setSpaces(left)
+    if (workspaceId === wsId) {
+      setWsId(left[0].id)
+      setConvId(left[0].conversations[0]?.id ?? '')
+      setMode('chat')
+    }
+  }
+
+  const askDeleteWorkspace = (workspaceId: string) => {
+    const target = spaces.find((item) => item.id === workspaceId)
+    if (!target) return
+    if (spaces.length <= 1) { setConfirm({ title: '不能移除最后一个工作区', body: '至少要保留一个工作区，可以先新建再移除。', label: '知道了', run: () => {} }); return }
+    setConfirm({
+      title: '移除工作区',
+      body: `「${target.name}」下的 ${target.conversations.length} 个会话会一起从本机删除，无法恢复。`,
+      label: '移除',
+      run: () => deleteWorkspace(workspaceId),
     })
   }
 
@@ -200,6 +261,11 @@ export function App() {
   }
 
   const deleteConversation = (conversationId: string) => {
+    const target = spaces.flatMap((item) => item.conversations).find((chat) => chat.id === conversationId)
+    target?.entries.forEach((entry) => {
+      runTimers.current.get(entry.id)?.forEach((timer) => window.clearTimeout(timer))
+      runTimers.current.delete(entry.id)
+    })
     setSpaces((current) => current.map((item) => ({
       ...item,
       conversations: item.conversations.filter((chat) => chat.id !== conversationId),
@@ -208,6 +274,17 @@ export function App() {
       const left = workspace.conversations.filter((chat) => chat.id !== conversationId)
       setConvId(left[0]?.id ?? '')
     }
+  }
+
+  const askDeleteConversation = (conversationId: string) => {
+    const target = spaces.flatMap((item) => item.conversations).find((chat) => chat.id === conversationId)
+    if (!target) return
+    setConfirm({
+      title: '删除任务',
+      body: `「${target.title}」的对话记录会从本机删除，无法恢复。`,
+      label: '删除',
+      run: () => deleteConversation(conversationId),
+    })
   }
 
   const updateEntry = (workspaceId: string, conversationId: string, entryId: string, patch: (entry: Entry) => Entry) => {
@@ -222,36 +299,38 @@ export function App() {
 
   /** 演示运行：接真实 Agent 时把定时器换成流式事件，渲染层不用改。 */
   const startDemoRun = (workspaceId: string, conversationId: string, entryId: string, startedAt: number) => {
-    runTimers.current.forEach((timer) => window.clearTimeout(timer))
-    runTimers.current = []
+    /* 按回复条目各自记时：在 A 会话跑着时去 B 发消息，不会把 A 的进度掐断 */
+    const list: number[] = []
+    runTimers.current.set(entryId, list)
     const pace = 640
     demoTrace.forEach((item, index) => {
-      runTimers.current.push(window.setTimeout(() => {
+      list.push(window.setTimeout(() => {
         updateEntry(workspaceId, conversationId, entryId, (entry) => entry.running
           ? { ...entry, trace: [...(entry.trace ?? []), item] }
           : entry)
       }, pace * (index + 1)))
     })
-    runTimers.current.push(window.setTimeout(() => {
+    list.push(window.setTimeout(() => {
       updateEntry(workspaceId, conversationId, entryId, (entry) => {
         if (!entry.running) return entry
         const spent = Date.now() - startedAt
         return { ...entry, running: false, elapsed: spent, ms: spent, text: demoConclusion }
       })
+      runTimers.current.delete(entryId)
     }, pace * (demoTrace.length + 2)))
   }
 
   const stopRun = () => {
-    runTimers.current.forEach((timer) => window.clearTimeout(timer))
-    runTimers.current = []
     const current = conversation.entries.find((entry) => entry.kind === 'reply' && entry.running)
     if (!current) return
+    runTimers.current.get(current.id)?.forEach((timer) => window.clearTimeout(timer))
+    runTimers.current.delete(current.id)
     updateEntry(wsId, convId, current.id, (entry) => ({
       ...entry,
       running: false,
       stopped: true,
       elapsed: Date.now() - (entry.startedAt ?? Date.now()),
-      text: entry.text || '已停止。已经跑完的步骤留在上面，可以点「已完成」展开。',
+      text: entry.text || '已停止。已经跑完的步骤留在上面。',
     }))
   }
 
@@ -281,6 +360,7 @@ export function App() {
     }))
     setDraft(text)
     setMode('chat')
+    setComposerFocus((value) => value + 1)
   }
 
   const sendMessage = (text: string) => {
@@ -299,21 +379,24 @@ export function App() {
     const startedAt = Date.now()
     const at = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
     const replyId = `r-${startedAt}`
+    /* 空工作区/没有会话时，第一条消息顺手把会话建出来，不能把文字吞掉 */
+    const targetId = conversation.id === 'blank' ? uid('c') : conversation.id
+    const userEntry: Entry = { id: `u-${startedAt}`, kind: 'user', title: '你', text: body, at }
+    const replyEntry: Entry = { id: replyId, kind: 'reply', title: role.name, at, model: role.model, text: '', running: true, startedAt, trace: [] }
     setSpaces((current) => current.map((item) => item.id !== wsId ? item : {
       ...item,
-      conversations: item.conversations.map((chat) => chat.id !== convId ? chat : {
-        ...chat,
-        title: chat.title === '新对话' ? body.slice(0, 24) : chat.title,
-        updatedAt: '刚刚',
-        entries: [
-          ...chat.entries,
-          { id: `u-${startedAt}`, kind: 'user', title: '你', text: body, at },
-          { id: replyId, kind: 'reply', title: role.name, at, model: role.model, text: '', running: true, startedAt, trace: [] },
-        ],
-      }),
+      conversations: item.conversations.some((chat) => chat.id === targetId)
+        ? item.conversations.map((chat) => chat.id !== targetId ? chat : {
+          ...chat,
+          title: chat.title === '新对话' ? body.slice(0, 24) : chat.title,
+          updatedAt: '刚刚',
+          entries: [...chat.entries, userEntry, replyEntry],
+        })
+        : [{ id: targetId, title: body.slice(0, 24), updatedAt: '刚刚', role: roleId, entries: [userEntry, replyEntry] }, ...item.conversations],
     }))
+    if (targetId !== convId) setConvId(targetId)
     setDraft('')
-    startDemoRun(wsId, convId, replyId, startedAt)
+    startDemoRun(wsId, targetId, replyId, startedAt)
   }
 
   /* Ctrl/Cmd + , 打开设置；工作流里 Ctrl/Cmd + Z 撤销 */
@@ -348,11 +431,12 @@ export function App() {
         onNewConversation={addConversation}
         onNewWorkspace={() => setWsDialog(true)}
         onRenameConversation={renameConversation}
-        onDeleteConversation={deleteConversation}
+        onDeleteConversation={askDeleteConversation}
         onPinConversation={pinConversation}
         onPinWorkspace={pinWorkspace}
         onRenameWorkspace={renameWorkspace}
-        onDeleteWorkspace={deleteWorkspace}
+        onDeleteWorkspace={askDeleteWorkspace}
+        onMoveConversation={moveConversation}
         onOpenSettings={() => openSettings('account')}
         onOpenAppearance={() => openSettings('appearance')}
         onCheckUpdate={() => openSettings('update')}
@@ -386,10 +470,12 @@ export function App() {
         {settings ? (
           <SettingsView key={settingsSection} initialSection={settingsSection}
             onClose={() => setSettings(false)} theme={theme} onTheme={setTheme}
-            account={account} accounts={accounts}
+            account={account} accounts={accounts} workspace={workspace}
             onSwitchAccount={() => setAccountDialog(true)}
             onSignOut={() => { setAccountId(null); setAccountDialog(true) }}
+            onToggleAccess={() => toggleAccess(wsId)}
             roles={roleList} onPatchRole={(id, patch) => setRoleList((current) => current.map((item) => item.id === id ? { ...item, ...patch } : item))}
+            onAddRole={(role) => setRoleList((current) => [...current, role])}
             providers={providerList} onChangeProviders={setProviderList}
             groups={roleGroups} onChangeGroups={setRoleGroups} />
         ) : (
@@ -400,7 +486,7 @@ export function App() {
                   onRegenerate={regenerate}
                   onEditUser={editUserEntry}
                   onRewind={rewindTo}
-                  onPickSample={setDraft} />
+                  onPickSample={(text) => { setDraft(text); setComposerFocus((value) => value + 1) }} />
               )}
               {mode === 'meeting' && <MeetingView state={meeting} onChange={setMeeting} roles={roleList} />}
               {mode === 'flow' && (
@@ -411,17 +497,19 @@ export function App() {
             </div>
             <Composer
               mode={mode}
-              workspaceId={wsId}
+              workspace={workspace}
               roleId={roleId}
               roles={roleList}
               groups={roleGroups}
               usage={roleUsage}
               draft={draft}
               running={mode === 'chat' && running}
+              focusSignal={composerFocus}
               sendHint={mode === 'flow' ? '工作流用上方的「启动」和模板，输入区不参与' : undefined}
               onStop={stopRun}
               onChangeDraft={setDraft}
               onChangeRole={changeRole}
+              onToggleAccess={() => toggleAccess(wsId)}
               onRoleUsed={(id) => setRoleUsage((current) => ({ ...current, [id]: (current[id] ?? 0) + 1 }))}
               onManageRoles={() => openSettings('roles')}
               onChangeMode={setMode}
@@ -444,6 +532,25 @@ export function App() {
       )}
 
       {wsDialog && <WorkspaceDialog onClose={() => setWsDialog(false)} onCreate={addWorkspace} />}
+
+      {confirm && (
+        <div className="modal-wrap" onClick={() => setConfirm(null)}>
+          <div className="modal confirm-modal" onClick={(event) => event.stopPropagation()}>
+            <header>
+              <h2>{confirm.title}</h2>
+              <button className="icon-btn" onClick={() => setConfirm(null)} title="关闭">×</button>
+            </header>
+            <div className="confirm-body">
+              <p>{confirm.body}</p>
+              <div className="inline-actions">
+                <button onClick={() => setConfirm(null)}>取消</button>
+                <button className={confirm.label === '知道了' ? 'primary' : 'danger'}
+                  onClick={() => { confirm.run(); setConfirm(null) }}>{confirm.label}</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {inspector && !settings && mode === 'meeting' && (
         <aside className="inspector">

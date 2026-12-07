@@ -22,10 +22,12 @@ function Rich({ text }: { text: string }) {
 }
 
 function inline(text: string) {
-  const parts = text.split(/(\*\*[^*]+\*\*)/g)
-  return parts.map((part, index) => part.startsWith('**') && part.endsWith('**')
-    ? <strong key={index}>{part.slice(2, -2)}</strong>
-    : <span key={index}>{part}</span>)
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g)
+  return parts.map((part, index) => {
+    if (part.startsWith('**') && part.endsWith('**')) return <strong key={index}>{part.slice(2, -2)}</strong>
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) return <code key={index}>{part.slice(1, -1)}</code>
+    return <span key={index}>{part}</span>
+  })
 }
 
 const fmtDuration = (ms?: number) => {
@@ -228,6 +230,12 @@ export function ChatView({ conversation, roleName, onRegenerate, onEditUser, onR
   const end = useRef<HTMLDivElement>(null)
   const last = conversation.entries[conversation.entries.length - 1]
   const follow = `${conversation.entries.length}:${last?.id ?? ''}:${last?.trace?.length ?? 0}:${last?.running ? 1 : 0}`
+  const lastUser = [...conversation.entries].reverse().find((entry) => entry.kind === 'user')?.id
+
+  /* 刚发出新消息/回退时一定跟到底：流式更新才需要「不抢滚动」 */
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: 'end', behavior: 'smooth' })
+  }, [lastUser])
 
   // 只有贴着底部时才跟随，用户翻历史时不会被拽回去
   useEffect(() => {

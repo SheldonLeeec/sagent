@@ -21,7 +21,7 @@ export function RolePalette({ roles, groups, onAdd, onCollapse }: {
   })
 
   const childrenOf = (parentId: string | null) => groups.filter((group) => group.parentId === parentId)
-  const rolesIn = (groupId: string) => roles.filter((role) => (groupOfRole[role.id] ?? '') === groupId)
+  const rolesIn = (groupId: string) => roles.filter((role) => (role.groupId ?? groupOfRole[role.id] ?? '') === groupId)
 
   const renderGroup = (group: RoleGroup, depth: number): React.ReactNode => {
     const kids = childrenOf(group.id)

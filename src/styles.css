@@ -320,7 +320,7 @@ label { display: grid; gap: 5px; color: var(--text); font-size: 12px; }
 .segmented button { min-height: 24px; padding: 0 10px; border: 0; border-radius: 7px; font-size: 12px; color: var(--muted-2); }
 .segmented button.on { background: var(--row-on); color: var(--text); }
 
-.stage-body { min-height: 0; overflow: auto; padding: 18px 18px 8px; scroll-padding-block-end: 132px; }
+.stage-body { min-height: 0; overflow: auto; padding: 18px 18px 8px; scroll-padding-block-end: 12px; }
 .thread { width: min(100%, 760px); margin-inline: auto; display: grid; gap: 2px; }
 
 .entry { padding: 10px 0; }
@@ -925,7 +925,7 @@ label { display: grid; gap: 5px; color: var(--text); font-size: 12px; }
 .flow-empty span { font-size: 11.5px; max-width: 320px; line-height: 1.7; }
 
 .flow-block {
-  position: absolute; width: 178px; height: 62px; padding: 8px 10px 8px 12px;
+  position: absolute; width: 186px; height: 64px; padding: 8px 10px 8px 12px;
   display: flex; align-items: center; gap: 8px; cursor: grab;
   border: 1px solid var(--line-strong); border-inline-start: 4px solid #57a6e0;
   border-radius: 10px; background: var(--card); box-shadow: 0 6px 18px #0006;
@@ -999,7 +999,7 @@ label { display: grid; gap: 5px; color: var(--text); font-size: 12px; }
 .block-btn.link.on { opacity: 1; color: var(--accent); border-color: var(--accent); background: var(--accent-dim); }
 
 /* 工作流缩放层 */
-.flow-stage { position: absolute; inset: 0; transform-origin: 0 0; will-change: transform; }
+.flow-stage { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
 .flow-zoom { display: inline-flex; align-items: center; gap: 4px; padding: 0 4px; border: 1px solid var(--line); border-radius: 8px; }
 .flow-zoom span { color: var(--muted-2); font-size: 11px; min-width: 34px; text-align: center; font-variant-numeric: tabular-nums; }
 .flow-zoom .icon-btn { min-width: 22px; min-height: 22px; border: 0; }
@@ -1358,3 +1358,113 @@ label { display: grid; gap: 5px; color: var(--text); font-size: 12px; }
 }
 
 .stage-path { cursor: default; }
+
+/* ---------- 走查修复：重命名、确认、代码、滚动条 ---------- */
+.leaf-input {
+  flex: 1; min-width: 0; min-height: 24px; height: 24px; margin: 2px;
+  padding: 0 7px; border-radius: 7px; font-size: 12.5px;
+  border: 1px solid var(--accent); background: var(--bg); color: var(--text);
+}
+.ws-toggle .leaf-input { height: 22px; min-height: 22px; }
+::-webkit-scrollbar-corner { background: transparent; }
+
+.assistant-body code, .bubble code {
+  padding: 1px 5px; border-radius: 5px; background: var(--code);
+  border: 1px solid var(--line); font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.confirm-modal { width: min(420px, 92vw); }
+.confirm-body { display: grid; gap: 14px; padding: 16px 18px 18px; }
+.confirm-body p { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.75; }
+.confirm-body .inline-actions { justify-content: flex-end; margin: 0; }
+
+/* ---------- 走查修复：设置面板在窄窗口下的排布 ---------- */
+.profile-ident { display: grid; gap: 1px; min-width: 0; }
+.profile-ident strong, .profile-ident span {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.profile-card button { flex: none; white-space: nowrap; }
+
+@media (max-width: 1280px) {
+  .roles-panel { grid-template-columns: minmax(0, 1fr); }
+  .roles-tree {
+    max-height: 240px; border-inline-end: 0;
+    border-bottom: 1px solid var(--line);
+  }
+}
+
+@media (max-width: 980px) {
+  .settings { grid-template-columns: 148px minmax(0, 1fr); }
+  .settings-pane { padding: 18px 16px 32px; }
+}
+
+/* ---------- 走查修复：工作流工具条与日志 ---------- */
+.flow-toolbar { flex-wrap: wrap; }
+.flow-toolbar > button,
+.flow-toolbar > .flow-zoom,
+.flow-toolbar > .flow-template { flex: none; white-space: nowrap; }
+.flow-count { white-space: nowrap; }
+.flow-toolbar .icon-btn { margin-inline-start: 0; }
+.flow-toolbar > button:last-child { margin-inline-start: auto; }
+.flow-canvas-wrap { min-height: 200px; }
+
+/* ---------- 走查修复：窄窗口把侧栏面板改成抽屉，而不是直接隐藏 ---------- */
+@media (max-width: 1180px) {
+  .inspector {
+    position: fixed; top: 0; right: 0; bottom: 0; z-index: 72;
+    width: min(340px, 86vw); display: block;
+    background: var(--panel); border-inline-start: 1px solid var(--line-strong);
+    box-shadow: -18px 0 40px #0009; padding: 12px;
+  }
+}
+
+/* ---------- 长链、过渡与无障碍 ---------- */
+.flow-fit {
+  flex: none; white-space: nowrap; min-height: 26px; padding: 0 9px;
+  border-radius: 8px; font-size: 11.5px;
+}
+.flow-fit:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+
+/* 连线与积木的亮起不硬切 */
+.flow-path path { transition: stroke .26s ease, stroke-width .26s ease; }
+.flow-path circle { transition: fill .26s ease; }
+.flow-block { transition: box-shadow .2s ease, border-color .25s ease, opacity .25s ease, transform .12s ease; }
+
+/* 席位增减时平滑挪位，不再瞬移 */
+.seat-card {
+  transition: left .34s cubic-bezier(.22,.7,.3,1), top .34s cubic-bezier(.22,.7,.3,1),
+    transform .2s ease, opacity .2s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ---------- 长文本：一律截断，不撑破布局 ---------- */
+.seat-label { max-width: 96px; overflow: hidden; text-overflow: ellipsis; }
+.palette-text strong, .palette-text small {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.lib-role-name, .role-option-name {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.composer-bar > .chip { max-width: 132px; overflow: hidden; }
+.role-picker { min-width: 0; }
+.role-chip { min-width: 0; max-width: 100%; }
+.role-chip-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.checkpoint-name, .stage-heading h1 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 长名称：侧栏分组、角色树、设置导航、路径 */
+.ws-toggle { min-width: 0; }
+.ws-toggle span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-toggle .pin-mark { flex: none; }
+.tree-name { min-width: 0; }
+.tree-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.settings-nav button { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stage-path { max-width: min(46vw, 320px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

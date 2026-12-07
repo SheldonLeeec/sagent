@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { ArrowLeft, Check, Chevron, Cpu, Folder, More, Pencil, Plus, Refresh, Shield, Trash, Users, Wand } from './icons'
 import { ContextMenu } from './ContextMenu'
 import type { MenuItem } from './ContextMenu'
-import type { Provider, Role, RoleGroup } from './data'
+import type { Provider, Role, RoleGroup, Workspace } from './data'
 import { RoleAvatar } from './RoleAvatar'
 import type { Account } from './Accounts'
 
@@ -17,12 +17,13 @@ const navItems: { id: Section; label: string }[] = [
   { id: 'about', label: '关于' },
 ]
 
-export function SettingsView({ onClose, initialSection = 'account', theme, onTheme, roles, onPatchRole, providers, onChangeProviders, groups, onChangeGroups, account, accounts, onSwitchAccount, onSignOut }: {
+export function SettingsView({ onClose, initialSection = 'account', theme, onTheme, roles, onPatchRole, onAddRole, providers, onChangeProviders, groups, onChangeGroups, account, accounts, workspace, onSwitchAccount, onSignOut, onToggleAccess }: {
   onClose: () => void
   theme: string
   onTheme: (theme: string) => void
   roles: Role[]
   onPatchRole: (id: string, patch: Partial<Role>) => void
+  onAddRole: (role: Role) => void
   providers: Provider[]
   onChangeProviders: (next: Provider[]) => void
   groups: RoleGroup[]
@@ -30,8 +31,10 @@ export function SettingsView({ onClose, initialSection = 'account', theme, onThe
   initialSection?: SettingsSection
   account: Account | null
   accounts: Account[]
+  workspace: Workspace
   onSwitchAccount: () => void
   onSignOut: () => void
+  onToggleAccess: () => void
 }) {
   const [section, setSection] = useState<Section>(initialSection)
   return (
@@ -48,10 +51,10 @@ export function SettingsView({ onClose, initialSection = 'account', theme, onThe
 
       <div className="settings-pane">
         {section === 'account' && (
-          <AccountPane account={account} accounts={accounts} onEditRoles={() => setSection('roles')}
-            onSwitchAccount={onSwitchAccount} onSignOut={onSignOut} />
+          <AccountPane account={account} accounts={accounts} workspace={workspace} onEditRoles={() => setSection('roles')}
+            onSwitchAccount={onSwitchAccount} onSignOut={onSignOut} onToggleAccess={onToggleAccess} />
         )}
-        {section === 'roles' && <RolesPane roles={roles} onPatchRole={onPatchRole} providers={providers} groups={groups} onChangeGroups={onChangeGroups} />}
+        {section === 'roles' && <RolesPane roles={roles} onPatchRole={onPatchRole} onAddRole={onAddRole} providers={providers} groups={groups} onChangeGroups={onChangeGroups} />}
         {section === 'api' && <ApiPane providers={providers} onChange={onChangeProviders} />}
         {section === 'appearance' && <AppearancePane theme={theme} onTheme={onTheme} />}
         {section === 'update' && <UpdatePane />}
@@ -61,21 +64,23 @@ export function SettingsView({ onClose, initialSection = 'account', theme, onThe
   )
 }
 
-function AccountPane({ account, accounts, onEditRoles, onSwitchAccount, onSignOut }: {
+function AccountPane({ account, accounts, workspace, onEditRoles, onSwitchAccount, onSignOut, onToggleAccess }: {
   account: Account | null
   accounts: Account[]
+  workspace: Workspace
   onEditRoles: () => void
   onSwitchAccount: () => void
   onSignOut: () => void
+  onToggleAccess: () => void
 }) {
-  const [fullAccess, setFullAccess] = useState(true)
   const [notice, setNotice] = useState('')
+  const fullAccess = workspace.fullAccess
   return (
     <>
       <header><h3>账户与工作区</h3><p>账户只保存在本机；当前角色决定谁在回答你，工作区决定它能碰哪些文件。</p></header>
       <div className="profile-card">
         <RoleAvatar value={account?.avatar} name={account?.name ?? '未登录'} size={30} />
-        <div>
+        <div className="profile-ident">
           <strong>{account?.name ?? '未登录'}</strong>
           <span>{account ? `${account.email} · ${account.plan}` : '本机还没有账户'}</span>
         </div>
@@ -86,9 +91,9 @@ function AccountPane({ account, accounts, onEditRoles, onSwitchAccount, onSignOu
         {account && <button onClick={onSignOut}><Shield size={13} />退出登录</button>}
       </div>
       <div className="kv">
-        <div className="kv-row"><span>工作区</span><strong>sagent</strong></div>
-        <div className="kv-row"><span>目录</span><strong>D:\Apps\sagent</strong></div>
-        <div className="kv-row"><span>本机数据</span><strong>%APPDATA%\Sagent</strong></div>
+        <div className="kv-row"><span>工作区</span><strong>{workspace.name}</strong></div>
+        <div className="kv-row"><span>目录</span><strong>{workspace.directory || '尚未选择'}</strong></div>
+        <div className="kv-row"><span>本机数据</span><strong>浏览器 localStorage</strong></div>
         <div className="kv-row"><span>文件权限</span><strong>{fullAccess ? '完全访问' : '只读'}</strong></div>
       </div>
       {notice && <p className="settings-notice">{notice}</p>}
@@ -97,7 +102,7 @@ function AccountPane({ account, accounts, onEditRoles, onSwitchAccount, onSignOu
           <Folder size={13} />打开文件夹
         </button>
         <button className={fullAccess ? 'on' : ''} aria-pressed={fullAccess}
-          onClick={() => { setFullAccess((value) => !value); setNotice(fullAccess ? '已切到只读：Agent 只能读文件' : '已开启完全访问：Agent 可以在工作区写入') }}>
+          onClick={() => { onToggleAccess(); setNotice(fullAccess ? '已切到只读：Agent 只能读文件' : '已开启完全访问：Agent 可以在工作区写入') }}>
           <Shield size={13} />{fullAccess ? '完全访问' : '只读'}
         </button>
       </div>
@@ -124,10 +129,11 @@ const membersOfRoles = (source: Role[]): Member[] => source.map((role) => ({
   id: role.id,
   name: role.name,
   description: role.description,
-  useCases: '',
-  groupId: groupOfRole[role.id] ?? 'g-dev',
+  useCases: role.useCases ?? '',
+  groupId: role.groupId ?? groupOfRole[role.id] ?? 'g-dev',
   model: role.model,
   avatar: role.avatar ?? role.name.slice(0, 1),
+  provider: role.provider,
 }))
 
 let seq = 0
@@ -152,15 +158,13 @@ function polish(name: string, text: string) {
   return `${head}${sentences}。遇到信息不足时先说明假设，再给结论。`
 }
 
-function RolesPane({ roles, onPatchRole, providers, groups, onChangeGroups }: {
-  roles: Role[]; onPatchRole: (id: string, patch: Partial<Role>) => void; providers: Provider[]
+function RolesPane({ roles, onPatchRole, onAddRole, providers, groups, onChangeGroups }: {
+  roles: Role[]; onPatchRole: (id: string, patch: Partial<Role>) => void; onAddRole: (role: Role) => void; providers: Provider[]
   groups: RoleGroup[]; onChangeGroups: (next: RoleGroup[]) => void
 }) {
   const setGroups = (next: RoleGroup[] | ((current: RoleGroup[]) => RoleGroup[])) =>
     onChangeGroups(typeof next === 'function' ? next(groups) : next)
-  const [extra, setExtra] = useState<Member[]>([])
-  const [patched, setPatched] = useState<Record<string, Partial<Member>>>({})
-  const members: Member[] = [...membersOfRoles(roles).map((member) => ({ ...member, ...patched[member.id] })), ...extra]
+  const members: Member[] = membersOfRoles(roles)
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const [selectedGroup, setSelectedGroup] = useState<string | null>(null)
   const [selectedMember, setSelectedMember] = useState<string | null>('implementer')
@@ -169,6 +173,7 @@ function RolesPane({ roles, onPatchRole, providers, groups, onChangeGroups }: {
   const [renaming, setRenaming] = useState<string | null>(null)
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null)
   const [polishing, setPolishing] = useState(false)
+  const [notice, setNotice] = useState('')
 
   const childrenOf = (parentId: string | null) => groups.filter((group) => group.parentId === parentId)
   const membersOf = (groupId: string) => members.filter((member) => member.groupId === groupId)
@@ -203,7 +208,8 @@ function RolesPane({ roles, onPatchRole, providers, groups, onChangeGroups }: {
   const removeGroup = (id: string) => {
     const hasChildren = groups.some((group) => group.parentId === id)
     const hasMembers = members.some((member) => member.groupId === id)
-    if (hasChildren || hasMembers) { window.alert('分组里还有内容，先移走再删除。'); return }
+    if (hasChildren || hasMembers) { setNotice('分组里还有角色或子分组，先移走再删除。'); return }
+    setNotice('')
     setGroups((current) => current.filter((group) => group.id !== id))
     if (selectedGroup === id) setSelectedGroup(null)
   }
@@ -217,11 +223,18 @@ function RolesPane({ roles, onPatchRole, providers, groups, onChangeGroups }: {
     if (!draft || !draft.name.trim()) return
     const exists = roles.some((role) => role.id === draft.id)
     if (exists) {
-      setPatched((current) => ({ ...current, [draft.id]: draft }))
-      onPatchRole(draft.id, { name: draft.name, description: draft.description, model: draft.model, avatar: draft.avatar })
+      onPatchRole(draft.id, {
+        name: draft.name, description: draft.description, model: draft.model,
+        avatar: draft.avatar, useCases: draft.useCases, groupId: draft.groupId, provider: draft.provider,
+      })
     } else {
-      setExtra((current) => [...current, draft])
+      onAddRole({
+        id: draft.id, name: draft.name, category: '自定义', description: draft.description,
+        model: draft.model, avatar: draft.avatar, groupId: draft.groupId,
+        useCases: draft.useCases, provider: draft.provider,
+      })
     }
+    setSelectedMember(draft.id)
     setCollapsed((current) => {
       const next = new Set(current)
       next.delete(draft.groupId)
@@ -327,6 +340,7 @@ function RolesPane({ roles, onPatchRole, providers, groups, onChangeGroups }: {
   return (
     <>
       <header><h3>角色与 API</h3><p>共 {members.length} 个角色，{groups.length} 个分组。分组可以一层套一层，像文件夹一样。</p></header>
+      {notice && <p className="settings-notice">{notice}</p>}
 
       <div className="roles-panel">
         <div className="roles-tree">

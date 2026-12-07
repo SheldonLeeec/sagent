@@ -120,6 +120,36 @@ export function FlowView({ state, onChange, roles, canUndo, onUndo, onOpenLibrar
 
   const roleOf = (id?: string) => roles.find((role) => role.id === id)
 
+  /* 画布内容尺寸：积木能画多远，stage 就多大，否则长链会被裁掉 */
+  const content = (() => {
+    let w = 320
+    let h = 240
+    for (const block of state.blocks) {
+      w = Math.max(w, block.x + blockWidth + 48)
+      h = Math.max(h, block.y + blockHeight + (state.edges.some((edge) => edge.loop) ? 96 : 56))
+    }
+    return { w, h }
+  })()
+
+  /** 把全部积木缩放到可视区（长链也能一眼看全） */
+  const fitTo = (blocks: FlowBlock[]) => {
+    const rect = canvas.current?.getBoundingClientRect()
+    if (!rect || !blocks.length) return null
+    const w = Math.max(...blocks.map((block) => block.x + blockWidth)) + 28
+    const h = Math.max(...blocks.map((block) => block.y + blockHeight)) + 96
+    const zoom = Math.min(1, Math.max(0.15, Math.min((rect.width - 28) / w, (rect.height - 28) / h)))
+    return {
+      zoom: Number(zoom.toFixed(3)),
+      panX: Math.round(Math.max(0, (rect.width - w * zoom) / 2)),
+      panY: Math.round(Math.max(0, (rect.height - h * zoom) / 2)),
+    }
+  }
+
+  const fit = () => {
+    const next = fitTo(state.blocks)
+    if (next) onChange((item) => ({ ...item, ...next }))
+  }
+
   const toLocal = (clientX: number, clientY: number) => {
     const rect = canvas.current?.getBoundingClientRect()
     if (!rect) return { x: 0, y: 0 }
@@ -137,7 +167,7 @@ export function FlowView({ state, onChange, roles, canUndo, onUndo, onOpenLibrar
       const py = event.clientY - rect.top
       const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12
       onChange((current) => {
-        const zoom = Math.min(1.8, Math.max(0.4, Number((current.zoom * factor).toFixed(3))))
+        const zoom = Math.min(1.8, Math.max(0.15, Number((current.zoom * factor).toFixed(3))))
         if (zoom === current.zoom) return current
         const ratio = zoom / current.zoom
         return {
@@ -152,6 +182,31 @@ export function FlowView({ state, onChange, roles, canUndo, onUndo, onOpenLibrar
     return () => element.removeEventListener('wheel', onWheel)
   }, [onChange])
 
+  /* 进入画布时，如果内容已经超出视口（比如长链/上次缩放到局部），自动适配一次 */
+  const fitted = useRef(false)
+  useEffect(() => {
+    if (fitted.current) return
+    fitted.current = true
+    const rect = canvas.current?.getBoundingClientRect()
+    if (!rect || !state.blocks.length) return
+    const right = state.panX + content.w * state.zoom
+    const bottom = state.panY + content.h * state.zoom
+    if (right > rect.width + 2 || bottom > rect.height + 2 || right < 0 || bottom < 0) {
+      const next = fitTo(state.blocks)
+      if (next) onChange((item) => ({ ...item, ...next }))
+    }
+  }, [])
+
+  /* 切走模式时把播放停下来：定时器会随组件卸载消失，状态必须一起归位 */
+  useEffect(() => () => {
+    token.current += 1
+    timers.current.forEach((timer) => window.clearTimeout(timer))
+    timers.current = []
+    onChange((item) => item.running
+      ? { ...item, running: false, activeIds: [], progress: '已离开画布，运行已停止' }
+      : item)
+  }, [])
+
   useEffect(() => {
     if (!pending) return
     const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setPending(null) }
@@ -162,7 +217,23 @@ export function FlowView({ state, onChange, roles, canUndo, onUndo, onOpenLibrar
   const addBlock = (roleId: string, x: number, y: number) => {
     const role = roleOf(roleId)
     const block: FlowBlock = { id: nextId('b'), kind: 'agent', roleId, label: role?.name ?? '任务', x, y }
-    onChange((current) => ({ ...current, blocks: [...current.blocks, block], startId: current.startId ?? block.id }))
+    onChange((current) => {
+      const next = { ...current, blocks: [...current.blocks, block], startId: current.startId ?? block.id }
+      /* 新积木落在可视区外时，把画布往它那边挪一点，免得「加了但看不见」 */
+      const rect = canvas.current?.getBoundingClientRect()
+      if (!rect) return next
+      const right = current.panX + (x + blockWidth) * current.zoom
+      const bottom = current.panY + (y + blockHeight) * current.zoom
+      return {
+        ...next,
+        panX: right > rect.width - 10
+          ? Math.min(current.panX, rect.width - (x + blockWidth) * current.zoom - 16)
+          : current.panX,
+        panY: bottom > rect.height - 10
+          ? Math.min(current.panY, rect.height - (y + blockHeight) * current.zoom - 16)
+          : current.panY,
+      }
+    })
   }
 
   const removeBlock = (id: string) => onChange((current) => ({
@@ -196,7 +267,8 @@ export function FlowView({ state, onChange, roles, canUndo, onUndo, onOpenLibrar
     const edges: FlowEdge[] = links.map((link) => ({
       id: nextId('e'), from: blocks[link.from].id, to: blocks[link.to].id, loop: link.loop,
     }))
-    onChange({ ...initialFlow, zoom: state.zoom, panX: state.panX, panY: state.panY, blocks, edges, startId: blocks[0].id })
+    const placement = fitTo(blocks) ?? { zoom: 1, panX: 0, panY: 0 }
+    onChange({ ...initialFlow, ...placement, blocks, edges, startId: blocks[0].id })
   }
 
   const clearTimers = () => {
@@ -222,7 +294,7 @@ export function FlowView({ state, onChange, roles, canUndo, onUndo, onOpenLibrar
     const byId = new Map(state.blocks.map((block) => [block.id, block]))
     // 单次路径预览：回传/派发由调度器实现，画布不假装自己会循环
     const rounds = 1
-    const pace = 620
+    const pace = 900
     const steps = planFlow(state.blocks, state.edges, rounds, state.startId ?? state.blocks[0].id)
     if (!steps.length) {
       onChange((item) => ({ ...item, progress: '没有可执行的路径，检查起点和连线' }))
@@ -313,11 +385,12 @@ export function FlowView({ state, onChange, roles, canUndo, onUndo, onOpenLibrar
         <button onClick={onUndo} disabled={!canUndo || state.running} title="撤销上一步（Ctrl/Cmd + Z）">撤销</button>
         <span className="flow-count">{state.blocks.length} 个积木 · {state.edges.length} 条连线</span>
         <div className="flow-zoom">
-          <button className="icon-btn" onClick={() => onChange((item) => ({ ...item, zoom: Math.max(0.4, Number((item.zoom - 0.1).toFixed(2))) }))} title="缩小">−</button>
+          <button className="icon-btn" onClick={() => onChange((item) => ({ ...item, zoom: Math.max(0.15, Number((item.zoom - 0.1).toFixed(2))) }))} title="缩小">−</button>
           <button className="flow-zoom-value" title="复位视图"
             onClick={() => onChange((item) => ({ ...item, zoom: 1, panX: 0, panY: 0 }))}>{Math.round(state.zoom * 100)}%</button>
           <button className="icon-btn" onClick={() => onChange((item) => ({ ...item, zoom: Math.min(1.8, Number((item.zoom + 0.1).toFixed(2))) }))} title="放大">＋</button>
         </div>
+        <button className="flow-fit" onClick={fit} disabled={!state.blocks.length} title="缩放并居中，让全部积木可见">适配</button>
         <select className="flow-template" defaultValue=""
           onChange={(event) => { if (event.target.value) applyTemplate(event.target.value); event.target.value = '' }}>
           <option value="">套用模板…</option>
@@ -356,8 +429,9 @@ export function FlowView({ state, onChange, roles, canUndo, onUndo, onOpenLibrar
         }}
         onPointerUp={() => setPan(null)}
         onPointerCancel={() => setPan(null)}>
-        <div className="flow-stage" style={{ transform: `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})` }}>
-          <svg className="flow-paths">
+        <div className="flow-stage"
+          style={{ transform: `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})`, width: content.w, height: content.h }}>
+          <svg className="flow-paths" width={content.w} height={content.h} viewBox={`0 0 ${content.w} ${content.h}`}>
             {state.edges.map((edge) => {
               const from = state.blocks.find((block) => block.id === edge.from)
               const to = state.blocks.find((block) => block.id === edge.to)

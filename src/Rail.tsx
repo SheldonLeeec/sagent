@@ -22,6 +22,7 @@ type Props = {
   onPinWorkspace: (workspaceId: string) => void
   onRenameWorkspace: (workspaceId: string, name: string) => void
   onDeleteWorkspace: (workspaceId: string) => void
+  onMoveConversation: (conversationId: string, targetWorkspaceId: string) => void
   onOpenSettings: () => void
   onOpenAppearance: () => void
   onCheckUpdate: () => void
@@ -36,7 +37,7 @@ const later = { disabled: true, hint: '待接入' }
 export function Rail({
   workspaces, activeWorkspace, activeConversation, account, version,
   onSelectConversation, onNewConversation, onNewWorkspace, onRenameConversation, onDeleteConversation,
-  onPinConversation, onPinWorkspace, onRenameWorkspace, onDeleteWorkspace, onOpenSettings,
+  onPinConversation, onPinWorkspace, onRenameWorkspace, onDeleteWorkspace, onMoveConversation, onOpenSettings,
   onOpenAppearance, onCheckUpdate, onSwitchAccount, onSignOut,
 }: Props) {
   const [recentLevel, setRecentLevel] = useState(0)
@@ -45,6 +46,7 @@ export function Rail({
   const [menu, setMenu] = useState<MenuState | null>(null)
   const [accountOpen, setAccountOpen] = useState(false)
   const [query, setQuery] = useState('')
+  const [renaming, setRenaming] = useState<{ scope: 'chat' | 'ws'; id: string; value: string } | null>(null)
 
   useEffect(() => {
     if (!accountOpen) return
@@ -54,6 +56,16 @@ export function Rail({
     document.addEventListener('pointerdown', dismiss)
     return () => document.removeEventListener('pointerdown', dismiss)
   }, [accountOpen])
+
+  /* 新建/切换会话后把所在工作区展开，否则新会话藏在折叠的分组里 */
+  useEffect(() => {
+    setCollapsed((current) => {
+      if (!current.has(activeWorkspace)) return current
+      const next = new Set(current)
+      next.delete(activeWorkspace)
+      return next
+    })
+  }, [activeWorkspace])
 
   const recent = workspaces
     .flatMap((workspace) => workspace.conversations.map((conversation) => ({ workspace, conversation })))
@@ -70,15 +82,34 @@ export function Rail({
   const groupOpen = (id: string) =>
     workspaceLevel === 2 ? false : workspaceLevel === 1 ? id === activeWorkspace : !collapsed.has(id)
 
+  const commitRename = () => {
+    if (!renaming) return
+    const value = renaming.value.trim()
+    if (value) {
+      if (renaming.scope === 'chat') onRenameConversation(renaming.id, value)
+      else onRenameWorkspace(renaming.id, value)
+    }
+    setRenaming(null)
+  }
+
+  const renameField = (scope: 'chat' | 'ws', id: string, className: string) => (
+    <input className={className} autoFocus value={renaming?.id === id ? renaming.value : ''}
+      onClick={(event) => event.stopPropagation()}
+      onFocus={(event) => event.currentTarget.select()}
+      onChange={(event) => setRenaming((current) => current ? { ...current, value: event.target.value } : current)}
+      onBlur={commitRename}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') commitRename()
+        if (event.key === 'Escape') setRenaming(null)
+      }} />
+  )
+
   const workspaceMenu = (workspace: Workspace): MenuItem[] => [
     { id: 'pin', label: workspace.pinned ? '取消置顶' : '置顶', icon: <Pin size={14} />, onSelect: () => onPinWorkspace(workspace.id) },
     { id: 'folder', label: '打开文件夹', icon: <Folder size={14} />, disabled: true, hint: '桌面端' },
     {
       id: 'rename', label: '编辑分组', icon: <Pencil size={14} />,
-      onSelect: () => {
-        const next = window.prompt('编辑分组名称', workspace.name)
-        if (next && next.trim()) onRenameWorkspace(workspace.id, next.trim())
-      },
+      onSelect: () => setRenaming({ scope: 'ws', id: workspace.id, value: workspace.name }),
     },
     { id: 'sep', label: '', separator: true },
     { id: 'new-ws', label: '新建工作区', icon: <Plus size={14} />, onSelect: onNewWorkspace },
@@ -96,22 +127,19 @@ export function Rail({
       id: 'rename',
       label: '重命名',
       icon: <Pencil size={14} />,
-      onSelect: () => {
-        const next = window.prompt('重命名会话', title)
-        if (next && next.trim()) onRenameConversation(conversationId, next.trim())
-      },
+      onSelect: () => setRenaming({ scope: 'chat', id: conversationId, value: title }),
     },
     { id: 'share', label: '分享任务', icon: <Share size={14} />, ...later },
     {
       id: 'group',
-      label: '分组',
+      label: '移动到工作区',
       icon: <Layers size={14} />,
       children: workspaces.map((item) => ({
         id: `group-${item.id}`,
         label: item.name,
         icon: <Folder size={14} />,
         disabled: item.id === workspace.id,
-        onSelect: () => onSelectConversation(item.id, item.conversations[0]?.id ?? conversationId),
+        onSelect: () => onMoveConversation(conversationId, item.id),
       })),
     },
     { id: 'folder', label: '打开文件夹', icon: <Folder size={14} />, disabled: true, hint: '桌面端' },
@@ -150,18 +178,18 @@ export function Rail({
         <span className="brand-tag">本地</span>
       </div>
 
-      <nav className="nav">
-        <button className="nav-row" onClick={() => onNewConversation(activeWorkspace)}><ChatPlus size={15} />新建会话</button>
-        <button className="nav-row" onClick={onNewWorkspace}><Folder size={15} />新建工作区</button>
-        <button className="nav-row" onClick={onOpenSettings}><Users size={15} />角色与 API<span className="badge">6</span></button>
-      </nav>
-
       <div className="rail-search">
         <Search size={13} />
         <input value={query} placeholder="搜索会话" aria-label="搜索会话"
           onChange={(event) => setQuery(event.target.value)} />
         {query && <button className="icon-btn" title="清空搜索" onClick={() => setQuery('')}>×</button>}
       </div>
+
+      <nav className="nav">
+        <button className="nav-row" onClick={() => onNewConversation(activeWorkspace)}><ChatPlus size={15} />新建会话</button>
+        <button className="nav-row" onClick={onNewWorkspace}><Folder size={15} />新建工作区</button>
+        <button className="nav-row" onClick={onOpenSettings}><Users size={15} />角色与 API<span className="badge">6</span></button>
+      </nav>
 
       <div className="rail-scroll">
         {query.trim() ? (
@@ -188,12 +216,16 @@ export function Rail({
           {visibleRecent.map(({ workspace, conversation }) => (
             <div className="row" key={conversation.id}
               onContextMenu={(event) => openAt(event, conversationMenu(workspace, conversation.id, conversation.title))}>
-              <button className={conversation.id === activeConversation ? 'leaf on' : 'leaf'}
-                onClick={() => onSelectConversation(workspace.id, conversation.id)}>
-                {conversation.pinned && <Pin size={11} className="pin-mark" />}
-                <span className="leaf-title">{conversation.title}</span>
-                <span className="leaf-time">{conversation.updatedAt}</span>
-              </button>
+              {renaming?.scope === 'chat' && renaming.id === conversation.id ? (
+                renameField('chat', conversation.id, 'leaf-input')
+              ) : (
+                <button className={conversation.id === activeConversation ? 'leaf on' : 'leaf'}
+                  onClick={() => onSelectConversation(workspace.id, conversation.id)}>
+                  {conversation.pinned && <Pin size={11} className="pin-mark" />}
+                  <span className="leaf-title">{conversation.title}</span>
+                  <span className="leaf-time">{conversation.updatedAt}</span>
+                </button>
+              )}
               <button className="icon-btn row-actions" title="更多"
                 onClick={(event) => openBeside(event.currentTarget, conversationMenu(workspace, conversation.id, conversation.title))}>
                 <More size={14} />
@@ -214,12 +246,16 @@ export function Rail({
             return (
               <div className={workspace.id === activeWorkspace ? 'ws-group on' : 'ws-group'} key={workspace.id}>
                 <div className="ws-head" onContextMenu={(event) => openAt(event, workspaceMenu(workspace))}>
-                  <button className="ws-toggle" aria-expanded={open} onClick={() => toggleGroup(workspace.id)}>
-                    <Chevron size={11} className="chev" />
-                    <Folder size={14} />
-                    <span>{workspace.name}</span>
-                    {workspace.pinned && <Pin size={11} className="pin-mark" />}
-                  </button>
+                  {renaming?.scope === 'ws' && renaming.id === workspace.id ? (
+                    <div className="ws-toggle">{renameField('ws', workspace.id, 'leaf-input')}</div>
+                  ) : (
+                    <button className="ws-toggle" aria-expanded={open} onClick={() => toggleGroup(workspace.id)}>
+                      <Chevron size={11} className="chev" />
+                      <Folder size={14} />
+                      <span>{workspace.name}</span>
+                      {workspace.pinned && <Pin size={11} className="pin-mark" />}
+                    </button>
+                  )}
                   <button className="icon-btn row-actions" title="新建会话" aria-label="新建会话"
                     onClick={() => onNewConversation(workspace.id)}><ChatPlus size={14} /></button>
                   <button className="icon-btn row-actions" title="更多" aria-label="更多操作"
@@ -230,12 +266,16 @@ export function Rail({
                     {workspace.conversations.map((conversation) => (
                       <div className="row" key={conversation.id}
                         onContextMenu={(event) => openAt(event, conversationMenu(workspace, conversation.id, conversation.title))}>
-                        <button className={conversation.id === activeConversation ? 'leaf sub on' : 'leaf sub'}
-                          onClick={() => onSelectConversation(workspace.id, conversation.id)}>
-                          {conversation.pinned && <Pin size={11} className="pin-mark" />}
-                          <span className="leaf-title">{conversation.title}</span>
-                          <span className="leaf-time">{conversation.updatedAt}</span>
-                        </button>
+                        {renaming?.scope === 'chat' && renaming.id === conversation.id ? (
+                          renameField('chat', conversation.id, 'leaf-input')
+                        ) : (
+                          <button className={conversation.id === activeConversation ? 'leaf sub on' : 'leaf sub'}
+                            onClick={() => onSelectConversation(workspace.id, conversation.id)}>
+                            {conversation.pinned && <Pin size={11} className="pin-mark" />}
+                            <span className="leaf-title">{conversation.title}</span>
+                            <span className="leaf-time">{conversation.updatedAt}</span>
+                          </button>
+                        )}
                         <button className="icon-btn row-actions" title="更多"
                           onClick={(event) => openBeside(event.currentTarget, conversationMenu(workspace, conversation.id, conversation.title))}>
                           <More size={14} />

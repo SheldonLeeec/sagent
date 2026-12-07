@@ -16,7 +16,7 @@ export function RoleLibraryDialog({ roles, groups, activeId, onPick, onClose, on
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
 
   const childrenOf = (parentId: string | null) => groups.filter((group) => group.parentId === parentId)
-  const groupOf = (role: Role) => groups.find((group) => group.id === (groupOfRole[role.id] ?? ''))?.id ?? 'ungrouped'
+  const groupOf = (role: Role) => groups.find((group) => group.id === (role.groupId ?? groupOfRole[role.id] ?? ''))?.id ?? 'ungrouped'
   const rolesIn = (groupId: string) => roles.filter((role) => groupOf(role) === groupId)
   const loose = roles.filter((role) => !groups.some((group) => group.id === groupOf(role)))
 

@@ -1,25 +1,26 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Chevron, Cpu, Folder, Link, Plus, Puzzle, Scissors, Send, Shield, Stop, Chat, Flow, Graduation, Users } from './icons'
 import { ContextMenu } from './ContextMenu'
 import type { MenuItem } from './ContextMenu'
 import { RoleLibraryDialog } from './RoleLibrary'
 import { RoleAvatar } from './RoleAvatar'
-import { workspaceById } from './data'
-import type { Mode, Role, RoleGroup } from './data'
+import type { Mode, Role, RoleGroup, Workspace } from './data'
 
 type Props = {
   mode: Mode
-  workspaceId: string
+  workspace: Workspace
   roleId: string
   roles: Role[]
   groups: RoleGroup[]
   usage: Record<string, number>
   draft: string
   running: boolean
+  focusSignal?: number
   sendHint?: string
   onChangeDraft: (value: string) => void
   onChangeRole: (roleId: string) => void
   onRoleUsed: (roleId: string) => void
+  onToggleAccess: () => void
   onManageRoles: () => void
   onStop: () => void
   onChangeMode: (mode: Mode) => void
@@ -35,16 +36,20 @@ const hints: Record<Mode, string> = {
 const COMMON = 5
 
 export function Composer({
-  mode, workspaceId, roleId, roles, groups, usage, draft, running, sendHint,
-  onChangeDraft, onChangeRole, onRoleUsed, onManageRoles, onStop, onChangeMode, onSend,
+  mode, workspace, roleId, roles, groups, usage, draft, running, focusSignal, sendHint,
+  onChangeDraft, onChangeRole, onRoleUsed, onToggleAccess, onManageRoles, onStop, onChangeMode, onSend,
 }: Props) {
   const [roleOpen, setRoleOpen] = useState(false)
   const [library, setLibrary] = useState(false)
   const [plus, setPlus] = useState<{ x: number; y: number } | null>(null)
   const [folded, setFolded] = useState(false)
-  const [fullAccess, setFullAccess] = useState(true)
-  const workspace = workspaceById(workspaceId)
+  const box = useRef<HTMLTextAreaElement>(null)
   const role = roles.find((item) => item.id === roleId) ?? roles[0]
+
+  /* 点建议、回退之后把焦点放回输入框，省一次点击 */
+  useEffect(() => {
+    if (focusSignal) box.current?.focus()
+  }, [focusSignal])
 
   // 常用角色按使用次数排；当前角色不在前五时补到最前，免得选完看不见
   const common = [...roles].sort((left, right) => (usage[right.id] ?? 0) - (usage[left.id] ?? 0)).slice(0, COMMON)
@@ -64,7 +69,7 @@ export function Composer({
         <span>{folded ? '展开输入' : '收起输入'}</span>
       </button>
       <div className="composer-card" hidden={folded}>
-        <textarea rows={2} placeholder={hints[mode]} value={draft}
+        <textarea rows={2} ref={box} placeholder={hints[mode]} value={draft}
           onChange={(event) => onChangeDraft(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); onSend(draft) }
@@ -74,15 +79,16 @@ export function Composer({
             const rect = event.currentTarget.getBoundingClientRect()
             setPlus({ x: rect.left, y: Math.max(12, rect.top - 300) })
           }}><Plus size={15} /></button>
-          <button className="chip" title={workspace.directory}><Folder size={12} />{workspace.name}</button>
-          <button className={fullAccess ? 'chip on' : 'chip'} onClick={() => setFullAccess((value) => !value)}>
-            <Shield size={12} />完全访问
+          <button className="chip" title={workspace.directory || '尚未选择目录'}><Folder size={12} />{workspace.name}</button>
+          <button className={workspace.fullAccess ? 'chip on' : 'chip'} title="切换写入权限"
+            onClick={onToggleAccess}>
+            <Shield size={12} />{workspace.fullAccess ? '完全访问' : '只读'}
           </button>
           <span className="spacer" />
           <div className="role-picker">
-            <button className="chip role-chip" aria-expanded={roleOpen} title="更换回答角色"
+            <button className="chip role-chip" aria-expanded={roleOpen} title={`${role?.name} · ${role?.model}`}
               onClick={() => setRoleOpen((open) => !open)}>
-              <Cpu size={12} />{role?.name} · {role?.model}
+              <Cpu size={12} /><span className="role-chip-text">{role?.name} · {role?.model}</span>
             </button>
             {roleOpen && (
               <div className="popover role-popover" role="menu">
