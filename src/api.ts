@@ -1,0 +1,60 @@
+import type { ProviderView } from '../shared/protocol'
+import type { Provider } from './data'
+
+/**
+ * 客户端访问本地服务的唯一入口。
+ *
+ * 现在打 `/api/...`（Vite 代理到 127.0.0.1:8787），以后上线上服务只改这个文件的
+ * baseURL —— 组件和状态层都不认识地址。
+ */
+
+const BASE = ''
+
+/** 服务端视图 → 界面用的 Provider。地址字段沿用 `url`，避免全站改名。 */
+export const toProvider = (view: ProviderView): Provider => ({
+  id: view.id,
+  name: view.name,
+  url: view.baseUrl,
+  keyEnv: `${view.id.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_API_KEY`,
+  models: view.models,
+  defaultModel: view.defaultModel,
+  keyConfigured: view.keyConfigured,
+  keySource: view.keySource,
+  keyHint: view.keyHint,
+})
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(`${BASE}${path}`, {
+    ...init,
+    headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
+  })
+
+  const text = await response.text()
+  const body = text ? (JSON.parse(text) as Record<string, unknown>) : {}
+  if (!response.ok) {
+    const message = typeof body.error === 'string' ? body.error : `HTTP ${response.status}`
+    throw new Error(message)
+  }
+  return body as T
+}
+
+export const api = {
+  listProviders: () => request<{ providers: ProviderView[] }>('/api/providers'),
+
+  saveProvider: (id: string, patch: { name?: string; baseUrl?: string; models?: string[]; defaultModel?: string }) =>
+    request<{ provider: ProviderView }>(`/api/providers/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    }),
+
+  saveSecret: (id: string, key: string) =>
+    request<{ keyConfigured: boolean; keySource: 'env' | 'config' | null; keyHint?: string }>(
+      `/api/providers/${encodeURIComponent(id)}/secret`,
+      { method: 'PUT', body: JSON.stringify({ key }) },
+    ),
+
+  clearSecret: (id: string) =>
+    request<{ ok: true }>(`/api/providers/${encodeURIComponent(id)}/secret`, { method: 'DELETE' }),
+
+  health: () => request<{ ok: boolean; version: string; protocol: number }>('/api/health'),
+}

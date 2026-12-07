@@ -3,6 +3,11 @@ dist/
 .DS_Store
 *.log
 
+# 本地服务配置与密钥（永不入库）
+.data/
+.env
+.env.local
+
 # 旧项目残留（等重启后系统释放再删）
 desktop/
 download/

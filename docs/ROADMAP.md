@@ -54,9 +54,9 @@
 
 **存哪**
 
-- `%APPDATA%\sagent\config.json`（Windows）/ `~/.sagent/config.json`（macOS、Linux）。
+- 位置优先级：`SAGENT_DATA_DIR` > `<repo>/.data`（开发）> 打包后 `%APPDATA%\sagent`（Windows）/ `~/.sagent`（macOS、Linux）。
 - 不放 `server/.env`：那个文件是给人手改的，程序回写会破坏注释和格式；而密钥必须能被界面写入。
-- 文件权限 `0600`、目录 `0700`。**明文存储**，靠系统盘加密兜底；真正的加密（DPAPI / Keychain / Electron `safeStorage`）留到 Electron 阶段，现在做只是给自己一个安全错觉。
+- 权限：POSIX 上文件 `0600`、目录 `0700`；Windows 上 `chmod` 语义有限，靠用户目录 ACL 兜底。**明文存储**，真正的加密（DPAPI / Keychain / `safeStorage`）留到 Electron 阶段，现在做只是给自己一个安全错觉。
 
 **优先级**
 

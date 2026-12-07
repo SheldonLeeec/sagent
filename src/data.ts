@@ -55,6 +55,10 @@ export type Provider = {
   keyEnv: string
   models: string[]
   defaultModel: string
+  /** 以下三项由服务端返回，只读；不落 localStorage */
+  keyConfigured?: boolean
+  keySource?: 'env' | 'config' | null
+  keyHint?: string
 }
 
 export type Role = {

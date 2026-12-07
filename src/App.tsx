@@ -21,6 +21,7 @@ import { createRunStore } from './runtime/runStore'
 import { createMockAdapter } from './runtime/adapters/mock'
 import { applyEvent } from './runtime/project'
 import { chatSpec } from './runtime/spec'
+import { api, toProvider } from './api'
 
 /** 会话/工作区 id 用时间戳 + 递增，避免刷新后 seq 归零撞号。 */
 let localSeq = 0
@@ -63,7 +64,9 @@ export function App() {
   const [meeting, setMeeting] = useState<MeetingState>(initialMeeting)
   const [flow, setFlow] = useState<FlowState>(() => ({ ...initialFlow, ...savedFlow, running: false, activeIds: [], doneIds: [], log: [], progress: '' }))
   const [roleList, setRoleList] = useState<Role[]>(() => loadJson('sagent-roles', seedRoles))
-  const [providerList, setProviderList] = useState<Provider[]>(() => loadJson('sagent-providers', seedProviders))
+  /* provider 归服务端：先拿种子占位，启动后立刻从 /api/providers 覆盖 */
+  const [providerList, setProviderList] = useState<Provider[]>(seedProviders)
+  const [providerError, setProviderError] = useState<string | null>(null)
   const [roleGroups, setRoleGroups] = useState<RoleGroup[]>(() => loadJson('sagent-groups', seedGroups))
   const [theme, setTheme] = useState(() => localStorage.getItem('sagent-theme') ?? 'slate')
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('account')
@@ -79,11 +82,25 @@ export function App() {
 
   const account = accounts.find((item) => item.id === accountId) ?? null
 
+  /** provider 与密钥都在服务端；界面只拿「配置 + 有没有密钥」，永远拿不到密钥值 */
+  const refreshProviders = async () => {
+    try {
+      const { providers } = await api.listProviders()
+      setProviderList(providers.map(toProvider))
+      setProviderError(null)
+    } catch (error) {
+      setProviderError(error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  useEffect(() => {
+    void refreshProviders()
+  }, [])
+
   useEffect(() => saveAccounts(accounts), [accounts])
   useEffect(() => saveActiveAccount(accountId), [accountId])
   useEffect(() => saveJson('sagent-workspaces', spaces), [spaces])
   useEffect(() => saveJson('sagent-roles', roleList), [roleList])
-  useEffect(() => saveJson('sagent-providers', providerList), [providerList])
   useEffect(() => saveJson('sagent-groups', roleGroups), [roleGroups])
   useEffect(() => saveJson('sagent-role-usage', roleUsage), [roleUsage])
   useEffect(() => {
@@ -464,7 +481,7 @@ export function App() {
             onToggleAccess={() => toggleAccess(wsId)}
             roles={roleList} onPatchRole={(id, patch) => setRoleList((current) => current.map((item) => item.id === id ? { ...item, ...patch } : item))}
             onAddRole={(role) => setRoleList((current) => [...current, role])}
-            providers={providerList} onChangeProviders={setProviderList}
+            providers={providerList} providerError={providerError} onRefreshProviders={refreshProviders}
             groups={roleGroups} onChangeGroups={setRoleGroups} />
         ) : (
           <>

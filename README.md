@@ -6,8 +6,11 @@
 
 ```bash
 npm install --registry=https://registry.npmmirror.com   # 本机直连 npm 源很慢，用镜像
+npm run dev:server     # 本地服务 http://127.0.0.1:8787（另开一个终端）
 npm run dev            # http://localhost:5178
 ```
+
+前端只写相对路径 `/api/...`，由 Vite 代理到 8787；以后上线上服务只换 `src/api.ts` 的 baseURL。
 
 `npm run build` 产出静态文件到 `dist/`；`npm test` 跑工作流引擎断言；`npm run typecheck` 做类型检查（`tsconfig` 严格模式）。
 

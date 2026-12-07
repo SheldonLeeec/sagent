@@ -5,6 +5,7 @@ import type { MenuItem } from './ContextMenu'
 import type { Provider, Role, RoleGroup, Workspace } from './data'
 import { RoleAvatar } from './RoleAvatar'
 import type { Account } from './Accounts'
+import { api } from './api'
 
 export type SettingsSection = 'account' | 'roles' | 'api' | 'appearance' | 'update' | 'about'
 type Section = SettingsSection
@@ -17,7 +18,7 @@ const navItems: { id: Section; label: string }[] = [
   { id: 'about', label: '关于' },
 ]
 
-export function SettingsView({ onClose, initialSection = 'account', theme, onTheme, roles, onPatchRole, onAddRole, providers, onChangeProviders, groups, onChangeGroups, account, accounts, workspace, onSwitchAccount, onSignOut, onToggleAccess }: {
+export function SettingsView({ onClose, initialSection = 'account', theme, onTheme, roles, onPatchRole, onAddRole, providers, providerError, onRefreshProviders, groups, onChangeGroups, account, accounts, workspace, onSwitchAccount, onSignOut, onToggleAccess }: {
   onClose: () => void
   theme: string
   onTheme: (theme: string) => void
@@ -25,7 +26,8 @@ export function SettingsView({ onClose, initialSection = 'account', theme, onThe
   onPatchRole: (id: string, patch: Partial<Role>) => void
   onAddRole: (role: Role) => void
   providers: Provider[]
-  onChangeProviders: (next: Provider[]) => void
+  providerError: string | null
+  onRefreshProviders: () => Promise<void>
   groups: RoleGroup[]
   onChangeGroups: (next: RoleGroup[]) => void
   initialSection?: SettingsSection
@@ -55,7 +57,7 @@ export function SettingsView({ onClose, initialSection = 'account', theme, onThe
             onSwitchAccount={onSwitchAccount} onSignOut={onSignOut} onToggleAccess={onToggleAccess} />
         )}
         {section === 'roles' && <RolesPane roles={roles} onPatchRole={onPatchRole} onAddRole={onAddRole} providers={providers} groups={groups} onChangeGroups={onChangeGroups} />}
-        {section === 'api' && <ApiPane providers={providers} onChange={onChangeProviders} />}
+        {section === 'api' && <ApiPane providers={providers} error={providerError} onRefresh={onRefreshProviders} />}
         {section === 'appearance' && <AppearancePane theme={theme} onTheme={onTheme} />}
         {section === 'update' && <UpdatePane />}
         {section === 'about' && <AboutPane />}
@@ -520,40 +522,77 @@ function AppearancePane({ theme, onTheme }: { theme: string; onTheme: (theme: st
 }
 
 
-function ApiPane({ providers, onChange }: { providers: Provider[]; onChange: (next: Provider[]) => void }) {
+function ApiPane({ providers, error, onRefresh }: { providers: Provider[]; error: string | null; onRefresh: () => Promise<void> }) {
   const [editing, setEditing] = useState<string | null>(null)
   const [draft, setDraft] = useState<Provider | null>(null)
+  const [secret, setSecret] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState('')
 
   const addProvider = () => {
     const item: Provider = { id: `api-${Date.now().toString(36)}`, name: '', url: '', keyEnv: '', models: [], defaultModel: '' }
     setDraft(item)
     setEditing(item.id)
+    setSecret('')
+    setNotice('')
   }
 
-  const save = () => {
+  const save = async () => {
     if (!draft || !draft.name.trim() || !draft.url.trim()) return
-    const exists = providers.some((item) => item.id === draft.id)
-    onChange(exists ? providers.map((item) => item.id === draft.id ? draft : item) : [...providers, draft])
-    setDraft(null)
-    setEditing(null)
+    setBusy(true)
+    setNotice('')
+    try {
+      await api.saveProvider(draft.id, {
+        name: draft.name,
+        baseUrl: draft.url,
+        models: draft.models,
+        defaultModel: draft.defaultModel,
+      })
+      /* 密钥留空表示不改；填了就顺带写入 */
+      if (secret.trim()) await api.saveSecret(draft.id, secret.trim())
+      await onRefresh()
+      setSecret('')
+      setDraft(null)
+      setEditing(null)
+    } catch (cause) {
+      setNotice(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusy(false)
+    }
   }
 
-  const remove = (id: string) => {
-    onChange(providers.filter((item) => item.id !== id))
-    if (editing === id) { setDraft(null); setEditing(null) }
+  const clearKey = async (id: string) => {
+    setBusy(true)
+    try {
+      await api.clearSecret(id)
+      await onRefresh()
+      setNotice('已清除密钥')
+    } catch (cause) {
+      setNotice(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const statusOf = (provider: Provider) => {
+    if (provider.keySource === 'env') return '已配置 · 来自环境变量'
+    if (provider.keyConfigured) return `已配置${provider.keyHint ? ` · ${provider.keyHint}` : ''}`
+    return '未配置密钥'
   }
 
   return (
     <>
-      <header><h3>API 与模型</h3><p>在这里登记可用的 API 和模型，角色只需要引用，不用每个角色单独配地址和密钥。</p></header>
+      <header><h3>API 与模型</h3><p>地址与密钥都存在本地服务里，界面只读状态；密钥不会回传，也不写进浏览器存储。</p></header>
+
+      {error && <p className="api-warn">连不上本地服务：{error}。先运行 <code>npm run dev:server</code>。</p>}
 
       <div className="api-list">
         {providers.map((provider) => (
           <div className={editing === provider.id ? 'api-card on' : 'api-card'} key={provider.id}>
             <div className="api-head">
               <strong>{provider.name || '未命名 API'}</strong>
-              <span className="api-models">{provider.models.length} 个模型</span>
-              <button className="icon-btn" title="编辑" onClick={() => { setDraft({ ...provider }); setEditing(provider.id) }}><Pencil size={13} /></button>
+              <span className={provider.keyConfigured ? 'api-models on' : 'api-models'}>{statusOf(provider)}</span>
+              <button className="icon-btn" title="编辑" onClick={() => { setDraft({ ...provider }); setEditing(provider.id); setSecret(''); setNotice('') }}><Pencil size={13} /></button>
             </div>
             <div className="api-meta">
               <span>{provider.url || '未填地址'}</span>
@@ -576,9 +615,10 @@ function ApiPane({ providers, onChange }: { providers: Provider[]; onChange: (ne
           <div className="field"><span>地址</span>
             <input value={draft.url} placeholder="https://api.example.com/v1"
               onChange={(event) => setDraft({ ...draft, url: event.target.value })} /></div>
-          <div className="field"><span>密钥环境变量</span>
-            <input value={draft.keyEnv} placeholder="例如：DEEPSEEK_API_KEY"
-              onChange={(event) => setDraft({ ...draft, keyEnv: event.target.value })} /></div>
+          <div className="field"><span>密钥</span>
+            <input type="password" value={secret}
+              placeholder={providers.find((item) => item.id === draft.id)?.keyConfigured ? '已配置，留空则不修改' : 'sk-…'}
+              onChange={(event) => setSecret(event.target.value)} /></div>
           <div className="field"><span>模型（逗号分隔）</span>
             <input value={draft.models.join(', ')} placeholder="model-a, model-b"
               onChange={(event) => {
@@ -590,12 +630,15 @@ function ApiPane({ providers, onChange }: { providers: Provider[]; onChange: (ne
               {draft.models.map((model) => <option key={model} value={model}>{model}</option>)}
             </select></div>
           <div className="inline-actions">
-            <button onClick={() => { setDraft(null); setEditing(null) }}>取消</button>
-            <button className="primary" disabled={!draft.name.trim() || !draft.url.trim()} onClick={save}><Check size={13} />保存</button>
-            {providers.some((item) => item.id === draft.id) && (
-              <button className="danger" onClick={() => remove(draft.id)}><Trash size={13} />删除</button>
+            <button onClick={() => { setDraft(null); setEditing(null); setSecret(''); setNotice('') }}>取消</button>
+            <button className="primary" disabled={busy || !draft.name.trim() || !draft.url.trim()} onClick={() => void save()}>
+              <Check size={13} />{busy ? '保存中…' : '保存'}
+            </button>
+            {providers.some((item) => item.id === draft.id && item.keyConfigured) && (
+              <button className="danger" disabled={busy} onClick={() => void clearKey(draft.id)}><Trash size={13} />清除密钥</button>
             )}
           </div>
+          {notice && <p className="api-warn">{notice}</p>}
         </div>
       )}
     </>

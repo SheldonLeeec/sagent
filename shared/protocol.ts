@@ -92,10 +92,10 @@ export type RunSnapshot = {
   outcome?: { type: 'success'; result: TaskResult } | { type: 'interrupt'; interrupts: Question[] }
 }
 
-/** 密钥状态：只回「有没有」，永不回值 */
-export type SecretsStatus = {
-  /** 已存进本地服务配置的 provider id */
-  stored: string[]
-  /** 环境变量里已存在的名字，如 DEEPSEEK_API_KEY */
-  env: string[]
+/** `GET /api/providers` 的单项：配置 + 密钥状态。永不回密钥值。 */
+export type ProviderView = ProviderConfig & {
+  keyConfigured: boolean
+  keySource: 'env' | 'config' | null
+  /** 只给后四位，帮用户确认填的是哪一把 */
+  keyHint?: string
 }

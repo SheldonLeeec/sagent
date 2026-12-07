@@ -1,8 +1,16 @@
 import { createServer } from 'node:http'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { PROTOCOL_VERSION } from '../shared/protocol.ts'
-import type { SecretsStatus } from '../shared/protocol.ts'
-import { clearKey, envKeyNames, listStored, setKey } from './secrets.ts'
+import type { ProviderView } from '../shared/protocol.ts'
+import {
+  clearSecret,
+  getProvider,
+  keyState,
+  listProviders,
+  scrub,
+  setSecret,
+  upsertProvider,
+} from './config.ts'
 
 /**
  * 本地服务：只监听 127.0.0.1，只接受本机来源。
@@ -110,15 +118,47 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     return
   }
 
-  if (method === 'GET' && path === '/api/secrets') {
-    const status: SecretsStatus = { stored: listStored(), env: envKeyNames() }
-    send(res, 200, status as unknown as Json)
+  if (method === 'GET' && path === '/api/providers') {
+    const providers: ProviderView[] = listProviders().map((provider) => {
+      const state = keyState(provider.id)
+      return {
+        ...provider,
+        keyConfigured: state.configured,
+        keySource: state.source,
+        keyHint: state.hint,
+      }
+    })
+    send(res, 200, { providers })
     return
   }
 
-  const secretMatch = /^\/api\/secrets\/([^/]+)$/.exec(path)
+  const providerMatch = /^\/api\/providers\/([^/]+)$/.exec(path)
+  if (providerMatch && method === 'PUT') {
+    const providerId = decodeURIComponent(providerMatch[1])
+    const body = await readBody(req)
+    try {
+      const provider = upsertProvider(providerId, {
+        name: typeof body.name === 'string' ? body.name : undefined,
+        baseUrl: typeof body.baseUrl === 'string' ? body.baseUrl : undefined,
+        models: Array.isArray(body.models)
+          ? body.models.filter((item): item is string => typeof item === 'string')
+          : undefined,
+        defaultModel: typeof body.defaultModel === 'string' ? body.defaultModel : undefined,
+      })
+      send(res, 200, { provider })
+    } catch (error) {
+      fail(res, 400, scrub(error instanceof Error ? error.message : String(error)))
+    }
+    return
+  }
+
+  const secretMatch = /^\/api\/providers\/([^/]+)\/secret$/.exec(path)
   if (secretMatch) {
     const providerId = decodeURIComponent(secretMatch[1])
+    if (!getProvider(providerId)) {
+      fail(res, 404, 'unknown provider')
+      return
+    }
     if (method === 'PUT') {
       const body = await readBody(req)
       const key = typeof body.key === 'string' ? body.key.trim() : ''
@@ -126,13 +166,14 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
         fail(res, 400, 'key 不能为空')
         return
       }
-      setKey(providerId, key)
-      send(res, 200, { ok: true })
+      setSecret(providerId, key)
+      const state = keyState(providerId)
+      send(res, 200, { ok: true, keyConfigured: state.configured, keySource: state.source, keyHint: state.hint })
       return
     }
     if (method === 'DELETE') {
-      clearKey(providerId)
-      send(res, 200, { ok: true })
+      clearSecret(providerId)
+      send(res, 200, { ok: true, keyConfigured: false, keySource: null })
       return
     }
     fail(res, 405, 'method not allowed')
