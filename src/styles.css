@@ -373,8 +373,7 @@ label { display: grid; gap: 5px; color: var(--text); font-size: 12px; }
 }
 .md-hr { margin: 14px 0; border: 0; border-top: 1px solid var(--line); }
 
-.msg-actions {
-  display: flex; align-items: center; gap: 4px;
+.msg-actions {  display: flex; align-items: center; gap: 4px;
   margin-top: 6px; opacity: 0; transition: opacity .14s ease;
 }
 .entry:hover .msg-actions, .entry:focus-within .msg-actions { opacity: 1; }
@@ -1274,6 +1273,15 @@ label { display: grid; gap: 5px; color: var(--text); font-size: 12px; }
 .run-summary:hover:not(:disabled) { background: var(--hover); color: var(--text); }
 .run-summary .chev { transition: transform .16s ease; }
 .run-summary[aria-expanded='true'] .chev { transform: rotate(90deg); }
+.run-summary.failed span { color: var(--danger-ink); }
+
+.composer-hint {
+  display: block; width: 100%; margin: 0 auto 8px; max-width: 780px;
+  padding: 8px 12px; border-radius: 8px; border: 1px solid var(--danger);
+  background: var(--danger-soft); color: var(--danger-ink);
+  font-size: 11.5px; text-align: start; cursor: pointer;
+}
+.composer-hint:hover { filter: brightness(1.06); }
 
 @keyframes traceSpin { to { transform: rotate(360deg); } }
 @keyframes traceSweep { from { background-position: -120% 0; } to { background-position: 220% 0; } }

@@ -133,6 +133,7 @@ export function App() {
   useEffect(() => () => runs.stopAll(), [])
 
   const workspace = spaces.find((item) => item.id === wsId) ?? spaces[0]
+  const providerReady = providerList.some((item) => item.keyConfigured)
   const blank: Conversation = { id: 'blank', title: '新对话', updatedAt: '', role: roleId, entries: [] }
   const conversation = workspace.conversations.find((item) => item.id === convId) ?? workspace.conversations[0] ?? blank
   const running = Boolean(conversation.entries.find((entry) => entry.kind === 'reply' && entry.running))
@@ -520,6 +521,11 @@ export function App() {
                   onOpenLibrary={() => setInspector(true)} />
               )}
             </div>
+            {!providerReady && mode === 'chat' && (
+              <button className="composer-hint" onClick={() => openSettings('api')}>
+                还没有配置 API 密钥 · 点这里去设置
+              </button>
+            )}
             <Composer
               mode={mode}
               workspace={workspace}

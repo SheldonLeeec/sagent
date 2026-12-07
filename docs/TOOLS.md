@@ -61,8 +61,20 @@ server/mcp.ts
 ## 3. 顺序
 
 1. ✅ 内置工具 + 工具循环 + 路径监狱
-2. ⬜ `server/mcp.ts` + `.data/mcp.json` + 设置页「工具」分区
-3. ⬜ 默认装 3 个：`filesystem`（只读）、`fetch`、`memory`
+2. ✅ `server/mcp.ts`（stdio + JSON-RPC 2.0，零依赖）+ `.data/mcp.json`
+3. ⬜ 默认装 3 个：`fetch`、`memory`、`sequential-thinking`（示例见 `docs/mcp.example.json`）
 4. ⬜ 搜索类（`web_search`）：需要选服务商（Tavily / SearXNG / Brave），单独配密钥
 
-第 2 步做完之后，加工具就是改 `mcp.json`，不用改代码。
+### 怎么开 MCP
+
+```bash
+cp docs/mcp.example.json .data/mcp.json   # 改路径与要装的服务器
+npm run dev:server                        # 重启后生效
+```
+
+启动日志会打印 `已接入 N 个 MCP 工具`。工具名形如 `mcp__fetch__fetch`，
+在对话里由模型自己调用；某个服务器起不来只会少那几个工具，不影响对话。
+
+**已知取舍**：`npx` 首次拉包要几十秒，所以 MCP 服务器只在启动时连一次；
+改配置需要重启服务。内置工具不受影响。
+

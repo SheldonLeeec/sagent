@@ -26,6 +26,7 @@ export type Entry = {
   trace?: TraceItem[]
   running?: boolean
   stopped?: boolean
+  failed?: boolean
   startedAt?: number
   elapsed?: number
 }

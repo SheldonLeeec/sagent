@@ -1,0 +1,70 @@
+/**
+ * 上下文断言：历史裁剪要从最新往回留，且如实报告丢了多少。
+ * 工作区地图要真的列出文件，不是空字符串。
+ */
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { buildWorkspaceMap, estimateTokens, trimHistory } from '../server/context.ts'
+
+const turn = (text) => ({ role: 'user', text })
+
+test('历史裁剪：预算够就全留', () => {
+  const history = [turn('a'), turn('bb'), turn('ccc')]
+  const result = trimHistory(history, 100)
+  assert.equal(result.turns.length, 3)
+  assert.equal(result.dropped, 0)
+})
+
+test('历史裁剪：从最旧的开始丢，保留最近的', () => {
+  const history = [turn('a'.repeat(50)), turn('b'.repeat(50)), turn('c'.repeat(50))]
+  const result = trimHistory(history, 120)
+  assert.equal(result.turns.length, 2)
+  assert.equal(result.turns[0].text[0], 'b')
+  assert.equal(result.turns[1].text[0], 'c')
+  assert.equal(result.dropped, 1)
+  assert.equal(result.droppedChars, 50)
+})
+
+test('历史裁剪：单条就超预算时不吞掉全部', () => {
+  const result = trimHistory([turn('x'.repeat(500))], 100)
+  assert.equal(result.turns.length, 0)
+  assert.equal(result.dropped, 1)
+})
+
+test('token 估算随长度增长', () => {
+  assert.ok(estimateTokens('x'.repeat(100)) > estimateTokens('x'.repeat(10)))
+})
+
+test('工作区地图列出目录与文件', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-map-'))
+  try {
+    await mkdir(join(root, 'src'), { recursive: true })
+    await writeFile(join(root, 'src', 'a.ts'), 'export const a = 1\n', 'utf8')
+    await writeFile(join(root, 'README.md'), '# hi\n', 'utf8')
+
+    const map = await buildWorkspaceMap(root)
+    assert.equal(map.files, 2)
+    assert.match(map.text, /src\//)
+    assert.match(map.text, /a\.ts/)
+    assert.match(map.text, /README\.md/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('工作区地图受字符预算限制', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-map2-'))
+  try {
+    for (let i = 0; i < 30; i++) {
+      await writeFile(join(root, `file-${i}.txt`), 'x', 'utf8')
+    }
+    const map = await buildWorkspaceMap(root, 120)
+    assert.ok(map.text.length <= 140)
+    assert.equal(map.truncated, true)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

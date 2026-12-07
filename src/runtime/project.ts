@@ -69,6 +69,7 @@ export function applyEvent(entry: Entry, event: RunEvent): Entry {
         ...entry,
         running: false,
         stopped: outcome.type === 'cancelled',
+        failed: outcome.type === 'failed',
         elapsed: spent,
         ms: spent,
         text: entry.text || tail,

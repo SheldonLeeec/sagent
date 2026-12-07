@@ -184,8 +184,8 @@ function AssistantEntry({ entry, onRegenerate }: { entry: Entry; onRegenerate: (
       ) : (
         <>
           {(trace.length > 0 || elapsed !== undefined) && (
-            <button className="run-summary" aria-expanded={open} onClick={() => { if (trace.length) setOpen((value) => !value) }}>
-              <span>{entry.stopped ? '已停止' : '已完成'} {fmtDuration(elapsed)}</span>
+            <button className={entry.failed ? 'run-summary failed' : 'run-summary'} aria-expanded={open} onClick={() => { if (trace.length) setOpen((value) => !value) }}>
+              <span>{entry.failed ? '失败' : entry.stopped ? '已停止' : '已完成'} {fmtDuration(elapsed)}</span>
               {trace.length > 0 && <Chevron size={11} className="chev" />}
             </button>
           )}

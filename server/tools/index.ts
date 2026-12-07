@@ -362,13 +362,22 @@ export function htmlToText(html: string): string {
     .trim()
 }
 
-export const builtinByName = new Map(builtinTools.map((tool) => [tool.name, tool]))
+/** 工具注册表：内置 + MCP 共用一张表，模型看到的是合并后的清单 */
+export const toolRegistry = new Map(builtinTools.map((tool) => [tool.name, tool]))
+
+/** 兼容旧名字（测试里按名字取工具） */
+export const builtinByName = toolRegistry
+
+export function registerTools(extra: Tool[]) {
+  extra.forEach((tool) => toolRegistry.set(tool.name, tool))
+}
 
 /** 给模型看的工具声明（OpenAI 兼容格式的 parameters） */
-export const builtinSchemas = builtinTools.map((tool) => ({
-  name: tool.name,
-  description: tool.description,
-  parameters: tool.parameters,
-}))
+export const toolSchemas = () =>
+  [...toolRegistry.values()].map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    parameters: tool.parameters,
+  }))
 
 export { resolveInRoot }

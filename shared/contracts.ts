@@ -36,6 +36,8 @@ export type Budget = {
   maxDepth: number
   maxChildren: number
   maxTotalDispatches: number
+  /** 单次 run 的工具循环上限 */
+  maxSteps?: number
   maxWallClockMs: number
   maxTokens?: number
 }

@@ -17,6 +17,8 @@ import {
 import { openSecure, readAll } from './egress.ts'
 import { createRunRegistry } from './runs.ts'
 import { executeRun } from './execute.ts'
+import { loadMcpTools } from './mcp.ts'
+import { registerTools } from './tools/index.ts'
 import type { RunRequest } from '../shared/protocol.ts'
 
 /**
@@ -53,13 +55,13 @@ function fail(res: ServerResponse, status: number, message: string) {
   send(res, status, { error: message })
 }
 
-function readBody(req: IncomingMessage): Promise<Json> {
+function readBody(req: IncomingMessage, limit = MAX_BODY): Promise<Json> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = []
     let size = 0
     req.on('data', (chunk: Buffer) => {
       size += chunk.length
-      if (size > MAX_BODY) {
+      if (size > limit) {
         reject(new Error('body too large'))
         req.destroy()
         return
@@ -102,6 +104,13 @@ const server = createServer((req, res) => {
 })
 
 const registry = createRunRegistry()
+
+/* MCP 工具在启动时注册一次；改 .data/mcp.json 后重启服务生效 */
+const mcpTools = await loadMcpTools()
+if (mcpTools.length) {
+  registerTools(mcpTools)
+  console.log(`[sagent] 已接入 ${mcpTools.length} 个 MCP 工具`)
+}
 
 async function handle(req: IncomingMessage, res: ServerResponse) {
   if (!isLocalOrigin(req)) {
@@ -266,7 +275,8 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   }
 
   if (method === 'POST' && path === '/api/runs') {
-    const body = (await readBody(req)) as unknown as RunRequest
+    /* 长对话的历史动辄几十 KB，运行请求单独放宽；其余接口仍按 16KB */
+    const body = (await readBody(req, 4 * 1024 * 1024)) as unknown as RunRequest
     if (body.protocol !== PROTOCOL_VERSION) {
       fail(res, 400, `协议版本不匹配：${String(body.protocol)}`)
       return

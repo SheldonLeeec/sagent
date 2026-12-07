@@ -1,0 +1,138 @@
+import { readdir, stat } from 'node:fs/promises'
+import { resolve } from 'node:path'
+import { relPath, walk } from './tools/paths.ts'
+
+const fmtSize = (bytes: number) => (bytes < 1024 ? `${bytes}B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)}KB` : `${(bytes / 1024 / 1024).toFixed(1)}MB`)
+
+export type WorkspaceMap = {
+  text: string
+  files: number
+  truncated: boolean
+}
+
+/**
+ * 生成工作区地图：两层结构（目录 → 文件），按目录聚合，只给路径与大小。
+ * 上限由 `maxChars` 控制，超了就在末尾标明截断，而不是悄悄少给。
+ */
+export async function buildWorkspaceMap(root: string, maxChars = 4000): Promise<WorkspaceMap> {
+  const base = resolve(root)
+  let files
+  try {
+    files = await walk(base, 1200)
+  } catch {
+    return { text: '', files: 0, truncated: false }
+  }
+
+  const groups = new Map<string, { rel: string; size: number; mtime: number }[]>()
+
+  for (const file of files) {
+    const parts = file.rel.split('/')
+    const dir = parts.length > 1 ? parts[0] : '.'
+    const list = groups.get(dir) ?? []
+    list.push({ rel: parts.slice(1).join('/') || parts[0], size: file.size, mtime: file.mtime })
+    groups.set(dir, list)
+  }
+
+  const dirs = [...groups.entries()].sort((left, right) => {
+    if (left[0] === '.') return 1
+    if (right[0] === '.') return -1
+    return right[1].length - left[1].length
+  })
+
+  const lines: string[] = []
+  let used = 0
+  let truncated = false
+
+  for (const [dir, list] of dirs) {
+    const head = `${dir === '.' ? '(根目录)' : `${dir}/`} — ${list.length} 个文件`
+    if (used + head.length > maxChars) {
+      truncated = true
+      break
+    }
+    lines.push(head)
+    used += head.length + 1
+
+    for (const file of list.sort((left, right) => right.mtime - left.mtime).slice(0, 40)) {
+      const line = `  ${file.rel}  ${fmtSize(file.size)}`
+      if (used + line.length > maxChars) {
+        truncated = true
+        break
+      }
+      lines.push(line)
+      used += line.length + 1
+    }
+    if (truncated) break
+  }
+
+  return {
+    text: lines.join('\n'),
+    files: files.length,
+    truncated,
+  }
+}
+
+/** 粗略 token 估算：中文按 1 字 ≈ 1 token，英文按 4 字符 ≈ 1 token，取折中 */
+export const estimateTokens = (text: string) => Math.ceil(text.length / 2.5)
+
+export type Turn = { role: 'user' | 'assistant'; text: string }
+
+export type TrimResult = {
+  turns: Turn[]
+  dropped: number
+  droppedChars: number
+}
+
+/**
+ * 历史裁剪：从最新往回留，超预算就丢最旧的。
+ * 丢弃数量要如实返回，调用方据此发 `context.compacted` —— 静默压缩会让用户以为模型失忆。
+ */
+export function trimHistory(history: Turn[], maxChars = 24_000): TrimResult {
+  const kept: Turn[] = []
+  let used = 0
+  let dropped = 0
+  let droppedChars = 0
+
+  for (let i = history.length - 1; i >= 0; i--) {
+    const turn = history[i]
+    const size = turn.text.length
+    if (used + size > maxChars) {
+      dropped = i + 1
+      droppedChars = history.slice(0, dropped).reduce((sum, item) => sum + item.text.length, 0)
+      break
+    }
+    kept.unshift(turn)
+    used += size
+  }
+
+  return { turns: kept, dropped, droppedChars }
+}
+
+/** 系统提示：角色、工作区、地图、行为约束。分块拼，不写成一坨模板 */
+export function buildSystemPrompt(input: {
+  roleId: string
+  workspaceDir: string
+  map: WorkspaceMap
+  fullAccess: boolean
+}): string {
+  const blocks = [
+    `你是工作区里的执行者，角色标识 ${input.roleId}。`,
+    `工作区：${input.workspaceDir}`,
+    input.fullAccess
+      ? '权限：完全访问（可以写文件、建目录、执行命令）。'
+      : '权限：只读（不能写文件、建目录或执行命令；需要时请让用户在输入区开启「完全访问」）。',
+    input.map.text
+      ? `文件概览（${input.map.files} 个文件${input.map.truncated ? '，已截断' : ''}）：\n${input.map.text}`
+      : '文件概览：（空目录）',
+    [
+      '规则：',
+      '1. 先看再改：改文件前用 read_file 确认原文，不要凭猜测编辑。',
+      '2. 引用代码时给文件名和行号。',
+      '3. 找不到就说找不到，不要编造路径。',
+      '4. 结论写在最前面，过程可以简短。',
+    ].join('\n'),
+  ]
+
+  return blocks.join('\n\n')
+}
+
+export { readdir, stat, relPath }
