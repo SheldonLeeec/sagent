@@ -37,6 +37,8 @@ export function createHttpAdapter(transport: RunTransport): AgentAdapter {
       try {
         for await (const frame of transport.events(request.runId, 0, signal)) {
           if (frame.kind === 'error') throw new Error(frame.event.message)
+          /* 这条流只承载 run 事件；会议事件走自己的通道 */
+          if (frame.kind !== 'run') continue
 
           const { seq: _seq, ts: _ts, runId: _runId, ...event } = frame.event
           if (event.type === 'run.finished') return event.outcome

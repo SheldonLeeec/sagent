@@ -3,19 +3,9 @@ import { Download, Plus, Send, X } from './icons'
 import { RoleAvatar } from './RoleAvatar'
 import { roles as seedRoles } from './data'
 import type { Role } from './data'
+import type { MeetingState } from './runtime/meetingState'
 
-export type MeetingLine = { id: string; roleId: string; name: string; round: number; text: string; kind: 'talk' | 'ask' | 'answer' | 'result' }
-
-export type MeetingState = {
-  seats: string[]
-  round: number
-  speaking: string | null
-  running: boolean
-  log: MeetingLine[]
-  asking: null | { question: string; options: string[] }
-  result: string | null
-}
-
+export type { MeetingLine, MeetingState } from './runtime/meetingState'
 
 /**
  * 结论逐字出现：先按长度算每字间隔，短文本慢一点、长文本快一点，
@@ -41,114 +31,31 @@ function useTypewriter(text: string) {
   return { text: text.slice(0, shown), typing: shown < text.length }
 }
 
-const hostRole = seedRoles.find((role) => role.id === 'host')!
-const host = hostRole
-
-export const initialMeeting: MeetingState = {
-  seats: ['host', 'architect', 'implementer', 'reviewer'],
-  round: 0,
-  speaking: null,
-  running: false,
-  log: [],
-  asking: null,
-  result: null,
-}
-
-/** 演示用的发言脚本；接入模型后由主持人调度真实发言。 */
-const script: { roleId: string; text: string }[] = [
-  { roleId: 'host', text: '先把目标对齐：这一轮要确定渲染层的拆分方式，终点是不破坏会议室与工作流。' },
-  { roleId: 'architect', text: '我倾向先定契约再动界面。契约没稳之前改界面，等于拆两次。' },
-  { roleId: 'implementer', text: '同意。我可以先把 Entry / Conversation 定下来，界面只读契约，不反向改状态。' },
-  { roleId: 'reviewer', text: '迁移期是最大风险：两套渲染并存时状态容易不同步。建议一次只切一个模式。' },
-  { roleId: 'host', text: '归纳一下：先契约、再对话模式、最后会议室与工作流。还差一个信息我拿不准。' },
-]
-
-const tail: { roleId: string; text: string }[] = [
-  { roleId: 'architect', text: '按你选的顺序，我会先出一份契约草案，字段不多但够用。' },
-  { roleId: 'implementer', text: '我接着把对话模式接上去，跑通一条消息的完整链路。' },
-]
-
-export function MeetingView({ state, onChange, roles = seedRoles }: {
+export function MeetingView({ state, onChange, onStart, onAnswer, onStop, onReset, roles = seedRoles }: {
   state: MeetingState
   onChange: (next: MeetingState | ((current: MeetingState) => MeetingState)) => void
+  onStart: (topic: string) => void
+  onAnswer: (value: string) => void
+  onStop: () => void
+  onReset: () => void
   roles?: Role[]
 }) {
   const [invite, setInvite] = useState(false)
-  const typed = useTypewriter(state.result ?? '')
   const [picker, setPicker] = useState(false)
   const [other, setOther] = useState('')
+  const [topic, setTopic] = useState(state.topic)
+  const typed = useTypewriter(state.result ?? '')
   const askRef = useRef<HTMLDivElement>(null)
   const resultRef = useRef<HTMLDivElement>(null)
+  const streamRef = useRef<HTMLDivElement>(null)
 
-  // 只有坐在桌边的人才会发言；主持人例外
-  const seated = (roleId: string) => roleId === 'host' || state.seats.includes(roleId)
-
-  const push = (line: Omit<MeetingLine, 'id'>) => onChange((current) => ({
-    ...current,
-    log: [...current.log, { ...line, id: `${line.roleId}-${Date.now()}-${current.log.length}` }],
-  }))
-
-  /* 进度从日志里推：切走视图 / 刷新后回来，不会重播开头，也不会卡在「运行中」 */
-  const answered = state.log.some((line) => line.kind === 'answer')
-  const answerText = state.log.find((line) => line.kind === 'answer')?.text ?? ''
-  const spoken = state.log.filter((line) => line.kind === 'talk').length
-  const tailSpoken = (() => {
-    const index = state.log.findIndex((line) => line.kind === 'answer')
-    if (index < 0) return 0
-    return state.log.slice(index).filter((line) => line.kind === 'talk' && seated(line.roleId)).length
-  })()
-
+  /* 发言流跟着最新一条走：会议的主产出是发言，不能只在侧栏里 */
   useEffect(() => {
-    if (!state.running || state.asking || state.result || answered || spoken === 0) return
-    const timer = window.setTimeout(() => {
-      const line = script.filter((item) => seated(item.roleId))[spoken - 1]
-      if (!line) {
-        onChange((current) => ({ ...current, running: false, speaking: null, asking: {
-          question: '顺序上你更希望哪一种？我会按你的选择安排后续。',
-          options: ['先定契约，再改对话模式', '先改对话模式，边做边定契约', '两个并行，我盯进度'],
-        } }))
-        return
-      }
-      const round = Math.floor(spoken / 2) + 1
-      onChange((current) => ({ ...current, round, speaking: line.roleId }))
-      push({ roleId: line.roleId, name: roles.find((role) => role.id === line.roleId)?.name ?? line.roleId, round, kind: 'talk', text: line.text })
-    }, 1100)
-    return () => window.clearTimeout(timer)
-  }, [state.running, state.asking, state.result, answered, spoken, state.seats])
+    const box = streamRef.current
+    if (box) box.scrollTop = box.scrollHeight
+  }, [state.log.length, state.streaming?.text, state.hostThinking])
 
-  /* 回答之后的收尾：补两条发言，再由主持人给结论 */
-  useEffect(() => {
-    if (!state.running || state.asking || state.result || !answered) return
-    const timer = window.setTimeout(() => {
-      const line = tail.filter((item) => seated(item.roleId))[tailSpoken]
-      if (line) {
-        onChange((current) => ({
-          ...current,
-          speaking: line.roleId,
-          log: [...current.log, {
-            id: `tail-${tailSpoken}-${Date.now()}`, roleId: line.roleId,
-            name: roles.find((role) => role.id === line.roleId)?.name ?? line.roleId,
-            round: current.round, kind: 'talk', text: line.text,
-          }],
-        }))
-        return
-      }
-      onChange((current) => ({
-        ...current,
-        running: false,
-        speaking: null,
-        result: `结论：\n1. 先定 Entry / Conversation 契约，字段够用即可。\n2. 对话模式先迁移，会议室与工作流保持原样。\n3. 每迁移一个模式跑一次冒烟，不通过就回退。\n\n你选的「${answerText}」已并入执行顺序。`,
-        log: [...current.log, { id: `result-${Date.now()}`, roleId: 'host', name: host.name, round: current.round, kind: 'result', text: '以上是本次结论，已写入会议记录。' }],
-      }))
-    }, tailSpoken === 0 ? 500 : 900)
-    return () => window.clearTimeout(timer)
-  }, [state.running, state.asking, state.result, answered, tailSpoken, state.seats])
-
-  /* 切走时把会议停在当前位置，回来点「继续」接着开 */
-  useEffect(() => () => {
-    onChange((current) => current.running ? { ...current, running: false, speaking: null } : current)
-  }, [])
-
+  /* 只有坐在桌边的人才会发言；主持人例外 */
   useEffect(() => {
     if (state.asking) askRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' })
   }, [state.asking])
@@ -158,22 +65,13 @@ export function MeetingView({ state, onChange, roles = seedRoles }: {
   }, [state.result])
 
   const start = () => {
-    if (state.round === 0) {
-      onChange({ ...initialMeeting, seats: state.seats, running: true, round: 1, speaking: 'host' })
-      push({ roleId: 'host', name: host.name, round: 1, kind: 'talk', text: '会议开始。今天要解决的是渲染层的拆分，先请各位把判断摆出来。' })
-      return
-    }
-    onChange((current) => ({ ...current, running: true }))
+    if (!topic.trim()) return
+    onStart(topic.trim())
   }
 
   const answer = (value: string) => {
     if (!value.trim()) return
-    onChange((current) => ({
-      ...current,
-      asking: null,
-      running: true,
-      log: [...current.log, { id: `ans-${Date.now()}`, roleId: 'you', name: '你', round: current.round, kind: 'answer', text: value }],
-    }))
+    onAnswer(value.trim())
     setOther('')
   }
 
@@ -195,7 +93,7 @@ export function MeetingView({ state, onChange, roles = seedRoles }: {
 
   const exportMinutes = () => {
     const lines = state.log.map((line) => `- ${line.name}（第 ${line.round} 轮）：${line.text}`)
-    const body = [`# 会议纪要`, '', `- 与席：${state.seats.length} 位（含主持人）`, `- 轮次：${state.round}`, '', '## 记录', ...lines, '', '## 结论', state.result ?? '（无）'].join('\n')
+    const body = [`# 会议纪要`, '', `- 议题：${state.topic || '（未记录）'}`, `- 与席：${state.seats.length} 位（含主持人）`, `- 轮次：${state.round}`, '', '## 记录', ...lines, '', '## 结论', state.result ?? '（无）'].join('\n')
     const blob = new Blob([body], { type: 'text/markdown;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
@@ -205,13 +103,13 @@ export function MeetingView({ state, onChange, roles = seedRoles }: {
     URL.revokeObjectURL(url)
   }
 
-  const finish = () => onChange((current) => ({
-    ...current,
-    running: false,
-    speaking: null,
-    asking: null,
-    result: current.result ?? '会议已由你提前结束。已完成的部分保留在右侧记录里，需要结论可以再跑一轮，或让主持人接着整理。',
-  }))
+  const statusText = state.error ? '会议出错'
+    : state.result ? '会议结束'
+      : state.asking ? '等待你的补充'
+        : state.speaking ? `${roles.find((role) => role.id === state.speaking)?.name ?? '有人'} 正在发言`
+          : state.hostThinking ? '主持人在判断'
+            : state.running ? '主持人协调中'
+              : '等待开始'
 
   return (
     <div className="meeting">
@@ -241,20 +139,18 @@ export function MeetingView({ state, onChange, roles = seedRoles }: {
 
           <div className="table-center">
             <span className="round-badge">{state.round === 0 ? '尚未开始' : `第 ${state.round} 轮`}</span>
-            <strong>
-              {state.result ? '会议结束' : state.asking ? '等待你的补充' : state.speaking ? `${roles.find((role) => role.id === state.speaking)?.name} 正在发言` : state.running ? '主持人协调中' : '等待开始'}
-            </strong>
+            <strong>{statusText}</strong>
             <small>{state.seats.length} 位与会 · 主持人自动参与</small>
           </div>
         </div>
 
         <div className="meeting-controls">
-          {!state.result && (
-            <button className="primary" onClick={start} disabled={state.running || Boolean(state.asking)}>
-              {state.round === 0 ? '开始会议' : '继续'}
+          {!state.result && !state.error && state.round === 0 && (
+            <button className="primary" onClick={start} disabled={state.running || !topic.trim()}>
+              开始会议
             </button>
           )}
-          {!state.result && (
+          {!state.result && !state.error && state.round === 0 && (
             <div className="invite-wrap">
               <button onClick={() => setInvite((open) => !open)} disabled={state.running}>
                 <Plus size={14} />邀请角色
@@ -273,11 +169,35 @@ export function MeetingView({ state, onChange, roles = seedRoles }: {
               )}
             </div>
           )}
-          {!state.result && state.round > 0 && <button className="danger" onClick={finish}><X size={14} />结束会议</button>}
-          {state.result && <button onClick={() => onChange({ ...initialMeeting, seats: state.seats })}><X size={14} />重置</button>}
+          {!state.result && state.round > 0 && <button className="danger" onClick={onStop}><X size={14} />结束会议</button>}
+          {(state.result || state.error) && <button onClick={onReset}><X size={14} />重置</button>}
           {state.result && <button onClick={exportMinutes}><Download size={14} />导出纪要</button>}
         </div>
       </div>
+
+      {/* 发言流：会议的主要产出。圆桌是「谁在说」，这里是「说了什么」 */}
+      {state.round > 0 && (
+        <div className="meeting-stream" ref={streamRef}>
+          {/* 结论有专门的卡片，这里不重复；ask 也在提问卡里 */}
+          {state.log.filter((line) => line.kind !== 'ask' && line.kind !== 'result').map((line) => (
+            <div key={line.id} className={`mline ${line.roleId === 'you' ? 'you' : ''} ${line.kind}`}>
+              <span className="mline-who">{line.name}</span>
+              <p>{line.text}</p>
+            </div>
+          ))}
+          {state.streaming && (
+            <div className="mline live">
+              <span className="mline-who">
+                {roles.find((role) => role.id === state.streaming?.roleId)?.name ?? '发言中'}
+              </span>
+              <p>{state.streaming.text}<i className="type-caret" aria-hidden /></p>
+            </div>
+          )}
+          {state.hostThinking && !state.streaming && (
+            <p className="trace-wait"><i />主持人在判断下一步…</p>
+          )}
+        </div>
+      )}
 
       {picker && (
         <div className="modal-wrap" onClick={() => setPicker(false)}>
@@ -288,13 +208,13 @@ export function MeetingView({ state, onChange, roles = seedRoles }: {
             </header>
             <div className="picker-list">
               {roles.filter((role) => role.id !== 'host').map((role) => {
-                const seated = state.seats.includes(role.id)
+                const isSeated = state.seats.includes(role.id)
                 return (
-                  <button key={role.id} className="picker-item" disabled={seated}
+                  <button key={role.id} className="picker-item" disabled={isSeated}
                     onClick={() => { inviteRole(role.id); setPicker(false) }}>
                     <RoleAvatar value={role.avatar} name={role.name} size={22} />
                     <span className="picker-text"><strong>{role.name}</strong><small>{role.description}</small></span>
-                    <span className="picker-state">{seated ? '在座' : '邀请'}</span>
+                    <span className="picker-state">{isSeated ? '在座' : '邀请'}</span>
                   </button>
                 )
               })}
@@ -321,6 +241,16 @@ export function MeetingView({ state, onChange, roles = seedRoles }: {
         </div>
       )}
 
+      {state.error && (
+        <div className="result-card">
+          <div className="assistant-heading">
+            <span className="agent-avatar">主</span>
+            <h3>会议中断</h3>
+          </div>
+          <p>{state.error}</p>
+        </div>
+      )}
+
       {state.result && (
         <div className="result-card" ref={resultRef}>
           <div className="assistant-heading">
@@ -333,7 +263,15 @@ export function MeetingView({ state, onChange, roles = seedRoles }: {
       )}
 
       {!state.round && !state.result && (
-        <p className="meeting-hint">先邀请角色入座，再点「开始会议」。主持人固定参与，负责串场、追问与最终结论。</p>
+        <div className="meeting-brief">
+          <input
+            value={topic}
+            placeholder="这次要解决什么？例如：第一版会议室做到什么程度才算可用"
+            onChange={(event) => setTopic(event.target.value)}
+            onKeyDown={(event) => { if (event.key === 'Enter') start() }}
+          />
+          <p className="meeting-hint">先写下议题、邀请角色，再点「开始会议」。主持人固定参与，负责派活、判断收敛与整理结论。</p>
+        </div>
       )}
     </div>
   )
@@ -343,7 +281,7 @@ export function MeetingLog({ state, roles = seedRoles }: { state: MeetingState; 
   const box = useRef<HTMLDivElement>(null)
   useEffect(() => {
     box.current?.scrollTo({ top: box.current.scrollHeight, behavior: 'smooth' })
-  }, [state.log.length])
+  }, [state.log.length, state.streaming?.text])
 
   return (
     <div className="meeting-log">
@@ -352,7 +290,7 @@ export function MeetingLog({ state, roles = seedRoles }: { state: MeetingState; 
         <span className="log-round">{state.round ? `第 ${state.round} 轮` : '未开始'}</span>
       </div>
       <div className="log-body" ref={box}>
-        {!state.log.length && <p className="empty-note">会议开始后，这里按轮次记录每位发言。</p>}
+        {!state.log.length && !state.streaming && <p className="empty-note">会议开始后，这里按轮次记录每位发言。</p>}
         {state.log.map((line) => (
           <div key={line.id} className={`log-line ${line.roleId === 'you' ? 'you' : ''} ${line.kind}`}>
             <div className="log-meta">
@@ -363,6 +301,21 @@ export function MeetingLog({ state, roles = seedRoles }: { state: MeetingState; 
             <p>{line.text}</p>
           </div>
         ))}
+        {state.streaming && (
+          <div className="log-line talk live">
+            <div className="log-meta">
+              <span className="log-avatar">
+                {roles.find((role) => role.id === state.streaming?.roleId)?.name.slice(0, 1) ?? '?'}
+              </span>
+              <strong>{roles.find((role) => role.id === state.streaming?.roleId)?.name ?? '发言中'}</strong>
+              <span className="log-round-tag">正在说</span>
+            </div>
+            <p>{state.streaming.text}<i className="type-caret" aria-hidden /></p>
+          </div>
+        )}
+        {state.hostThinking && !state.streaming && (
+          <p className="trace-wait"><i />主持人在判断下一步…</p>
+        )}
         {state.asking && <div className="log-line ask"><div className="log-meta"><span className="log-avatar">主</span><strong>主持人</strong><span className="log-round-tag">等你回答</span></div><p>{state.asking.question}</p></div>}
       </div>
     </div>

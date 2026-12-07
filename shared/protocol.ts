@@ -73,15 +73,101 @@ export type Envelope = {
 
 export type JsonPatch = { op: 'add' | 'remove' | 'replace'; path: string; value?: unknown }[]
 
+/* ────────────────────────── 会议室 ────────────────────────── */
+
+export type MeetingStatus = 'pending' | 'running' | 'waiting_input' | 'concluded' | 'cancelled' | 'failed'
+
+/** 会议里的一条记录。talk 是发言，ask/answer 是提问与回答，result 是结论 */
+export type MeetingLine = {
+  id: string
+  roleId: string
+  name: string
+  round: number
+  kind: 'talk' | 'ask' | 'answer' | 'result'
+  text: string
+}
+
+/**
+ * 主持人每一轮的决定。对应 Magentic-One 的 progress ledger 五问：
+ * 完成了吗 / 在原地打转吗 / 有实质进展吗 / 下一个该谁 / 给他什么指令。
+ */
+export type HostDecision = {
+  converged: boolean
+  /** 下一个发言者；收敛时为 null */
+  next: string | null
+  /** 给下一个发言者的具体指令 */
+  instruction: string
+  /** 为什么这么安排（展示给用户，让调度可核对） */
+  reason: string
+  /** 还缺什么（收敛时用于生成结论的骨架） */
+  missing: string[]
+  /** 需要人拍板时非空 */
+  ask: { text: string; options: string[] } | null
+}
+
 export type MeetingEvent =
   | { type: 'meeting.started'; topic: string; seats: string[] }
   | { type: 'meeting.round'; round: number }
-  | { type: 'seat.spoke'; roleId: string; text: string }
+  /** 主持人派活：谁、说什么。界面据此显示「思考中」 */
+  | { type: 'seat.thinking'; roleId: string; instruction: string; round: number }
+  | { type: 'seat.delta'; roleId: string; text: string }
+  /** 一次发言的产出。spend 让用户看到这场会花了多少，而不是月底看账单才知道 */
+  | { type: 'seat.spoke'; roleId: string; name: string; text: string; round: number; spend?: { tokens: number; ms: number } }
+  /** 主持人开始判断（界面显示「主持人在思考」） */
+  | { type: 'host.thinking' }
+  /** 主持人的判断。暴露出来，用户能看到「为什么让他发言」 */
+  | { type: 'host.decided'; decision: HostDecision }
+  | { type: 'meeting.question'; question: Question }
   | { type: 'meeting.concluded'; summary: string }
+  | { type: 'meeting.failed'; code: ErrorCode; message: string }
+
+export type MeetingRequest = {
+  protocol: number
+  meetingId: string
+  workspaceId: string
+  topic: string
+  /** 与席角色。名称与简介由客户端带来，服务端不依赖客户端的角色表 */
+  seats: { id: string; name: string; brief?: string }[]
+  providerId: string
+  model: string
+  workspaceDir: string
+  /** 发言总次数上限，默认 8。到顶强制收敛，不无限开下去 */
+  maxTurns?: number
+  budget?: { maxWallClockMs?: number; maxTokens?: number }
+}
+
+export type MeetingSnapshot = {
+  meetingId: string
+  topic: string
+  seats: { id: string; name: string; brief?: string }[]
+  status: MeetingStatus
+  round: number
+  turns: number
+  speaking: string | null
+  lines: MeetingLine[]
+  question: Question | null
+  result: string | null
+  lastSeq: number
+  startedAt: number
+  endedAt?: number
+  error?: string
+}
+
+/**
+ * 会议事件的信封。会议跨多次发言（每次发言是一次模型调用），
+ * 所以 seq 的作用域是**整个会议**，不是单次发言 —— 客户端只订阅一条流。
+ */
+export type MeetingEnvelope = {
+  seq: number
+  ts: number
+  meetingId: string
+  /** 当前轮次，方便界面直接按轮分组，不用自己数 */
+  round: number
+}
 
 export type SseFrame =
   | { kind: 'run'; event: Envelope & RunEvent }
-  | { kind: 'meeting'; event: Envelope & MeetingEvent }
+  | { kind: 'meeting'; event: MeetingEnvelope & MeetingEvent }
   | { kind: 'state'; event: Envelope & { type: 'snapshot' | 'delta'; patch?: JsonPatch } }
   | { kind: 'error'; event: Envelope & { code: ErrorCode; message: string; retryable: boolean } }
 

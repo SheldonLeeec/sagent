@@ -18,9 +18,11 @@ import {
 import { openSecure, readAll } from './egress.ts'
 import { createRunRegistry } from './runs.ts'
 import { executeRun } from './execute.ts'
+import { createMeetingRegistry, driveMeeting } from './meeting.ts'
+import { openAICompatClient } from './model.ts'
 import { loadMcpTools } from './mcp.ts'
 import { registerTools } from './tools/index.ts'
-import type { RunRequest } from '../shared/protocol.ts'
+import type { MeetingRequest, RunRequest } from '../shared/protocol.ts'
 
 /**
  * 本地服务：只监听 127.0.0.1，只接受本机来源。
@@ -97,6 +99,38 @@ function authorized(_req: IncomingMessage): boolean {
   return true
 }
 
+/**
+ * 打开一条 SSE 流：先按游标补放历史，再挂实时。
+ * run 与 meeting 共用 —— 两条流的补放语义完全一致，没必要写两遍。
+ */
+function streamEvents(
+  req: IncomingMessage,
+  res: ServerResponse,
+  from: number,
+  subscribe: (send: (frame: { kind: string; event: { seq: number } }) => void) => () => void,
+) {
+  res.writeHead(200, {
+    'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': 'no-store',
+    connection: 'keep-alive',
+    'x-accel-buffering': 'no',
+  })
+
+  const write = (frame: { kind: string; event: { seq: number } }) => {
+    /* id 必须是 seq：不写 id，浏览器重连时不会带 Last-Event-ID */
+    res.write(`id: ${frame.event.seq}\n`)
+    res.write(`event: ${frame.kind}\n`)
+    res.write(`data: ${JSON.stringify(frame)}\n\n`)
+  }
+
+  const unsubscribe = subscribe(write)
+  const keepAlive = setInterval(() => res.write(': ping\n\n'), 15_000)
+  req.on('close', () => {
+    clearInterval(keepAlive)
+    unsubscribe()
+  })
+}
+
 const server = createServer((req, res) => {
   void handle(req, res).catch((error: unknown) => {
     const message = error instanceof Error ? error.message : String(error)
@@ -105,6 +139,7 @@ const server = createServer((req, res) => {
 })
 
 const registry = createRunRegistry()
+const meetings = createMeetingRegistry()
 
 async function handle(req: IncomingMessage, res: ServerResponse) {
   if (!isLocalOrigin(req)) {
@@ -314,28 +349,8 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       fail(res, 404, 'run 不存在')
       return
     }
-
     const from = Number(url.searchParams.get('from') ?? 0) || 0
-    res.writeHead(200, {
-      'content-type': 'text/event-stream; charset=utf-8',
-      'cache-control': 'no-store',
-      connection: 'keep-alive',
-      'x-accel-buffering': 'no',
-    })
-
-    const write = (frame: { kind: string; event: { seq: number } }) => {
-      /* id 必须是 seq：不写 id，浏览器重连时不会带 Last-Event-ID */
-      res.write(`id: ${frame.event.seq}\n`)
-      res.write(`event: ${frame.kind}\n`)
-      res.write(`data: ${JSON.stringify(frame)}\n\n`)
-    }
-
-    const unsubscribe = registry.subscribe(runId, from, write)
-    const keepAlive = setInterval(() => res.write(': ping\n\n'), 15_000)
-    req.on('close', () => {
-      clearInterval(keepAlive)
-      unsubscribe()
-    })
+    streamEvents(req, res, from, (send) => registry.subscribe(runId, from, send))
     return
   }
 
@@ -359,6 +374,129 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     }
     registry.cancel(runId)
     send(res, 200, { ok: true })
+    return
+  }
+
+  /* ───────────────────────── 会议室 ───────────────────────── */
+
+  if (method === 'POST' && path === '/api/meetings') {
+    const body = (await readBody(req, 1024 * 1024)) as unknown as MeetingRequest
+    if (body.protocol !== PROTOCOL_VERSION) {
+      fail(res, 400, `协议版本不匹配：${String(body.protocol)}`)
+      return
+    }
+    if (!body.topic?.trim()) {
+      fail(res, 400, 'topic 不能为空')
+      return
+    }
+    if (!Array.isArray(body.seats) || body.seats.length < 2) {
+      fail(res, 400, '至少需要两个与席角色')
+      return
+    }
+
+    const provider = getProvider(body.providerId)
+    if (!provider) {
+      fail(res, 400, `未知 provider：${String(body.providerId)}`)
+      return
+    }
+    if (!provider.models.includes(body.model)) {
+      fail(res, 400, `模型 ${String(body.model)} 不属于 ${provider.id}`)
+      return
+    }
+    const apiKey = resolveKey(provider.id)
+    if (!apiKey) {
+      fail(res, 400, '还没有配置密钥')
+      return
+    }
+
+    const meetingId = body.meetingId || randomUUID()
+    const request: MeetingRequest = {
+      ...body,
+      meetingId,
+      seats: body.seats
+        .filter((seat) => seat && typeof seat.id === 'string' && typeof seat.name === 'string')
+        .map((seat) => ({ id: seat.id, name: seat.name, brief: typeof seat.brief === 'string' ? seat.brief : undefined })),
+    }
+    meetings.create(request)
+    void driveMeeting({ registry: meetings, meetingId, provider, apiKey, client: openAICompatClient })
+      .finally(() => meetings.prune())
+    send(res, 202, { meetingId })
+    return
+  }
+
+  if (method === 'GET' && path === '/api/meetings') {
+    send(res, 200, { meetings: meetings.list() } as unknown as Json)
+    return
+  }
+
+  const meetingEventsMatch = /^\/api\/meetings\/([^/]+)\/events$/.exec(path)
+  if (meetingEventsMatch && method === 'GET') {
+    const meetingId = decodeURIComponent(meetingEventsMatch[1])
+    if (!meetings.get(meetingId)) {
+      fail(res, 404, '会议不存在')
+      return
+    }
+    const from = Number(url.searchParams.get('from') ?? 0) || 0
+    streamEvents(req, res, from, (send) => meetings.subscribe(meetingId, from, send))
+    return
+  }
+
+  const meetingAnswerMatch = /^\/api\/meetings\/([^/]+)\/answer$/.exec(path)
+  if (meetingAnswerMatch && method === 'POST') {
+    const meetingId = decodeURIComponent(meetingAnswerMatch[1])
+    if (!meetings.get(meetingId)) {
+      fail(res, 404, '会议不存在')
+      return
+    }
+    const body = await readBody(req)
+    const answerText = typeof body.answer === 'string' ? body.answer.trim() : ''
+    if (!answerText) {
+      fail(res, 400, 'answer 不能为空')
+      return
+    }
+    /* 一次性消费：重复提交同一个回答不会让会议继续两次 */
+    if (meetings.answer(meetingId, answerText)) {
+      send(res, 200, { ok: true })
+      return
+    }
+
+    /* 服务重启过：内存里的等待点没了，但问题还在记录里 —— 写进转写后重新拉起 */
+    const meeting = meetings.get(meetingId)
+    if (meeting && meeting.status === 'waiting_input' && meetings.recordAnswer(meetingId, answerText)) {
+      const provider = getProvider(meeting.request.providerId)
+      const apiKey = provider ? resolveKey(provider.id) : undefined
+      if (provider && apiKey) {
+        void driveMeeting({ registry: meetings, meetingId, provider, apiKey, client: openAICompatClient })
+          .finally(() => meetings.prune())
+        send(res, 200, { ok: true, resumed: true })
+        return
+      }
+    }
+
+    send(res, 409, { error: '这场会议当前没有待回答的问题' })
+    return
+  }
+
+  const meetingCancelMatch = /^\/api\/meetings\/([^/]+)\/cancel$/.exec(path)
+  if (meetingCancelMatch && method === 'POST') {
+    const meetingId = decodeURIComponent(meetingCancelMatch[1])
+    if (!meetings.get(meetingId)) {
+      fail(res, 404, '会议不存在')
+      return
+    }
+    meetings.cancel(meetingId)
+    send(res, 200, { ok: true })
+    return
+  }
+
+  const meetingMatch = /^\/api\/meetings\/([^/]+)$/.exec(path)
+  if (meetingMatch && method === 'GET') {
+    const snapshot = meetings.snapshot(decodeURIComponent(meetingMatch[1]))
+    if (!snapshot) {
+      fail(res, 404, '会议不存在')
+      return
+    }
+    send(res, 200, snapshot as unknown as Json)
     return
   }
 
@@ -387,6 +525,9 @@ if (isMain) {
   server.listen(PORT, HOST, () => {
     console.log(`[sagent] local service on http://${HOST}:${PORT} (protocol ${PROTOCOL_VERSION})`)
     startMcp()
+    void meetings.restoreAll()
+      .then((count) => { if (count) console.log(`[sagent] 已恢复 ${count} 场会议记录`) })
+      .catch(() => { /* 记录读不出来不影响服务 */ })
   })
 
   for (const signal of ['SIGINT', 'SIGTERM'] as const) {

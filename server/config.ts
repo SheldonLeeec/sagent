@@ -66,8 +66,10 @@ function write(config: Config) {
   }
 }
 
-export function hostOf(baseUrl: string): string {
-  try {
+/** 会议记录等运行数据也放这个目录，测试里可以用 SAGENT_DATA_DIR 隔离 */
+export const dataRoot = dataDir
+
+export function hostOf(baseUrl: string): string {  try {
     return new URL(baseUrl).host
   } catch {
     return ''

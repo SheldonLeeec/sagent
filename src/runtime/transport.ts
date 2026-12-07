@@ -28,9 +28,9 @@ const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, r
   signal.addEventListener('abort', onAbort, { once: true })
 })
 
-/** 读一次 SSE 连接，按 `data:` 行切帧 */
-async function* readOnce(base: string, runId: string, from: number, signal: AbortSignal): AsyncGenerator<SseFrame> {
-  const response = await fetch(`${base}/api/runs/${encodeURIComponent(runId)}/events?from=${from}`, {
+/** 读一次 SSE 连接，按 `data:` 行切帧。run 与 meeting 共用同一份解析。 */
+export async function* readSseFrames(url: string, signal: AbortSignal): AsyncGenerator<SseFrame> {
+  const response = await fetch(url, {
     signal,
     headers: { accept: 'text/event-stream' },
   })
@@ -94,7 +94,7 @@ export function createHttpTransport(base = ''): RunTransport {
 
       while (!signal.aborted) {
         try {
-          for await (const frame of readOnce(base, runId, cursor, signal)) {
+          for await (const frame of readSseFrames(`${base}/api/runs/${encodeURIComponent(runId)}/events?from=${cursor}`, signal)) {
             cursor = Math.max(cursor, frame.event.seq)
             attempt = 0
             yield frame

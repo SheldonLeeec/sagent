@@ -3,7 +3,9 @@ import { Folder, Panel } from './icons'
 import { Rail } from './Rail'
 import { ChatView } from './ChatView'
 import { RolePalette } from './RolePalette'
-import { MeetingLog, MeetingView, initialMeeting } from './MeetingView'
+import { MeetingLog, MeetingView } from './MeetingView'
+import { initialMeeting, applyMeetingEvent, fromMeetingSnapshot } from './runtime/meetingState'
+import { createMeetingClient } from './runtime/meeting'
 import { FlowView, initialFlow } from './FlowView'
 import type { FlowBlock, FlowState } from './FlowView'
 import { Composer } from './Composer'
@@ -24,6 +26,7 @@ import { createHttpTransport } from './runtime/transport'
 import { applyEvent } from './runtime/project'
 import { chatSpec } from './runtime/spec'
 import { api, toProvider } from './api'
+import { PROTOCOL_VERSION } from '../shared/protocol'
 import { createLocalStore } from './runtime/store'
 import type { Store } from './runtime/store'
 
@@ -47,6 +50,8 @@ const boot = store.loadSync?.() ?? {}
 const transport = createHttpTransport()
 /* 想看演示回放就 `VITE_ADAPTER=mock npm run dev`，默认走真模型 */
 const runs = createRunStore(import.meta.env.VITE_ADAPTER === 'mock' ? createMockAdapter() : createHttpAdapter(transport))
+/* 会议是长连接：整个页面只用一个客户端，避免每次渲染都重建 */
+const meetingClient = createMeetingClient()
 
 /** 上次关窗/刷新时正在跑的回复：定时器已经没了，恢复成「已停止」，否则会永久占着输入区。 */
 function reviveWorkspaces(list: Workspace[]): Workspace[] {
@@ -130,7 +135,31 @@ export function App() {
 
   const role = roleList.find((item) => item.id === roleId) ?? roleList[0]
   const flowHistory = useRef<FlowState[]>([])
+  const meetingAbort = useRef<AbortController | null>(null)
   useEffect(() => () => runs.stopAll(), [])
+  useEffect(() => () => meetingAbort.current?.abort(), [])
+
+  /**
+   * 刷新恢复：本地只记会议 id，状态一律从服务端拉。
+   * 两份真相迟早会不一致 —— 服务端还在跑，本地却以为是停的。
+   */
+  useEffect(() => {
+    const id = loadJson<string | null>('sagent-meeting-id', null)
+    if (!id) return
+    void meetingClient.snapshot(id)
+      .then((snapshot) => {
+        if (!snapshot) return
+        setMeeting(fromMeetingSnapshot(snapshot))
+        if (snapshot.status === 'running' || snapshot.status === 'waiting_input') {
+          void followMeeting(id, snapshot.lastSeq)
+        }
+      })
+      .catch(() => { /* 服务没起来就当没有历史会议 */ })
+  }, [])
+
+  useEffect(() => {
+    if (meeting.meetingId) saveJson('sagent-meeting-id', meeting.meetingId)
+  }, [meeting.meetingId])
 
   const workspace = spaces.find((item) => item.id === wsId) ?? spaces[0]
   const providerReady = providerList.some((item) => item.keyConfigured)
@@ -357,6 +386,97 @@ export function App() {
     runs.stop(current.id)
   }
 
+  /* ───────────────────────── 会议室 ───────────────────────── */
+
+  /** 订阅会议事件流。刷新、切走再回来都走这里，靠 from 游标续上。 */
+  const followMeeting = async (meetingId: string, from: number) => {
+    meetingAbort.current?.abort()
+    const controller = new AbortController()
+    meetingAbort.current = controller
+
+    try {
+      for await (const frame of meetingClient.events(meetingId, from, controller.signal)) {
+        if (frame.kind !== 'meeting') continue
+        /* 只剥掉信封字段；`round` 留给事件自己（meeting.round 需要它） */
+        const { seq: _seq, ts: _ts, meetingId: _id, ...event } = frame.event
+        setMeeting((current) => applyMeetingEvent(current, event))
+      }
+    } catch (error) {
+      if (controller.signal.aborted) return
+      const message = error instanceof Error ? error.message : String(error)
+      setMeeting((current) => ({ ...current, running: false, hostThinking: false, error: message }))
+    }
+  }
+
+  const startMeeting = (topic: string) => {
+    const meetingId = uid('mtg')
+    const provider = providerList[0]
+    const seats = meeting.seats
+      .filter((id) => id !== 'host')
+      .map((id) => {
+        const item = roleList.find((roleItem) => roleItem.id === id)
+        return { id, name: item?.name ?? id, brief: item?.description }
+      })
+
+    setMeeting({
+      ...initialMeeting,
+      meetingId,
+      topic,
+      seats: meeting.seats,
+      running: true,
+      round: 1,
+    })
+
+    void meetingClient
+      .start({
+        protocol: PROTOCOL_VERSION,
+        meetingId,
+        workspaceId: wsId,
+        topic,
+        seats,
+        providerId: provider?.id ?? 'deepseek',
+        model: provider?.defaultModel ?? role.model,
+        workspaceDir: workspace.directory,
+      })
+      .then(() => followMeeting(meetingId, 0))
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error)
+        setMeeting((current) => ({ ...current, running: false, error: message }))
+      })
+  }
+
+  const answerMeeting = (value: string) => {
+    const meetingId = meeting.meetingId
+    if (!meetingId) return
+    setMeeting((current) => ({
+      ...current,
+      asking: null,
+      running: true,
+      log: [...current.log, {
+        id: `ans-${Date.now()}`,
+        roleId: 'you',
+        name: '你',
+        round: current.round,
+        kind: 'answer',
+        text: value,
+      }],
+    }))
+    void meetingClient.answer(meetingId, value).catch((error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error)
+      setMeeting((current) => ({ ...current, running: false, error: message }))
+    })
+  }
+
+  const stopMeeting = () => {
+    if (meeting.meetingId) void meetingClient.cancel(meeting.meetingId)
+  }
+
+  const resetMeeting = () => {
+    meetingAbort.current?.abort()
+    meetingAbort.current = null
+    setMeeting((current) => ({ ...initialMeeting, seats: current.seats }))
+  }
+
   const regenerate = (entryId: string) => {
     if (running) return
     const index = conversation.entries.findIndex((entry) => entry.id === entryId)
@@ -514,7 +634,10 @@ export function App() {
                   onRewind={rewindTo}
                   onPickSample={(text) => { setDraft(text); setComposerFocus((value) => value + 1) }} />
               )}
-              {mode === 'meeting' && <MeetingView state={meeting} onChange={setMeeting} roles={roleList} />}
+              {mode === 'meeting' && (
+                <MeetingView state={meeting} onChange={setMeeting} roles={roleList}
+                  onStart={startMeeting} onAnswer={answerMeeting} onStop={stopMeeting} onReset={resetMeeting} />
+              )}
               {mode === 'flow' && (
                 <FlowView state={flow} onChange={updateFlow} roles={roleList}
                   canUndo={flowHistory.current.length > 0} onUndo={undoFlow}

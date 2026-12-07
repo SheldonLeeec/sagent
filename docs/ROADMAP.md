@@ -178,6 +178,10 @@ process.env.DEEPSEEK_API_KEY  >  config.json 里的 key  >  未配置
 
 ## 2. 阶段二：会议室
 
+> 状态：**已完成**（2026-12-07）。服务端 `server/meeting.ts`（状态机 + 注册表）、`server/meetingStore.ts`（落盘与恢复）；
+> 客户端 `src/runtime/meeting.ts`（SSE 客户端）、`src/runtime/meetingState.ts`（事件投影）；界面 `MeetingView.tsx` 已改为消费事件。
+> 断言 17 条：`tests/meeting.test.mjs`（解析）+ `tests/meeting-drive.test.mjs`（状态机）+ `tests/meeting-store.test.mjs`（持久化）。
+
 复用阶段一的全部底座，新增的只有「多角色协议」。
 
 - **会议状态机**（服务端）：议题 → 开场 → 逐个发言 → 主持人提问（`task.blocked`）→ 收敛 → 结论。
