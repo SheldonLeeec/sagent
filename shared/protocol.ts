@@ -1,4 +1,6 @@
-import type { Budget, Question, RunEvent, TaskResult } from './contracts.ts'
+import type { Budget, ErrorCode, Question, RunEvent, TaskResult } from './contracts.ts'
+
+export type { ErrorCode }
 
 /**
  * 线协议：客户端与服务端共用的唯一真相。
@@ -18,14 +20,15 @@ export type ChatTurn = { role: 'user' | 'assistant'; text: string }
 export type AttachmentRef = { id: string; name: string; kind: 'image' | 'file' }
 
 /**
- * provider 的元数据留在客户端（用户可改），服务端只拿它去解析密钥：
- * 先查设置页存的，再查 keyEnv 指向的环境变量。
+ * 服务端持有的 provider 视图（`GET /api/providers` 的返回形状）。
+ * 客户端只读；地址与密钥都由服务端解析，运行请求里只传 id。
  */
 export type ProviderConfig = {
   id: string
+  name: string
   baseUrl: string
-  model: string
-  keyEnv?: string
+  models: string[]
+  defaultModel: string
 }
 
 export type RunRequest = {
@@ -38,10 +41,14 @@ export type RunRequest = {
   workspaceId: string
   conversationId: string
   roleId: string
-  provider: ProviderConfig
+  /** 服务端按 id 解析 baseUrl 与密钥，并校验 model 属于该 provider */
+  providerId: string
+  model: string
   goal: string
   history: ChatTurn[]
-  /** 回答上一次的 interrupt */
+  /** 恢复：指向被中断的那个 run；必须与 resume 同时出现或同时缺席 */
+  resumeOf?: string
+  /** 回答上一次的 interrupt，interruptId 一次性消费 */
   resume?: { interruptId: string; answer: string }[]
   attachments?: AttachmentRef[]
   budget?: Partial<Budget>
@@ -67,10 +74,6 @@ export type MeetingEvent =
   | { type: 'meeting.round'; round: number }
   | { type: 'seat.spoke'; roleId: string; text: string }
   | { type: 'meeting.concluded'; summary: string }
-
-export type ErrorCode =
-  | 'auth' | 'rate_limit' | 'context_overflow'
-  | 'tool_denied' | 'timeout' | 'upstream' | 'cancelled'
 
 export type SseFrame =
   | { kind: 'run'; event: Envelope & RunEvent }

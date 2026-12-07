@@ -54,30 +54,26 @@ export function applyEvent(entry: Entry, event: RunEvent): Entry {
       return { ...entry, text: (entry.text ?? '') + event.text }
 
     case 'run.finished': {
-      /* 已经停止的条目不再被收尾事件改写，否则「已停止」会被覆盖成成功 */
+      /* 终态只认这一个事件，且只收尾一次 */
       if (!entry.running) return entry
       const spent = entry.startedAt ? Date.now() - entry.startedAt : 0
-      const tail = event.outcome.type === 'interrupt'
-        ? (event.outcome.interrupts[0] ? `需要你确认：${event.outcome.interrupts[0].text}` : '等待你确认。')
-        : event.outcome.result.summary
+      const outcome = event.outcome
+      const tail = outcome.type === 'success'
+        ? outcome.result.summary
+        : outcome.type === 'interrupt'
+          ? (outcome.interrupts[0] ? `需要你确认：${outcome.interrupts[0].text}` : '等待你确认。')
+          : outcome.type === 'cancelled'
+            ? '已停止。已经跑完的步骤留在上面。'
+            : `运行失败：${outcome.message}`
       return {
         ...entry,
         running: false,
-        stopped: false,
+        stopped: outcome.type === 'cancelled',
         elapsed: spent,
         ms: spent,
         text: entry.text || tail,
       }
     }
-
-    case 'run.failed':
-      if (!entry.running) return entry
-      return {
-        ...entry,
-        running: false,
-        stopped: false,
-        text: entry.text || `运行失败：${event.message}`,
-      }
 
     default:
       return entry

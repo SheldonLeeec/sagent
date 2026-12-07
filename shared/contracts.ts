@@ -5,7 +5,7 @@
  * 这一层不依赖 React，也不认识界面类型。
  */
 
-export type TaskStatus = 'done' | 'partial' | 'failed' | 'blocked' | 'rejected'
+export type TaskStatus = 'done' | 'partial' | 'failed' | 'blocked' | 'rejected' | 'cancelled'
 
 export type ArtifactRef = {
   id: string
@@ -75,13 +75,27 @@ export type Question = {
   allowOther?: boolean
 }
 
+/** 失败原因。放在契约层，因为终态要用；协议层的 error 帧直接复用它。 */
+export type ErrorCode =
+  | 'auth' | 'rate_limit' | 'context_overflow'
+  | 'tool_denied' | 'timeout' | 'upstream' | 'cancelled' | 'internal'
+
 /**
- * 一次运行的终态。中断不是失败：它在等用户回答，恢复时用新的 run 带 resume。
+ * 一次运行的终态。**每个 run 只发一个**，且必须是 `run.finished` 里的这一个。
+ *
+ * 四种终态与 docs/ORCHESTRATION.md 2.1 一一对应：
+ * - success：正常交付
+ * - interrupt：等人回答，不是失败，恢复走新 run
+ * - cancelled：用户主动停止
+ * - failed：不可恢复的错误
+ *
  * 参考 AG-UI 的 RunFinished.outcome 与 LangGraph 的 interrupt/resume。
  */
 export type RunOutcome =
   | { type: 'success'; result: TaskResult }
   | { type: 'interrupt'; interrupts: Question[] }
+  | { type: 'cancelled'; reason?: string }
+  | { type: 'failed'; code: ErrorCode; message: string }
 
 /**
  * 推给界面的最小事件集。界面不认识模型 chunk，只认这几种。
@@ -119,8 +133,8 @@ export type RunEvent =
   | { type: 'task.blocked'; taskId: string; question: Question }
   /** 上下文被压缩：丢了哪些、摘要是什么。压缩本身也要留痕，否则用户以为模型失忆。 */
   | { type: 'context.compacted'; taskId: string; dropped: number; summary: string }
+  /** 唯一的终态出口。取消与失败也走这里，不再另设 run.failed。 */
   | { type: 'run.finished'; outcome: RunOutcome }
-  | { type: 'run.failed'; taskId: string; message: string }
 
 export type Emit = (event: RunEvent) => void
 

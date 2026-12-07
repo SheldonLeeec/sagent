@@ -312,17 +312,11 @@ export function App() {
     })
   }
 
+  /** 停止 = 让 runtime 发 cancelled 终态，收尾由 applyEvent 统一处理 */
   const stopRun = () => {
     const current = conversation.entries.find((entry) => entry.kind === 'reply' && entry.running)
     if (!current) return
     runs.stop(current.id)
-    updateEntry(wsId, convId, current.id, (entry) => ({
-      ...entry,
-      running: false,
-      stopped: true,
-      elapsed: Date.now() - (entry.startedAt ?? Date.now()),
-      text: entry.text || '已停止。已经跑完的步骤留在上面。',
-    }))
   }
 
   const regenerate = (entryId: string) => {

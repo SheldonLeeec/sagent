@@ -93,7 +93,7 @@ accepted ──(清单空 && 是根)──> 交付用户
 每次返回都必须带这个结构，缺字段视为无效返回（打回重做）。
 
 ```ts
-type TaskStatus = 'done' | 'partial' | 'failed' | 'blocked' | 'rejected'
+type TaskStatus = 'done' | 'partial' | 'failed' | 'blocked' | 'rejected' | 'cancelled'
 
 type TaskResult = {
   taskId: string

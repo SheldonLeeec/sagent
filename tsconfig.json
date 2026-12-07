@@ -14,5 +14,5 @@
     "noUnusedParameters": false,
     "allowImportingTsExtensions": true
   },
-  "include": ["src"]
+  "include": ["src", "server", "shared"]
 }

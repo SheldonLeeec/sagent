@@ -94,10 +94,12 @@ process.env.DEEPSEEK_API_KEY  >  config.json 里的 key  >  未配置
 
 - 密钥永不出现在：`/api/providers` 响应、SSE 事件、日志、错误信息、`dist/` 产物。
 - 所有出站错误在落日志前做一次 scrub：`sk-[A-Za-z0-9]{16,}` → `sk-***`（抄 OpenHands 的「持久化前擦除密钥」）。
+- **运行请求只传 `providerId` + `model`**：服务端按 id 解析地址与密钥，并校验 `model` 属于该 provider 的 `models` 列表 —— 防止「拿 A 家的密钥去请求 B 家的地址」。设置页仍然可以编辑地址，但编辑的是服务端配置，运行请求里永远不出现 URL。
 - **地址变更的信任边界**：既然 `PUT /api/providers/:id` 能改 `url`，服务端又拿着密钥去请求它，就必须有三道闸 ——
   1. 只允许 `https`；
-  2. 解析后拒绝私网 / 回环 / 链路本地地址，禁止跨主机重定向；
+  2. **出站校验发生在连接时，不是保存时**：DNS 可以在保存之后变（DNS rebinding），所以每次真正发请求前都要解析并检查实际连接用的 IP，拒绝私网 / 回环 / 链路本地 / 保留地址；每一跳重定向都要重新校验，或者干脆禁止跨主机重定向；
   3. **密钥与 host 绑定**：改了 host，旧密钥自动失效，必须重新填写。否则等于「改个地址就把密钥发到我控制的服务器」。
+- **「测试连接」和正式请求共用同一个出站校验器**，不允许测试走一条宽松路径 —— 否则测试通过、正式请求被拦，或者反过来更糟。
 - `PUT secret` 只接受来自 `127.0.0.1` 的请求；线上阶段由鉴权中间件接管。
 - 前端不把密钥写进 localStorage、不放进任何全局状态。
 
@@ -244,7 +246,7 @@ export type RunRequest = {
   workspaceId: string
   conversationId: string
   roleId: string
-  provider: string                 // provider id，地址与密钥由服务端解析，客户端不传 URL
+  providerId: string               // 服务端按 id 解析 baseUrl 与密钥，客户端不传 URL
   model: string
   goal: string
   history: { role: 'user' | 'assistant'; text: string }[]
