@@ -65,6 +65,11 @@ export function applyEvent(entry: Entry, event: RunEvent): Entry {
           : outcome.type === 'cancelled'
             ? '已停止。已经跑完的步骤留在上面。'
             : `运行失败：${outcome.message}`
+      /* 失败原因必须露出来。之前只在没有正文时才写原因，
+         结果「写了文件但撞到步数上限」这种半成功，界面上只剩「失败」两个字 */
+      const note = outcome.type === 'failed'
+        ? `\n\n> 运行中止：${outcome.message}`
+        : ''
       return {
         ...entry,
         running: false,
@@ -72,7 +77,7 @@ export function applyEvent(entry: Entry, event: RunEvent): Entry {
         failed: outcome.type === 'failed',
         elapsed: spent,
         ms: spent,
-        text: entry.text || tail,
+        text: entry.text ? `${entry.text}${note}` : (note.trim() || tail),
       }
     }
 

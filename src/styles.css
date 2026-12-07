@@ -1578,3 +1578,10 @@ label { display: grid; gap: 5px; color: var(--text); font-size: 12px; }
 .flow-log-full p { margin: 0 0 6px; }
 .flow-log-full ul, .flow-log-full ol { margin: 0 0 6px; padding-inline-start: 16px; }
 .flow-log-full code { font-size: 11px; padding: 1px 4px; border-radius: 4px; background: var(--muted); }
+
+/* 派发者验收回执：跟节点产出区分开，一眼看到「交付收到没有」 */
+.log-chip.receipt {
+  border: 1px dashed var(--line-strong);
+  background: transparent;
+  color: var(--muted-2);
+}

@@ -273,10 +273,16 @@ export const builtinTools: Tool[] = [
         const command = str(args.command)
         const timeoutMs = Math.min(120_000, Math.max(1000, num(args.timeoutMs, 30_000)))
         const isWindows = process.platform === 'win32'
+        const cwd = resolve(ctx.workspaceDir)
+
+        /* 工作区目录可能还不存在（新建工作区后第一件事就是跑命令）。
+           spawn 的 cwd 不存在时只会给一句 "spawn cmd ENOENT"，
+           模型与用户都读不出「其实是目录没建」，所以先建好。 */
+        await mkdir(cwd, { recursive: true }).catch(() => {})
 
         return await new Promise<ToolResult>((resolvePromise) => {
           const child = spawn(isWindows ? 'cmd' : 'bash', isWindows ? ['/c', command] : ['-lc', command], {
-            cwd: resolve(ctx.workspaceDir),
+            cwd,
             windowsHide: true,
           })
 
@@ -294,7 +300,12 @@ export const builtinTools: Tool[] = [
           child.on('error', (error) => {
             clearTimeout(timer)
             ctx.signal.removeEventListener('abort', onAbort)
-            resolvePromise({ ok: false, content: `无法执行：${error.message}` })
+            /* ENOENT 有两种来源：shell 找不到、cwd 不存在。分开说清楚，
+               否则模型会以为「这台机器没有 shell」然后放弃执行 */
+            const reason = (error as NodeJS.ErrnoException).code === 'ENOENT'
+              ? `无法启动 shell（${isWindows ? 'cmd' : 'bash'}）或工作目录不存在：${cwd}`
+              : error.message
+            resolvePromise({ ok: false, content: `无法执行：${reason}` })
           })
 
           child.on('close', (code) => {

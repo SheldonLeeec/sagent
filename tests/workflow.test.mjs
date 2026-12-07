@@ -17,6 +17,9 @@ const roles = [
   { id: 'reviewer', name: '评审员', brief: '挑问题' },
 ]
 
+/** 正常交付该有的样子：太短会被派发者拒收，所以测试里的假回复都补到 80 字以上 */
+const fill = (text) => `${text}。` + '这一步的实质成果、依据，以及需要下游注意的约束与假设。'.repeat(3)
+
 function fakeClient(reply) {
   const seen = []
   return {
@@ -24,7 +27,7 @@ function fakeClient(reply) {
     async *stream(request) {
       seen.push(request.messages)
       const user = request.messages.find((message) => message.role === 'user')?.content ?? ''
-      const text = reply ? reply(user, seen.length) : `产出${seen.length}`
+      const text = reply ? fill(reply(user, seen.length)) : fill(`${seen.length} 号节点的产出`)
       for (const piece of String(text).match(/.{1,20}/gs) ?? []) {
         yield { type: 'text', text: piece }
       }
@@ -163,7 +166,7 @@ test('节点抛错：整个工作流失败并指出是哪个节点', async () =>
     async *stream() {
       calls += 1
       if (calls === 2) throw new Error('上游 500')
-      yield { type: 'text', text: 'ok' }
+      yield { type: 'text', text: fill('节点产出') }
       yield { type: 'done', reason: 'stop' }
     },
   }
@@ -176,4 +179,54 @@ test('节点抛错：整个工作流失败并指出是哪个节点', async () =>
   const { snapshot } = await run(request, client)
   assert.equal(snapshot.status, 'failed')
   assert.match(snapshot.outcome.message, /节点「b」失败/)
+})
+
+test('验收：交付过短被退回重做一次，仍不合格就拒收', async () => {
+  let calls = 0
+  const client = {
+    async *stream() {
+      calls += 1
+      /* 两次都只回「已完成」这种空壳 */
+      yield { type: 'text', text: '已完成' }
+      yield { type: 'done', reason: 'stop' }
+    },
+  }
+  const request = makeRequest({
+    blocks: [block('a', 'input', undefined, '需求'), block('b')],
+    edges: [edge('a', 'b')],
+    startId: 'a',
+  })
+
+  const { snapshot, frames } = await run(request, client)
+  assert.equal(snapshot.status, 'failed')
+  assert.match(snapshot.outcome.message, /拒收/)
+  /* 第一个节点两次都被拒，第二个节点根本不该开始 */
+  assert.equal(calls, 2)
+
+  const returned = frames.map((f) => f.event).filter((e) => e.type === 'task.returned')
+  assert.equal(returned.at(-1).result.status, 'rejected')
+  assert.equal(returned.at(-1).verdict.accepted, false)
+  assert.ok(returned.every((e) => e.to === 'wf-1'), '交付要写清交回给谁')
+})
+
+test('交付回执：每个节点的 returned 都带派发者与验收结论', async () => {
+  const client = fakeClient()
+  const request = makeRequest({
+    blocks: [block('a', 'input', undefined, '需求'), block('b')],
+    edges: [edge('a', 'b')],
+    startId: 'a',
+  })
+
+  const { frames } = await run(request, client)
+  const returned = frames.map((f) => f.event).filter((e) => e.type === 'task.returned')
+  assert.equal(returned.length, 2)
+  for (const event of returned) {
+    assert.equal(event.to, 'wf-1')
+    assert.equal(event.verdict.accepted, true)
+    assert.match(event.verdict.reason, /字/)
+  }
+
+  /* 每一波收完都有一次点名验收 */
+  const notes = frames.map((f) => f.event).filter((e) => e.type === 'task.note')
+  assert.ok(notes.some((e) => /派发者验收：收到 1\/1/.test(e.text)))
 })

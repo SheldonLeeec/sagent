@@ -121,7 +121,16 @@ export type RunOutcome =
  * 拆开之后界面才能在工具执行期间显示「正在跑」，失败时也留得住调用参数。
  */
 export type RunEvent =
-  | { type: 'task.started'; taskId: string; depth: number; title: string }
+  | {
+    type: 'task.started'
+    taskId: string
+    depth: number
+    title: string
+    /** 派发归属：这个任务是谁派的。画布上的节点都由根任务派发 */
+    parentId?: string
+    /** 执行依赖：本轮要等谁的产出（可以多条，和 parentId 不是一回事） */
+    dependsOn?: string[]
+  }
   | {
     type: 'tool.call'
     taskId: string
@@ -146,7 +155,15 @@ export type RunEvent =
   }
   | { type: 'task.note'; taskId: string; text: string }
   | { type: 'text.delta'; taskId: string; text: string }
-  | { type: 'task.returned'; taskId: string; result: TaskResult }
+  | {
+    type: 'task.returned'
+    taskId: string
+    result: TaskResult
+    /** 交回给谁（派发者）。验收由派发者做，不是交出去就算完 */
+    to?: string
+    /** 派发者的验收结论。退回重做的任务不会带 accepted */
+    verdict?: { accepted: boolean; reason: string }
+  }
   | { type: 'task.blocked'; taskId: string; question: Question }
   /** 上下文被压缩：丢了哪些、摘要是什么。压缩本身也要留痕，否则用户以为模型失忆。 */
   | { type: 'context.compacted'; taskId: string; dropped: number; summary: string }

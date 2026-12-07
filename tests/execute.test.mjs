@@ -130,7 +130,10 @@ test('步数上限：参数不同也会在预算处停下', async () => {
     const { snapshot, events } = await run(root, client, { budget: { maxSteps: 2, maxWallClockMs: 30_000 } })
 
     assert.equal(snapshot.status, 'failed')
-    assert.match(snapshot.outcome.message, /2 步上限/)
+    assert.match(snapshot.outcome.message, /2 个工具步骤上限/)
+    assert.match(snapshot.outcome.message, /已完成的写入保留/)
+    /* 到顶要先留一条说明，不能只有终态里的原因（界面正文已被模型的话占满） */
+    assert.equal(kinds(events, 'task.note').length, 1)
     assert.equal(kinds(events, 'tool.call').length, 2)
   } finally {
     await rm(root, { recursive: true, force: true })

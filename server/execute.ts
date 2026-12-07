@@ -17,7 +17,10 @@ import { buildSystemPrompt, buildWorkspaceMap, trimHistory } from './context.ts'
  * 3. 卡死检测：同工具同参数反复调用，判定原地打转并中止。
  */
 
-const DEFAULT_MAX_STEPS = 8
+/* 步数上限：一次改动往往要「读几个文件 → 改 → 跑校验 → 修」，
+   8 步以内做完的情况很少，实测写一个单文件游戏都会撞顶（还因此被判失败）。
+   24 步大约是「读 6 个文件、改 3 处、跑 4 次命令」还有余量。 */
+const DEFAULT_MAX_STEPS = 24
 const DEFAULT_WALL_CLOCK = 5 * 60 * 1000
 const DEFAULT_TOKEN_BUDGET = 200_000
 const STUCK_THRESHOLD = 3
@@ -232,7 +235,14 @@ export async function executeRun(
       }
     }
 
-    registry.fail(runId, 'internal', `工具调用达到 ${maxSteps} 步上限仍未收敛，已中止`)
+    /* 到顶不等于失败得不明不白：先说清「已经做完的不会回滚」，
+       再让 run.finished 带上原因（界面会追加一行说明） */
+    registry.emit(runId, {
+      type: 'task.note',
+      taskId: runId,
+      text: `已用满 ${maxSteps} 个工具步骤，先停在这里。已经写入的文件保留。`,
+    })
+    registry.fail(runId, 'internal', `用满 ${maxSteps} 个工具步骤上限，任务可能没做完；已完成的写入保留`)
   } catch (error) {
     if (signal.aborted) {
       registry.finish(runId, { type: 'cancelled', reason: '用户停止' })

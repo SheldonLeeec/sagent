@@ -47,6 +47,20 @@ export function applyWorkflowEvent(state: FlowState, event: RunEvent): FlowState
       }
     }
 
+    case 'task.note': {
+      /* 波次提示与「派发者验收：收到 N/N 份交付」都走这里。
+         单列一条回执，用户才看得见交付有没有被收下 */
+      return {
+        ...state,
+        log: [...state.log, {
+          key: `note-${state.log.length}`,
+          text: event.text,
+          kind: 'agent',
+          receipt: event.text.includes('验收'),
+        }],
+      }
+    }
+
     case 'task.blocked': {
       const nodeId = nodeOf(event.taskId)
       return {

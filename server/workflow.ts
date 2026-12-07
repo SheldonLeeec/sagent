@@ -24,6 +24,8 @@ const DEFAULT_WALL_CLOCK = 10 * 60 * 1000
 const NODE_TEMPERATURE = 0.4
 /* 上游产出给下游多少字：给少了下游判断会基于残缺输入，给多了挤爆上下文 */
 const MAX_UPSTREAM_CHARS = 12_000
+/* 交付验收的底线：低于这个字数基本是「已完成」这类空壳，不是成果 */
+const MIN_NODE_CHARS = 80
 
 type NodeContext = {
   registry: RunRegistry
@@ -110,6 +112,16 @@ export async function executeWorkflow(
       const settled = await Promise.all(wave.map((step) => runNode(ctx, step, byId)))
       outcomes.push(...settled)
 
+      /* 派发者在这儿收货：把这一波交上来的东西点一遍名，
+         界面上就能看到「谁交了什么、收没收到」，而不是只有一串节点日志 */
+      const accepted = settled.filter((outcome) => outcome.status === 'done')
+      const names = wave.map((step) => byId.get(step.id)?.label ?? step.id)
+      registry.emit(runId, {
+        type: 'task.note',
+        taskId: runId,
+        text: `派发者验收：收到 ${accepted.length}/${wave.length} 份交付（${names.join(' / ')}）`,
+      })
+
       const failed = settled.find((outcome) => outcome.status === 'failed')
       if (failed) {
         registry.fail(runId, 'upstream', `节点「${byId.get(failed.nodeId)?.label ?? failed.nodeId}」失败：${failed.summary}`)
@@ -160,6 +172,8 @@ async function runNode(
   ctx: NodeContext,
   step: PlanStep,
   byId: Map<string, { id: string; kind: string; roleId?: string; label: string }>,
+  attempt = 1,
+  rework?: string,
 ): Promise<NodeOutcome> {
   const block = byId.get(step.id)
   const taskId = `${step.id}@${step.round}`
@@ -173,7 +187,10 @@ async function runNode(
     type: 'task.started',
     taskId,
     depth: 1,
-    title: `${block.label}${step.round > 1 ? ` · 第 ${step.round} 轮` : ''}`,
+    title: `${block.label}${step.round > 1 ? ` · 第 ${step.round} 轮` : ''}${attempt > 1 ? ' · 重做' : ''}`,
+    /* 画布上的节点都由根任务派发；deps 是执行依赖，两回事（见 ORCHESTRATION §6.1） */
+    parentId: ctx.runId,
+    dependsOn: step.deps,
   })
 
   /* 上游产出：按「本轮优先、没有就取第 1 轮」找，和 planFlow 的依赖解析保持一致 */
@@ -191,7 +208,7 @@ async function runNode(
     : undefined
 
   const role = block.roleId ? ctx.roles.get(block.roleId) : undefined
-  const messages = buildNodeMessages(ctx.request, block, role, upstream, retryNote)
+  const messages = buildNodeMessages(ctx.request, block, role, upstream, retryNote, rework)
 
   try {
     let text = ''
@@ -212,13 +229,62 @@ async function runNode(
       }
     }
 
-    const summary = text.trim() || '（没有产出内容）'
+    const summary = text.trim() || ''
+
+    /* 派发者验收：先看交上来的东西是不是真的能用。
+       过短基本等于敷衍（「已完成」「好的」这类），退回去重做一次；
+       重做仍不合格就判 rejected —— 下游不该基于一份空壳往下走。 */
+    const accepted = summary.length >= MIN_NODE_CHARS
+    if (!accepted && attempt < 2) {
+      ctx.registry.emit(ctx.runId, {
+        type: 'task.note',
+        taskId: ctx.runId,
+        text: `派发者验收：「${block.label}」交付过短（${summary.length} 字，只回了「${summary.slice(0, 20) || '空'}」），退回重做`,
+      })
+      return runNode(ctx, step, byId, attempt + 1,
+        `上一次你只交回 ${summary.length} 个字（「${summary.slice(0, 40) || '空'}」），等于没交付。` +
+        '这一次要给出这一步的实质成果：做了什么、依据是什么、结论是什么。')
+    }
+
+    const verdict = {
+      accepted,
+      reason: accepted
+        ? `产出 ${summary.length} 字，非空且可交给下游`
+        : `产出只有 ${summary.length} 字，两次都是空壳，退回`,
+    }
+
+    if (!accepted) {
+      ctx.registry.emit(ctx.runId, {
+        type: 'task.returned',
+        taskId,
+        to: ctx.runId,
+        verdict,
+        result: {
+          taskId,
+          status: 'rejected',
+          summary: '派发者拒收：产出过短，等于没有交付',
+          artifacts: [],
+          evidence: [],
+          criteria: [{ id: 'output', met: false }],
+          risks: [],
+          spend: { tokens, ms: Date.now() - startedAt },
+        },
+      })
+      return {
+        nodeId: step.id, round: step.round, status: 'failed',
+        summary: '派发者拒收：产出过短', tokens, ms: Date.now() - startedAt,
+      }
+    }
+
     ctx.outputs.set(taskId, summary)
     ctx.spent.tokens += tokens
 
     ctx.registry.emit(ctx.runId, {
       type: 'task.returned',
       taskId,
+      /* 交回派发者：不是「发出去就算完」，要带验收结论 */
+      to: ctx.runId,
+      verdict,
       result: {
         taskId,
         status: 'done',
@@ -247,6 +313,8 @@ function buildNodeMessages(
   role: WorkflowSeat | undefined,
   upstream: { label: string; text: string }[],
   retryNote?: string,
+  /* 验收退回时给的具体理由：没有它，重做只会换个说法再交一次空壳 */
+  rework?: string,
 ): { role: 'system' | 'user'; content: string }[] {
   const isInput = block.kind === 'input'
   const isOutput = block.kind === 'output'
@@ -281,6 +349,10 @@ function buildNodeMessages(
 
   if (retryNote) {
     parts.push('上一轮被退回的意见（这次要针对性改进）：', retryNote.slice(0, 2000), '')
+  }
+
+  if (rework) {
+    parts.push('派发者拒收了你上一次的交付，理由：', rework, '')
   }
 
   parts.push(isInput ? '请开始。' : `请完成「${block.label}」这一步。`)
