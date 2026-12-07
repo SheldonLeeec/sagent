@@ -68,13 +68,35 @@ server/mcp.ts
 ### 怎么开 MCP
 
 ```bash
-cp docs/mcp.example.json .data/mcp.json   # 改路径与要装的服务器
-npm run dev:server                        # 重启后生效
+# 1. 用镜像预装（直连 npm 官方源会卡死，npx 第一次拉包能挂到超时）
+npm install -D open-websearch --registry=https://registry.npmmirror.com
+
+# 2. 写配置（.data/mcp.json 已在 .gitignore 里）
+#    见 docs/mcp.example.json
+
+# 3. 重启服务
+npm run dev:server
 ```
 
-启动日志会打印 `已接入 N 个 MCP 工具`。工具名形如 `mcp__fetch__fetch`，
-在对话里由模型自己调用；某个服务器起不来只会少那几个工具，不影响对话。
+启动日志会打印 `已接入 N 个 MCP 工具`，工具名形如 `mcp__web-search__search`。
 
-**已知取舍**：`npx` 首次拉包要几十秒，所以 MCP 服务器只在启动时连一次；
-改配置需要重启服务。内置工具不受影响。
+**踩过的坑**
+
+| 现象 | 原因 | 处理 |
+| --- | --- | --- |
+| `initialize 超时` | `npx` 首次拉包卡在官方源 | 用镜像预装，配置里直接写 `node <绝对路径>/build/index.js` |
+| 服务启动被卡住几十秒 | MCP 在 listen 之前加载 | 改成 listen 之后异步加载（`index.ts`） |
+| 搜索返回 0 条 | DuckDuckGo 在当前网络不可达 | 默认引擎换 `baidu`，或 `bing` |
+| 工具名带连字符 | 服务器名 `web-search` 原样保留 | 模型调用时按全名，别自己缩 |
+
+### 搜索的两种开源路线
+
+| 方案 | 授权 | 要 key | 代价 |
+| --- | --- | --- | --- |
+| **open-webSearch** | 开源 | 不要 | 抓公开搜索页，稳定性看网络；已接好 |
+| **SearXNG** | AGPL-3.0 | 不要 | 自建 Docker；`settings.yml` 里默认只开 `html`，要加 `json`，否则 403 |
+
+SearXNG 更稳但要维护一个实例；open-webSearch 零成本，够用就先跑着。
+真要长期稳定，建议后者做兜底、前者做主力。
+
 

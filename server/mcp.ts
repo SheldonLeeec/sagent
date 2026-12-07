@@ -28,7 +28,8 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const configFile = join(root, '.data', 'mcp.json')
 
 const REQUEST_TIMEOUT = 60_000
-const INIT_TIMEOUT = 25_000
+/* npx 首次拉包可能要几十秒，握手给足时间；服务启动不等它，见 index.ts */
+const INIT_TIMEOUT = 90_000
 
 class Connection {
   private child: ChildProcessWithoutNullStreams

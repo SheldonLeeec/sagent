@@ -1,19 +1,13 @@
 {
   "mcpServers": {
-    "fetch": {
-      "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-fetch@latest"]
-    },
-    "memory": {
-      "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-memory@latest"],
+    "web-search": {
+      "command": "node",
+      "args": ["D:/Apps/sagent/node_modules/open-websearch/build/index.js"],
       "env": {
-        "MEMORY_FILE_PATH": "D:/Apps/sagent/.data/memory.jsonl"
+        "MODE": "stdio",
+        "DEFAULT_SEARCH_ENGINE": "baidu",
+        "ALLOWED_SEARCH_ENGINES": "baidu,bing,duckduckgo"
       }
-    },
-    "sequential-thinking": {
-      "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-sequential-thinking@latest"]
     }
   }
 }

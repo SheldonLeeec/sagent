@@ -105,13 +105,6 @@ const server = createServer((req, res) => {
 
 const registry = createRunRegistry()
 
-/* MCP 工具在启动时注册一次；改 .data/mcp.json 后重启服务生效 */
-const mcpTools = await loadMcpTools()
-if (mcpTools.length) {
-  registerTools(mcpTools)
-  console.log(`[sagent] 已接入 ${mcpTools.length} 个 MCP 工具`)
-}
-
 async function handle(req: IncomingMessage, res: ServerResponse) {
   if (!isLocalOrigin(req)) {
     fail(res, 403, 'forbidden origin')
@@ -368,6 +361,18 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
 
 server.listen(PORT, HOST, () => {
   console.log(`[sagent] local service on http://${HOST}:${PORT} (protocol ${PROTOCOL_VERSION})`)
+
+  /* MCP 放在 listen 之后异步加载：npx 首次拉包可能要几十秒，
+     不能把服务启动一起卡住。没装就什么都不做。 */
+  void loadMcpTools()
+    .then((tools) => {
+      if (!tools.length) return
+      registerTools(tools)
+      console.log(`[sagent] 已接入 ${tools.length} 个 MCP 工具`)
+    })
+    .catch((error: unknown) => {
+      console.warn(`[sagent] MCP 加载失败：${error instanceof Error ? error.message : String(error)}`)
+    })
 })
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
