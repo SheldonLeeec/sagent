@@ -7,6 +7,8 @@ import { ModelError } from './model.ts'
 import type { ProviderRecord } from './config.ts'
 import { scrub } from './config.ts'
 import type { RunRegistry } from './runs.ts'
+import { localCheckpoints } from './checkpoint.ts'
+import type { CheckpointStore, WorkflowCheckpoint } from './checkpoint.ts'
 import { nodeIdentity } from './identity.ts'
 import { judgeDelivery } from './judge.ts'
 
@@ -50,7 +52,12 @@ export async function executeWorkflow(
   provider: ProviderRecord,
   apiKey: string,
   client: ModelClient,
+  /* 恢复与落盘：不传就按默认目录存，测试可注入 */
+  options: { resume?: WorkflowCheckpoint; store?: CheckpointStore; runId?: string } = {},
 ): Promise<void> {
+  const store = options.store ?? localCheckpoints
+  const resumed = options.resume
+  const checkpointId = options.runId ?? resumed?.runId ?? runId
   const run = registry.get(runId)
   if (!run) return
   const signal = run.controller.signal
@@ -82,7 +89,32 @@ export async function executeWorkflow(
     spent: { tokens: 0 },
   }
 
-  const outcomes: NodeOutcome[] = []
+  const outcomes: NodeOutcome[] = resumed?.outcomes ? [...resumed.outcomes] : []
+
+  /* 恢复：把上次已完成的产出灌回去，这几步不会再跑，也就不会再花钱 */
+  if (resumed) {
+    for (const [taskId, text] of Object.entries(resumed.outputs)) ctx.outputs.set(taskId, text)
+    ctx.spent.tokens = resumed.tokens
+    registry.emit(runId, {
+      type: 'task.note',
+      taskId: runId,
+      text: `从检查点继续：已完成 ${Object.keys(resumed.outputs).length} 个节点，只跑剩下的`,
+    })
+  }
+
+  const doneTaskIds = () => new Set(ctx.outputs.keys())
+  const persist = async (status: WorkflowCheckpoint['status'], wavesDone: number) => {
+    await store.save({
+      runId: checkpointId,
+      at: Date.now(),
+      status,
+      request,
+      outputs: Object.fromEntries(ctx.outputs),
+      outcomes,
+      wavesDone,
+      tokens: ctx.spent.tokens,
+    }).catch(() => {})
+  }
 
   try {
     registry.emit(runId, {
@@ -96,6 +128,7 @@ export async function executeWorkflow(
     for (const [index, wave] of waves.entries()) {
       if (signal.aborted) return
       if (Date.now() - startedAt > wallClock) {
+        await persist('interrupted', index)
         registry.fail(runId, 'timeout', `超出时长上限（${Math.round(wallClock / 60000)} 分钟），已中止`)
         return
       }
@@ -110,9 +143,25 @@ export async function executeWorkflow(
         text: `第 ${index + 1} 波 · ${wave.length} 个节点并行`,
       })
 
+      /* 恢复时跳过已完成节点（幂等键 = 节点@轮次） */
+      const completed = doneTaskIds()
+      const pending = wave.filter((step) => !completed.has(`${step.id}@${step.round}`))
+      for (const step of wave) {
+        if (completed.has(`${step.id}@${step.round}`)) {
+          registry.emit(runId, {
+            type: 'task.note',
+            taskId: runId,
+            text: `跳过已完成：${byId.get(step.id)?.label ?? step.id}（沿用上次产出）`,
+          })
+        }
+      }
+
       /* 同一波次并行：它们之间没有依赖，等齐反而慢 */
-      const settled = await Promise.all(wave.map((step) => runNode(ctx, step, byId)))
+      const settled = pending.length
+        ? await Promise.all(pending.map((step) => runNode(ctx, step, byId)))
+        : []
       outcomes.push(...settled)
+      await persist('running', index + 1)
 
       /* 派发者在这儿收货：把这一波交上来的东西点一遍名，
          界面上就能看到「谁交了什么、收没收到」，而不是只有一串节点日志 */
@@ -126,6 +175,7 @@ export async function executeWorkflow(
 
       const failed = settled.find((outcome) => outcome.status === 'failed')
       if (failed) {
+        await persist('failed', index)
         registry.fail(runId, 'upstream', `节点「${byId.get(failed.nodeId)?.label ?? failed.nodeId}」失败：${failed.summary}`)
         return
       }
@@ -138,6 +188,8 @@ export async function executeWorkflow(
         return `- ${label}${outcome.round > 1 ? `（第 ${outcome.round} 轮）` : ''}：${outcome.summary}`
       })
       .join('\n')
+
+    await persist('done', waves.length)
 
     registry.finish(runId, {
       type: 'success',
@@ -162,6 +214,7 @@ export async function executeWorkflow(
     })
   } catch (error) {
     if (signal.aborted) {
+      await persist('interrupted', -1)
       registry.finish(runId, { type: 'cancelled', reason: '用户停止' })
       return
     }

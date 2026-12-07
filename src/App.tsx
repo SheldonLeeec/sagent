@@ -343,6 +343,8 @@ export function App() {
 
   const workflowAbort = useRef<AbortController | null>(null)
   const workflowRunId = useRef('')
+  /* 上一次跑挂了但有检查点：界面显示「继续」，从最后一个完成节点接着跑 */
+  const [resumable, setResumable] = useState<{ id: string; done: number } | null>(null)
   useEffect(() => () => workflowAbort.current?.abort(), [])
 
   const startWorkflow = (goal: string) => {
@@ -383,27 +385,63 @@ export function App() {
         fullAccess: workspace.fullAccess,
       })
       .then(({ runId: started }) => {
-        workflowRunId.current = started
-        workflowAbort.current?.abort()
-        const controller = new AbortController()
-        workflowAbort.current = controller
-        void (async () => {
-          try {
-            for await (const frame of workflowClient.events(started, 0, controller.signal)) {
-              if (frame.kind !== 'run') continue
-              const { seq: _seq, ts: _ts, runId: _run, ...event } = frame.event
-              updateFlow((current) => applyWorkflowEvent(current, event))
-            }
-          } catch (error) {
-            if (controller.signal.aborted) return
-            const message = error instanceof Error ? error.message : String(error)
-            updateFlow((current) => ({ ...current, running: false, activeIds: [], progress: `连接中断：${message}` }))
-          }
-        })()
+        attachWorkflow(started)
+        setResumable(null)
       })
       .catch((error: unknown) => {
         const message = error instanceof Error ? error.message : String(error)
         updateFlow((current) => ({ ...current, running: false, progress: `启动失败：${message}` }))
+      })
+  }
+
+  /** 订阅一次工作流 run；跑挂后查检查点，能续就把「继续」亮出来 */
+  const attachWorkflow = (runId: string) => {
+    workflowAbort.current?.abort()
+    const controller = new AbortController()
+    workflowAbort.current = controller
+    workflowRunId.current = runId
+
+    void (async () => {
+      let finished = false
+      try {
+        for await (const frame of workflowClient.events(runId, 0, controller.signal)) {
+          if (frame.kind !== 'run') continue
+          const { seq: _seq, ts: _ts, runId: _run, ...event } = frame.event
+          if (event.type === 'run.finished') finished = true
+          updateFlow((current) => applyWorkflowEvent(current, event))
+        }
+      } catch (error) {
+        if (controller.signal.aborted) return
+        const message = error instanceof Error ? error.message : String(error)
+        updateFlow((current) => ({ ...current, running: false, activeIds: [], progress: `连接中断：${message}` }))
+        return
+      }
+
+      if (!finished) return
+      const checkpoint = await workflowClient.checkpoint(runId).catch(() => null)
+      if (checkpoint && checkpoint.status !== 'done') {
+        setResumable({ id: runId, done: checkpoint.done })
+      }
+    })()
+  }
+
+  /** 从检查点继续：只跑剩下的节点，已完成的不再花钱 */
+  const resumeWorkflow = () => {
+    if (!resumable || flow.running) return
+    updateFlow((current) => ({ ...current, running: true, activeIds: [], log: [], progress: '从检查点继续' }))
+    void workflowClient
+      .resume(resumable.id)
+      .then(({ runId, done }) => {
+        setResumable(null)
+        updateFlow((current) => ({
+          ...current,
+          log: [...current.log, { key: `resume-${Date.now()}`, text: `沿用 ${done} 个已完成节点，只跑剩下的`, kind: 'input' }],
+        }))
+        attachWorkflow(runId)
+      })
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error)
+        updateFlow((current) => ({ ...current, running: false, progress: `无法继续：${message}` }))
       })
   }
 
@@ -587,7 +625,9 @@ export function App() {
                   canUndo={canUndo()} onUndo={undoFlow}
                   onOpenLibrary={() => setInspector(true)}
                   onRun={() => startWorkflow(draft || '按画布结构执行')}
-                  onStop={stopWorkflow} />
+                  onStop={stopWorkflow}
+                  resume={resumable}
+                  onResume={resumeWorkflow} />
               )}
             </div>
             {!providerReady && mode === 'chat' && (

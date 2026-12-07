@@ -19,6 +19,7 @@ import { openSecure, readAll } from './egress.ts'
 import { createRunRegistry } from './runs.ts'
 import { executeRun } from './execute.ts'
 import { localMemory } from './memory.ts'
+import { localCheckpoints } from './checkpoint.ts'
 import type { MemoryKind } from '../shared/protocol.ts'
 import { createMeetingRegistry, driveMeeting } from './meeting/index.ts'
 import { executeWorkflow } from './workflow.ts'
@@ -369,6 +370,59 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     return
   }
 
+  /* 断点续跑：用检查点里的请求继续，新开一条 run，旧检查点保留审计 */
+  const resumeMatch = /^\/api\/workflows\/([^/]+)\/resume$/.exec(path)
+  if (resumeMatch && method === 'POST') {
+    const workflowId = decodeURIComponent(resumeMatch[1])
+    const checkpoint = await localCheckpoints.load(workflowId)
+    if (!checkpoint) {
+      fail(res, 404, '没有这个工作流的检查点')
+      return
+    }
+    if (checkpoint.status === 'done') {
+      fail(res, 409, '这个工作流已经跑完了，不需要继续')
+      return
+    }
+
+    const body = await readBody(req, 64 * 1024) as Record<string, unknown>
+    const providerId = typeof body.providerId === 'string' ? body.providerId : checkpoint.request.providerId
+    const model = typeof body.model === 'string' ? body.model : checkpoint.request.model
+    const provider = getProvider(providerId)
+    const apiKey = provider ? resolveKey(provider.id) : null
+    if (!provider || !apiKey) {
+      fail(res, 400, 'provider 或密钥不可用')
+      return
+    }
+
+    const runId = `${checkpoint.runId}-r${Date.now().toString(36).slice(-4)}`
+    registry.create(runId)
+    const request = { ...checkpoint.request, runId, providerId, model }
+    void executeWorkflow(registry, runId, request, provider, apiKey, openAICompatClient, {
+      resume: checkpoint,
+      runId: checkpoint.runId,
+    })
+    send(res, 202, { runId, resumedFrom: checkpoint.runId, done: Object.keys(checkpoint.outputs).length } as unknown as Json)
+    return
+  }
+
+  /* 检查点状态：界面据此决定要不要显示「继续」 */
+  const checkpointMatch = /^\/api\/workflows\/([^/]+)\/checkpoint$/.exec(path)
+  if (checkpointMatch && method === 'GET') {
+    const checkpoint = await localCheckpoints.load(decodeURIComponent(checkpointMatch[1]))
+    if (!checkpoint) {
+      fail(res, 404, '没有这个工作流的检查点')
+      return
+    }
+    send(res, 200, {
+      runId: checkpoint.runId,
+      status: checkpoint.status,
+      done: Object.keys(checkpoint.outputs).length,
+      at: checkpoint.at,
+      goal: checkpoint.request.goal,
+    } as unknown as Json)
+    return
+  }
+
   if (method === 'POST' && path === '/api/workflows') {
     const body = (await readBody(req, 1024 * 1024)) as unknown as WorkflowRequest
     if (body.protocol !== PROTOCOL_VERSION) {
@@ -590,6 +644,9 @@ if (isMain) {
   server.listen(PORT, HOST, () => {
     console.log(`[sagent] local service on http://${HOST}:${PORT} (protocol ${PROTOCOL_VERSION})`)
     startMcp()
+    void localCheckpoints.markInterrupted().then((count) => {
+      if (count) console.log(`[sagent] ${count} 个工作流检查点标记为可续跑`)
+    })
     void meetings.restoreAll()
       .then((count) => { if (count) console.log(`[sagent] 已恢复 ${count} 场会议记录`) })
       .catch(() => { /* 记录读不出来不影响服务 */ })

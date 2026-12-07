@@ -134,7 +134,7 @@ function FlowLogRow({ entry }: { entry: FlowLogEntry }) {
   )
 }
 
-export function FlowView({ state, onChange, roles, canUndo, onUndo, onOpenLibrary, onRun, onStop }: {
+export function FlowView({ state, onChange, roles, canUndo, onUndo, onOpenLibrary, onRun, onStop, resume, onResume }: {
   state: FlowState
   onChange: (next: FlowState | ((current: FlowState) => FlowState)) => void
   roles: Role[]
@@ -145,6 +145,9 @@ export function FlowView({ state, onChange, roles, canUndo, onUndo, onOpenLibrar
   onRun: (issues: FlowIssue[]) => void
   /** 停止：取消服务端那次 run */
   onStop: () => void
+  /** 上次跑挂了但还有检查点：已完成节点数与续跑入口 */
+  resume?: { id: string; done: number } | null
+  onResume?: () => void
 }) {
   const canvas = useRef<HTMLDivElement>(null)
   const [pending, setPending] = useState<string | null>(null)
@@ -351,6 +354,11 @@ export function FlowView({ state, onChange, roles, canUndo, onUndo, onOpenLibrar
       <div className="flow-toolbar">
         <button className="primary" onClick={run} disabled={state.running || !state.blocks.length}><Play size={13} />启动</button>
         <button onClick={onStop} disabled={!state.running}><Stop size={12} />停止</button>
+          {resume && (
+            <button className="flow-resume" disabled={state.running} onClick={onResume} title={`从检查点继续，已完成 ${resume.done} 个节点`}>
+              <Play size={12} />继续（已完成 {resume.done}）
+            </button>
+          )}
         <button onClick={onUndo} disabled={!canUndo || state.running} title="撤销上一步（Ctrl/Cmd + Z）">撤销</button>
         <span className="flow-count">{state.blocks.length} 个积木 · {state.edges.length} 条连线</span>
         <div className="flow-zoom">

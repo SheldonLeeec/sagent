@@ -9,6 +9,10 @@ export type WorkflowClient = {
   start(request: WorkflowRequest): Promise<{ runId: string }>
   events(runId: string, from: number, signal: AbortSignal): AsyncIterable<SseFrame>
   cancel(runId: string): Promise<void>
+  /** 检查点状态：status 不是 done 就能续跑 */
+  checkpoint(workflowId: string): Promise<{ runId: string; status: string; done: number }>
+  /** 从检查点继续：新开一条 run，只跑剩下的节点 */
+  resume(workflowId: string): Promise<{ runId: string; resumedFrom: string; done: number }>
 }
 
 const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
@@ -67,6 +71,32 @@ export function createWorkflowClient(base = ''): WorkflowClient {
 
     async cancel(runId) {
       await fetch(`${base}/api/runs/${encodeURIComponent(runId)}/cancel`, { method: 'POST' }).catch(() => {})
+    },
+
+    async checkpoint(workflowId) {
+      const response = await fetch(`${base}/api/workflows/${encodeURIComponent(workflowId)}/checkpoint`)
+      const body = (await response.json().catch(() => ({}))) as Record<string, unknown>
+      if (!response.ok) throw new Error(typeof body.error === 'string' ? body.error : `HTTP ${response.status}`)
+      return {
+        runId: String(body.runId),
+        status: String(body.status),
+        done: Number(body.done ?? 0),
+      }
+    },
+
+    async resume(workflowId) {
+      const response = await fetch(`${base}/api/workflows/${encodeURIComponent(workflowId)}/resume`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({}),
+      })
+      const body = (await response.json().catch(() => ({}))) as Record<string, unknown>
+      if (!response.ok) throw new Error(typeof body.error === 'string' ? body.error : `HTTP ${response.status}`)
+      return {
+        runId: String(body.runId),
+        resumedFrom: String(body.resumedFrom ?? workflowId),
+        done: Number(body.done ?? 0),
+      }
     },
   }
 }
