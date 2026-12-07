@@ -7,6 +7,8 @@
 
 export type Align = 'left' | 'center' | 'right' | null
 
+import { isBlockName } from './blocks.ts'
+
 export type Block =
   | { kind: 'heading'; level: number; text: string }
   | { kind: 'ul'; items: string[] }
@@ -15,6 +17,8 @@ export type Block =
   | { kind: 'code'; lang: string; text: string }
   | { kind: 'math'; text: string }
   | { kind: 'tasks'; items: { text: string; checked: boolean }[] }
+  /** 围栏组件：:::compare / :::steps / :::metric / :::callout / :::timeline / :::html */
+  | { kind: 'component'; name: string; body: string; closed: boolean }
   | { kind: 'quote'; text: string }
   | { kind: 'hr' }
   | { kind: 'p'; text: string }
@@ -39,6 +43,31 @@ export function parseBlocks(text: string): Block[] {
 
     if (!trimmed) {
       index += 1
+      continue
+    }
+
+    /* 围栏组件：:::name … ::: ；没闭合时 closed=false，界面画骨架而不是等 */
+    const fence = /^:::([a-z][\w-]*)\s*$/.exec(trimmed)
+    if (fence) {
+      const name = fence[1].toLowerCase()
+      const body: string[] = []
+      let closed = false
+      index += 1
+      while (index < lines.length) {
+        if (/^:::\s*$/.test(lines[index].trim())) {
+          closed = true
+          index += 1
+          break
+        }
+        body.push(lines[index])
+        index += 1
+      }
+      if (isBlockName(name)) {
+        blocks.push({ kind: 'component', name, body: body.join('\n').trim(), closed })
+        continue
+      }
+      /* 不认识的指令：原样当代码块，别自作主张 */
+      blocks.push({ kind: 'code', lang: name, text: body.join('\n') })
       continue
     }
 

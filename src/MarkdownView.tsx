@@ -12,6 +12,8 @@ import katex from 'katex'
 import 'katex/dist/katex.min.css'
 import { parseBlocks } from './markdown'
 import type { Block } from './markdown'
+import { parseCallout, parseCompare, parseMetrics, parseSteps, parseTimeline } from './blocks'
+import { Sandbox } from './Sandbox'
 
 /**
  * Markdown 渲染。对话、会议室、节点产出共用一份。
@@ -144,6 +146,109 @@ function CodeBlock({ lang, text }: { lang: string; text: string }) {
   )
 }
 
+
+/** 围栏组件的渲染。每个组件只认一种结构，读不出来就退回原文，不硬套。 */
+function Component({ name, body, closed }: { name: string; body: string; closed: boolean }) {
+  /* 流式未闭合：先画骨架，等收尾再填内容 —— 避免整块突然蹦出来 */
+  if (!closed) {
+    return (
+      <div className="cb cb-skeleton" aria-busy>
+        <div className="cb-skeleton-title">{name}</div>
+        <div className="cb-skeleton-line" />
+        <div className="cb-skeleton-line short" />
+      </div>
+    )
+  }
+
+  if (name === 'compare') {
+    const data = parseCompare(body)
+    if (!data) return <pre className="md-code"><code>{body}</code></pre>
+    return (
+      <div className="cb cb-compare">
+        <table>
+          <thead>
+            <tr>{data.header.map((cell, i) => <th key={i}>{inline(cell)}</th>)}</tr>
+          </thead>
+          <tbody>
+            {data.rows.map((row, i) => (
+              <tr key={i}>
+                {row.map((cell, j) => (
+                  <td key={j} className={j === 0 ? 'cb-key' : ''}>{inline(cell)}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    )
+  }
+
+  if (name === 'steps') {
+    const items = parseSteps(body)
+    if (!items.length) return <pre className="md-code"><code>{body}</code></pre>
+    return (
+      <ol className="cb cb-steps">
+        {items.map((item, i) => (
+          <li key={i}>
+            <span className="cb-step-no">{i + 1}</span>
+            <div>
+              <span className="cb-step-title">{inline(item.title)}</span>
+              {item.detail && <p className="cb-step-detail">{inline(item.detail)}</p>}
+            </div>
+          </li>
+        ))}
+      </ol>
+    )
+  }
+
+  if (name === 'metric') {
+    const items = parseMetrics(body)
+    if (!items.length) return <pre className="md-code"><code>{body}</code></pre>
+    return (
+      <div className="cb cb-metrics">
+        {items.map((item, i) => (
+          <div className="cb-metric" key={i}>
+            <span className="cb-metric-label">{item.label}</span>
+            <span className="cb-metric-value">{item.value}</span>
+            {item.note && <span className="cb-metric-note">{item.note}</span>}
+          </div>
+        ))}
+      </div>
+    )
+  }
+
+  if (name === 'callout') {
+    const { tone, text } = parseCallout(body)
+    if (!text) return null
+    return (
+      <div className={`cb cb-callout ${tone}`}>
+        <span className="cb-callout-tag">{tone === 'warn' ? '注意' : tone === 'tip' ? '建议' : '说明'}</span>
+        <div className="cb-callout-body"><Markdown text={text} /></div>
+      </div>
+    )
+  }
+
+  if (name === 'timeline') {
+    const items = parseTimeline(body)
+    if (!items.length) return <pre className="md-code"><code>{body}</code></pre>
+    return (
+      <ol className="cb cb-timeline">
+        {items.map((item, i) => (
+          <li key={i}>
+            <span className="cb-timeline-dot" aria-hidden />
+            {item.when && <span className="cb-timeline-when">{item.when}</span>}
+            <span className="cb-timeline-text">{inline(item.text)}</span>
+          </li>
+        ))}
+      </ol>
+    )
+  }
+
+  if (name === 'html') return <Sandbox html={body} />
+
+  return <pre className="md-code"><code>{body}</code></pre>
+}
+
 function renderBlock(block: Block, key: number) {
   switch (block.kind) {
     case 'heading': {
@@ -197,6 +302,8 @@ function renderBlock(block: Block, key: number) {
     }
     case 'quote':
       return <blockquote className="md-quote" key={key}>{inline(block.text)}</blockquote>
+    case 'component':
+      return <Component key={key} name={block.name} body={block.body} closed={block.closed} />
     case 'hr':
       return <hr className="md-hr" key={key} />
     default:
