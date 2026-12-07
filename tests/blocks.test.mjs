@@ -71,3 +71,27 @@ test('withCsp：CSP 必须进文档头，禁止外连与表单', async () => {
   assert.match(doc, /connect-src 'none'/)
   assert.match(doc, /<head>.*Content-Security-Policy/)
 })
+
+test(':::html 作为交互产物被识别；CSP 注入后默认禁外连', async () => {
+  const blocks = parseBlocks(':::html\n<button>加一</button>\n:::')
+  assert.equal(blocks[0].kind, 'component')
+  assert.equal(blocks[0].name, 'html')
+  assert.equal(blocks[0].closed, true)
+
+  const { withCsp } = await import('../src/sandboxCsp.ts')
+  const doc = withCsp('<!DOCTYPE html><html><head></head><body><button>加一</button></body></html>')
+  assert.match(doc, /script-src 'unsafe-inline'/)
+  assert.match(doc, /connect-src 'none'/)
+})
+
+test(':::html 作为交互产物被识别；CSP 注入后默认禁外连', async () => {
+  const blocks = parseBlocks(':::html\n<button>加一</button>\n:::')
+  assert.equal(blocks[0].kind, 'component')
+  assert.equal(blocks[0].name, 'html')
+  assert.equal(blocks[0].closed, true)
+
+  const { withCsp } = await import('../src/sandboxCsp.ts')
+  const doc = withCsp('<!DOCTYPE html><html><head></head><body><button>加一</button></body></html>')
+  assert.match(doc, /script-src 'unsafe-inline'/)
+  assert.match(doc, /connect-src 'none'/)
+})
