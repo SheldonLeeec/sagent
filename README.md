@@ -35,6 +35,7 @@ src/
   MeetingView.tsx  会议室
   FlowView.tsx     工作流画布（缩放、平移、连线、播放、撤销）
   flowEngine.ts    执行计划：等齐入边、并行、回环按轮次重复（纯函数）
+  runtime/         运行层：契约、run 管理、事件投影、适配器（mock / 后续 http）
   Composer.tsx     输入区
   SettingsView.tsx 设置整页
   Accounts.tsx     本机账户：存储、账户面板、登录 / 切换弹窗
@@ -57,6 +58,16 @@ src/
 
 递归派发 / 逐级回传（调用栈，不是轮次循环）的完整语义、返回包契约、预算与终止、失败矩阵、接口草案，见 [docs/ORCHESTRATION.md](docs/ORCHESTRATION.md)。
 
+## 运行层
+
+界面不直接调模型。一次运行 = 一份 `TaskSpec` 交给 `AgentAdapter`，适配器把过程发成 `RunEvent`，`applyEvent` 再把事件折进 `Entry`。
+
+- `runtime/contracts.ts` — 任务说明书、返回包、预算、事件集，逐条对齐 `docs/ORCHESTRATION.md`
+- `runtime/runStore.ts` — 启动 / 取消 / 卸载收尾，按 `taskId` 各管各的，互不打断
+- `runtime/project.ts` — 事件 → 界面条目的唯一投影点；`TraceItem` 只是 `RunEvent` 的视图，不是数据源
+- `runtime/spec.ts` — 把一条用户消息包装成 `TaskSpec`
+- `runtime/adapters/mock.ts` — 演示回放。接真模型时换成 http 适配器，界面一行不用改
+
 ## 工作流怎么跑
 
 画布上的「启动」是**单次路径预览**：`planFlow(blocks, edges, rounds, startId)` 把图算成一串 `{ id, round, wave }`，按波次点亮。
@@ -70,6 +81,7 @@ src/
 
 ## 下一步
 
-1. 定数据契约（Entry / Conversation / Workspace / Run）。
-2. 对话模式接真实流式输出，会议室接多角色轮次，工作流接节点执行。
-3. 再加 Electron 壳与本地服务。
+1. ~~定数据契约~~ 已落：`src/runtime/contracts.ts` 把 `TaskSpec` / `TaskResult` / `Budget` / `RunEvent` 写成了代码。
+2. **本地服务 `server/`**：一个 SSE 端点，密钥只在服务端，Vite proxy 转发。先跑通单 agent 一轮（流式 token、真 `AbortController`、刷新不卡）。
+3. **调度器** `runDispatcher`：递归派发 + 逐级回传 + 预算与返回包校验，用可验收任务验证 `criteria` / `evidence` 闭环。
+4. 会议室 / 工作流复用同一个 runtime；最后再加 Electron 壳。

@@ -13,10 +13,14 @@ import { SignInDialog, loadAccounts, loadActiveAccount, saveAccounts, saveActive
 import type { Account } from './Accounts'
 import { WorkspaceDialog } from './WorkspaceDialog'
 import { loadJson, saveJson } from './storage'
-import { demoConclusion, demoTrace, providers as seedProviders, roles as seedRoles, seedGroups, workspaces } from './data'
+import { providers as seedProviders, roles as seedRoles, seedGroups, workspaces } from './data'
 import type { Conversation, Entry, Mode, Workspace } from './data'
 import type { MeetingState } from './MeetingView'
 import type { Provider, Role, RoleGroup } from './data'
+import { createRunStore } from './runtime/runStore'
+import { createMockAdapter } from './runtime/adapters/mock'
+import { applyEvent } from './runtime/project'
+import { chatSpec } from './runtime/spec'
 
 /** 会话/工作区 id 用时间戳 + 递增，避免刷新后 seq 归零撞号。 */
 let localSeq = 0
@@ -29,6 +33,9 @@ const modes: { id: Mode; label: string }[] = [
 ]
 
 const savedFlow = loadJson<Partial<FlowState>>('sagent-flow', {})
+
+/* 所有在跑的 run 都由 runtime 管：App 只把事件折进界面，不再自己记定时器 */
+const runs = createRunStore(createMockAdapter())
 
 /** 上次关窗/刷新时正在跑的回复：定时器已经没了，恢复成「已停止」，否则会永久占着输入区。 */
 function reviveWorkspaces(list: Workspace[]): Workspace[] {
@@ -95,9 +102,8 @@ export function App() {
   }
 
   const role = roleList.find((item) => item.id === roleId) ?? roleList[0]
-  const runTimers = useRef<Map<string, number[]>>(new Map())
   const flowHistory = useRef<FlowState[]>([])
-  useEffect(() => () => runTimers.current.forEach((list) => list.forEach((timer) => window.clearTimeout(timer))), [])
+  useEffect(() => () => runs.stopAll(), [])
 
   const workspace = spaces.find((item) => item.id === wsId) ?? spaces[0]
   const blank: Conversation = { id: 'blank', title: '新对话', updatedAt: '', role: roleId, entries: [] }
@@ -218,10 +224,7 @@ export function App() {
   const deleteWorkspace = (workspaceId: string) => {
     if (spaces.length <= 1) return
     const target = spaces.find((item) => item.id === workspaceId)
-    target?.conversations.forEach((chat) => chat.entries.forEach((entry) => {
-      runTimers.current.get(entry.id)?.forEach((timer) => window.clearTimeout(timer))
-      runTimers.current.delete(entry.id)
-    }))
+    target?.conversations.forEach((chat) => chat.entries.forEach((entry) => runs.stop(entry.id)))
     const left = spaces.filter((item) => item.id !== workspaceId)
     setSpaces(left)
     if (workspaceId === wsId) {
@@ -262,10 +265,7 @@ export function App() {
 
   const deleteConversation = (conversationId: string) => {
     const target = spaces.flatMap((item) => item.conversations).find((chat) => chat.id === conversationId)
-    target?.entries.forEach((entry) => {
-      runTimers.current.get(entry.id)?.forEach((timer) => window.clearTimeout(timer))
-      runTimers.current.delete(entry.id)
-    })
+    target?.entries.forEach((entry) => runs.stop(entry.id))
     setSpaces((current) => current.map((item) => ({
       ...item,
       conversations: item.conversations.filter((chat) => chat.id !== conversationId),
@@ -297,34 +297,25 @@ export function App() {
     }))
   }
 
-  /** 演示运行：接真实 Agent 时把定时器换成流式事件，渲染层不用改。 */
-  const startDemoRun = (workspaceId: string, conversationId: string, entryId: string, startedAt: number) => {
-    /* 按回复条目各自记时：在 A 会话跑着时去 B 发消息，不会把 A 的进度掐断 */
-    const list: number[] = []
-    runTimers.current.set(entryId, list)
-    const pace = 640
-    demoTrace.forEach((item, index) => {
-      list.push(window.setTimeout(() => {
-        updateEntry(workspaceId, conversationId, entryId, (entry) => entry.running
-          ? { ...entry, trace: [...(entry.trace ?? []), item] }
-          : entry)
-      }, pace * (index + 1)))
+  /** 起一次 run：任务说明书交给 runtime，事件折回界面。换 adapter 就能接真模型。 */
+  const startRun = (workspaceId: string, conversationId: string, entryId: string, goal: string) => {
+    const spec = chatSpec({
+      id: entryId,
+      goal,
+      roleId: role.id,
+      provider: role.provider ?? providerList[0]?.id ?? 'deepseek',
+      model: role.model,
+      title: conversation.title,
     })
-    list.push(window.setTimeout(() => {
-      updateEntry(workspaceId, conversationId, entryId, (entry) => {
-        if (!entry.running) return entry
-        const spent = Date.now() - startedAt
-        return { ...entry, running: false, elapsed: spent, ms: spent, text: demoConclusion }
-      })
-      runTimers.current.delete(entryId)
-    }, pace * (demoTrace.length + 2)))
+    runs.start(spec, {
+      onEvent: (event) => updateEntry(workspaceId, conversationId, entryId, (entry) => applyEvent(entry, event)),
+    })
   }
 
   const stopRun = () => {
     const current = conversation.entries.find((entry) => entry.kind === 'reply' && entry.running)
     if (!current) return
-    runTimers.current.get(current.id)?.forEach((timer) => window.clearTimeout(timer))
-    runTimers.current.delete(current.id)
+    runs.stop(current.id)
     updateEntry(wsId, convId, current.id, (entry) => ({
       ...entry,
       running: false,
@@ -336,12 +327,15 @@ export function App() {
 
   const regenerate = (entryId: string) => {
     if (running) return
+    const index = conversation.entries.findIndex((entry) => entry.id === entryId)
+    const goal = conversation.entries.slice(0, Math.max(index, 0)).reverse()
+      .find((entry) => entry.kind === 'user')?.text ?? conversation.title
     const startedAt = Date.now()
     updateEntry(wsId, convId, entryId, (entry) => ({
       ...entry, text: '', trace: [], running: true, stopped: false,
       startedAt, elapsed: undefined, ms: undefined,
     }))
-    startDemoRun(wsId, convId, entryId, startedAt)
+    startRun(wsId, convId, entryId, goal)
   }
 
   const editUserEntry = (entryId: string, text: string) => {
@@ -396,7 +390,7 @@ export function App() {
     }))
     if (targetId !== convId) setConvId(targetId)
     setDraft('')
-    startDemoRun(wsId, targetId, replyId, startedAt)
+    startRun(wsId, targetId, replyId, body)
   }
 
   /* Ctrl/Cmd + , 打开设置；工作流里 Ctrl/Cmd + Z 撤销 */

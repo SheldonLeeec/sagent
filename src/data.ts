@@ -196,15 +196,3 @@ export const groupOfRole: Record<string, string> = {
   host: 'g-collab', architect: 'g-arch', implementer: 'g-build',
   reviewer: 'g-quality', analyst: 'g-research', writer: 'g-writing',
 }
-
-/** 演示用的一次运行：真实实现里由 Agent 流式推送，这里按固定节奏回放。 */
-export const demoTrace: TraceItem[] = [
-  { id: 'd1', kind: 'progress', text: '查看文件、运行校验：Composer.tsx', files: [{ path: 'src/Composer.tsx', additions: 18, deletions: 6 }], duration: 1800 },
-  { id: 'd2', kind: 'note', text: '先把输入区的角色选择拆成两层：常用按使用次数取前五，其余走完整的角色库。' },
-  { id: 'd3', kind: 'progress', text: '运行校验、修改：RoleLibrary.tsx', command: 'npx vite build', duration: 2600 },
-  { id: 'd4', kind: 'progress', text: '已读取 34 张图片', detail: 'clipboard/*.png · 4.2 MB', duration: 900 },
-  { id: 'd5', kind: 'progress', text: '运行 找到卡住的原因了', command: 'node --experimental-strip-types tests/flow-engine.test.mjs', duration: 1400 },
-  { id: 'd6', kind: 'note', text: '父节点等子节点、子节点又在等父节点，互相等把运行锁死了；改成只等「自己被激活」。' },
-]
-
-export const demoConclusion = '改完了：输入区「常用前五 + 其他角色…」，其余走文件夹式角色库；`npm test` 6 项断言通过，`vite build` 通过。'
