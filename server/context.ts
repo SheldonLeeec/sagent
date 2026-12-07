@@ -111,13 +111,17 @@ export function trimHistory(history: Turn[], maxChars = 24_000): TrimResult {
 /** 系统提示：角色、工作区、地图、行为约束。分块拼，不写成一坨模板 */
 export function buildSystemPrompt(input: {
   roleId: string
+  roleName?: string
+  roleBrief?: string
   workspaceDir: string
   map: WorkspaceMap
   fullAccess: boolean
 }): string {
   const blocks = [
     identityBlock(),
-    `本次任务以角色「${input.roleId}」的身份执行。`,
+    input.roleName
+      ? `本次任务以「${input.roleName}」的身份执行${input.roleBrief ? `。这个角色的职责：${input.roleBrief}` : ''}。`
+      : `本次任务以角色「${input.roleId}」的身份执行。`,
     `工作区：${input.workspaceDir}`,
     input.fullAccess
       ? '权限：完全访问（可以写文件、建目录、执行命令）。'

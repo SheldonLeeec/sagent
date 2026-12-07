@@ -311,6 +311,8 @@ export function App() {
       id: entryId,
       goal,
       roleId: role.id,
+      roleName: role.name,
+      roleBrief: role.description,
       provider: role.provider ?? providerList[0]?.id ?? 'deepseek',
       model: role.model,
       title: conversation.title,

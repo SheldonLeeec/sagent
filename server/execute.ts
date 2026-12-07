@@ -107,6 +107,8 @@ export async function executeRun(
       role: 'system',
       content: buildSystemPrompt({
         roleId: request.roleId,
+        roleName: request.roleName,
+        roleBrief: request.roleBrief,
         workspaceDir,
         map,
         fullAccess: Boolean(request.fullAccess),

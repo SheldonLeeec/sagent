@@ -41,6 +41,9 @@ export type RunRequest = {
   workspaceId: string
   conversationId: string
   roleId: string
+  /** 角色名与职责（界面上的原文），服务端放进 prompt，避免只认 id */
+  roleName?: string
+  roleBrief?: string
   /** 服务端按 id 解析 baseUrl 与密钥，并校验 model 属于该 provider */
   providerId: string
   model: string

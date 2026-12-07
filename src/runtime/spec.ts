@@ -11,6 +11,8 @@ export function chatSpec(input: {
   id: string
   goal: string
   roleId: string
+  roleName?: string
+  roleBrief?: string
   provider: string
   model: string
   parentId?: string | null
@@ -34,7 +36,13 @@ export function chatSpec(input: {
     constraints: [],
     inputs: [],
     budget: defaultBudget,
-    assignee: { roleId: input.roleId, provider: input.provider, model: input.model },
+    assignee: {
+      roleId: input.roleId,
+      provider: input.provider,
+      model: input.model,
+      roleName: input.roleName,
+      roleBrief: input.roleBrief,
+    },
     origin: input.origin,
     history: input.history,
   }

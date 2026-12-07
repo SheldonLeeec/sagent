@@ -62,7 +62,14 @@ export type TaskSpec = {
   constraints: string[]
   inputs: ArtifactRef[]
   budget: Budget
-  assignee: { roleId: string; provider: string; model: string }
+  assignee: {
+    roleId: string
+    provider: string
+    model: string
+    /** 角色名与职责：没有它们，模型只知道一个 id，说不清「我以谁的身份说话」 */
+    roleName?: string
+    roleBrief?: string
+  }
   /** 派发来源，可选：纯离线任务（如单测）不需要 */
   origin?: TaskOrigin
   /** 对话上下文，按时间顺序 */
