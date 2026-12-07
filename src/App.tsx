@@ -22,6 +22,8 @@ import { createMockAdapter } from './runtime/adapters/mock'
 import { applyEvent } from './runtime/project'
 import { chatSpec } from './runtime/spec'
 import { api, toProvider } from './api'
+import { createLocalStore } from './runtime/store'
+import type { Store } from './runtime/store'
 
 /** 会话/工作区 id 用时间戳 + 递增，避免刷新后 seq 归零撞号。 */
 let localSeq = 0
@@ -34,6 +36,10 @@ const modes: { id: Mode; label: string }[] = [
 ]
 
 const savedFlow = loadJson<Partial<FlowState>>('sagent-flow', {})
+
+/* 存储端口：现在只有本地实现，换 HttpStore 时这里改一行 */
+const store: Store = createLocalStore(window.localStorage)
+const boot = store.loadSync?.() ?? {}
 
 /* 所有在跑的 run 都由 runtime 管：App 只把事件折进界面，不再自己记定时器 */
 const runs = createRunStore(createMockAdapter())
@@ -58,16 +64,16 @@ export function App() {
   const [roleId, setRoleId] = useState('implementer')
   const [draft, setDraft] = useState('')
   const [settings, setSettings] = useState(false)
-  const [spaces, setSpaces] = useState<Workspace[]>(() => reviveWorkspaces(loadJson('sagent-workspaces', workspaces)))
+  const [spaces, setSpaces] = useState<Workspace[]>(() => reviveWorkspaces(boot.workspaces ?? workspaces))
   /* 窄窗口里侧栏是抽屉，默认收起；宽屏才默认展开，免得一进来就盖住画布 */
   const [inspector, setInspector] = useState(() => window.innerWidth > 1180)
   const [meeting, setMeeting] = useState<MeetingState>(initialMeeting)
   const [flow, setFlow] = useState<FlowState>(() => ({ ...initialFlow, ...savedFlow, running: false, activeIds: [], doneIds: [], log: [], progress: '' }))
-  const [roleList, setRoleList] = useState<Role[]>(() => loadJson('sagent-roles', seedRoles))
+  const [roleList, setRoleList] = useState<Role[]>(() => boot.roles ?? seedRoles)
   /* provider 归服务端：先拿种子占位，启动后立刻从 /api/providers 覆盖 */
   const [providerList, setProviderList] = useState<Provider[]>(seedProviders)
   const [providerError, setProviderError] = useState<string | null>(null)
-  const [roleGroups, setRoleGroups] = useState<RoleGroup[]>(() => loadJson('sagent-groups', seedGroups))
+  const [roleGroups, setRoleGroups] = useState<RoleGroup[]>(() => boot.groups ?? seedGroups)
   const [theme, setTheme] = useState(() => localStorage.getItem('sagent-theme') ?? 'slate')
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('account')
   const [accounts, setAccounts] = useState<Account[]>(loadAccounts)
@@ -76,9 +82,9 @@ export function App() {
   const [wsDialog, setWsDialog] = useState(false)
   const [confirm, setConfirm] = useState<{ title: string; body: string; label: string; run: () => void } | null>(null)
   const [composerFocus, setComposerFocus] = useState(0)
-  const [roleUsage, setRoleUsage] = useState<Record<string, number>>(() => loadJson('sagent-role-usage', {
+  const [roleUsage, setRoleUsage] = useState<Record<string, number>>(() => boot.roleUsage ?? {
     implementer: 24, architect: 18, reviewer: 12, analyst: 9, writer: 6, host: 4,
-  }))
+  })
 
   const account = accounts.find((item) => item.id === accountId) ?? null
 
@@ -99,10 +105,10 @@ export function App() {
 
   useEffect(() => saveAccounts(accounts), [accounts])
   useEffect(() => saveActiveAccount(accountId), [accountId])
-  useEffect(() => saveJson('sagent-workspaces', spaces), [spaces])
-  useEffect(() => saveJson('sagent-roles', roleList), [roleList])
-  useEffect(() => saveJson('sagent-groups', roleGroups), [roleGroups])
-  useEffect(() => saveJson('sagent-role-usage', roleUsage), [roleUsage])
+  useEffect(() => { void store.saveWorkspaces(spaces) }, [spaces])
+  useEffect(() => { void store.saveRoles(roleList) }, [roleList])
+  useEffect(() => { void store.saveGroups(roleGroups) }, [roleGroups])
+  useEffect(() => { void store.saveRoleUsage(roleUsage) }, [roleUsage])
   useEffect(() => {
     const { blocks, edges, startId, zoom, panX, panY } = flow
     saveJson('sagent-flow', { blocks, edges, startId, zoom, panX, panY })
