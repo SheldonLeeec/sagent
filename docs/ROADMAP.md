@@ -45,6 +45,65 @@
 
 **验收**：`npm run dev:all` 同时起前端和本地服务；`curl /api/health` 通；`/api/providers` 里看不到任何密钥；`dist/` 打包产物里 grep 不到 key。
 
+### 1.1.1 密钥与 Provider 配置（服务端持有）
+
+**决策**
+
+- 默认 provider 是 **DeepSeek**，默认模型 `deepseek-chat`，`deepseek-reasoner` 作为可选项。
+- **Provider 配置和密钥都由服务端持有，客户端只读。** 理由有三：真正发请求的是服务端；密钥不能下发到浏览器；线上阶段如果让客户端传 URL，等于给服务端开了一个 SSRF 入口。
+
+**存哪**
+
+- `%APPDATA%\sagent\config.json`（Windows）/ `~/.sagent/config.json`（macOS、Linux）。
+- 不放 `server/.env`：那个文件是给人手改的，程序回写会破坏注释和格式；而密钥必须能被界面写入。
+- 文件权限 `0600`、目录 `0700`。**明文存储**，靠系统盘加密兜底；真正的加密（DPAPI / Keychain / Electron `safeStorage`）留到 Electron 阶段，现在做只是给自己一个安全错觉。
+
+**优先级**
+
+```
+process.env.DEEPSEEK_API_KEY  >  config.json 里的 key  >  未配置
+```
+
+环境变量优先，方便 CI 和临时覆盖；界面上要如实显示密钥来自哪里，否则用户会困惑「我明明改了怎么没生效」。
+
+**接口**
+
+| 方法 | 路径 | 用途 |
+| --- | --- | --- |
+| `GET` | `/api/providers` | 列表，含 `keyConfigured` / `keySource: 'env' \| 'config' \| null` / `keyHint: '••••1a2b'`，**不含密钥** |
+| `PUT` | `/api/providers/:id` | 改 name / url / models / defaultModel |
+| `PUT` | `/api/providers/:id/secret` | 写入密钥 `{ key }`，返回新的状态 |
+| `DELETE` | `/api/providers/:id/secret` | 清除密钥 |
+| `POST` | `/api/providers/:id/test` | 用最小请求验证密钥可用，返回 `{ ok, latencyMs, error? }` |
+
+「测试连接」这个端点值得单独做：用户填完 key 立刻知道对不对，而不是发第一条消息才吃一个 401。
+
+**界面（就是截图那个位置）**
+
+卡片右上角的铅笔点开，编辑面板里补三样：
+
+- 密钥输入框，`type=password`，占位符「已配置，留空则不修改」；
+- 状态行：「已配置 · 来自设置」/「已配置 · 来自环境变量（此处不可改）」/「未配置」；
+- 「测试连接」按钮 + 「清除密钥」（二次确认）。
+
+卡片上的 `DEEPSEEK_API_KEY` 徽标改成状态徽标；环境变量名留在详情里，让用户知道可以怎么覆盖。
+
+未配置时，输入区上方给一条可点的提示「DeepSeek 未配置密钥 → 去设置」，直达 `openSettings('api')`，而不是让人发出去才报错。
+
+**安全约束**
+
+- 密钥永不出现在：`/api/providers` 响应、SSE 事件、日志、错误信息、`dist/` 产物。
+- 所有出站错误在落日志前做一次 scrub：`sk-[A-Za-z0-9]{16,}` → `sk-***`（抄 OpenHands 的「持久化前擦除密钥」）。
+- `PUT secret` 只接受来自 `127.0.0.1` 的请求；线上阶段由鉴权中间件接管。
+- 前端不把密钥写进 localStorage、不放进任何全局状态。
+
+**验收**
+
+- 填错 key → 点「测试连接」立刻报「密钥无效」，不是发消息才报错。
+- 填对 → 卡片显示「已配置 · 来自设置」。
+- `curl /api/providers` 看不到 key；`dist/assets/*.js` grep 不到 `sk-`。
+- 清除 key 后再发消息 → 输入区提示去配置，而不是静默失败。
+
 ### 1.2 存储分层（Store 端口）
 
 **做什么**
@@ -52,6 +111,7 @@
 - 定义 `Store` 端口：`loadApp()` / `saveWorkspaces()` / `saveConversation()` / `saveRun()`，全部 `async`。
 - 现在实现 `LocalStore`（localStorage，内部仍是整块 JSON），行为与今天一致。
 - `App.tsx` 的 7 个 `useEffect(saveJson)` 收敛成一次 `store.save*` 调用。
+- **Provider 与密钥不进 `Store`**：它们归服务端（见 1.1.1），客户端只读。`sagent-providers` 这个 localStorage 键在迁移时删掉。
 
 **为什么现在就 async**
 
@@ -65,6 +125,7 @@
 
 - `ModelClient` 端口：`stream(request, signal): AsyncIterable<ModelChunk>`。
 - `OpenAICompatClient`：DeepSeek / OpenAI / 任何 OpenAI 兼容端点共用一份实现（SSE 解析、增量 delta、tool_calls 拼装、usage 统计）。
+- 默认 `deepseek` + `deepseek-chat`；baseURL 和密钥都从服务端配置读（见 1.1.1），**不由客户端传入**。
 - 错误映射成稳定错误码：`auth` / `rate_limit` / `context_overflow` / `timeout` / `upstream`，每个带 `retryable`。
 
 **验收**：一条消息能逐字流式显示；401 与 429 在界面上给出不同且可操作的提示；Ctrl+C 级别的中断能让上游请求真的断开。
@@ -159,6 +220,7 @@
 | `ModelClient` | 服务端 `model/` | OpenAI 兼容 | 多 provider、自建、路由与降级 |
 | `Tool` | 服务端 `tools/` | 只读 FS | 写 / 命令 / 检索 / 远程 MCP |
 | `WorkspaceFS` | 服务端 `fs/` | 本地磁盘 + 路径监狱 | 云端对象存储 / 容器卷 |
+| `ProviderConfig` | 服务端 `config/` | `config.json` + 环境变量 | 数据库 + 密钥管理服务（KMS） |
 | `Auth` | 服务端中间件 | 空实现（放行） | 令牌校验，`accountId` 注入 |
 
 关键点：**客户端只认 `RunTransport` 和 `Store` 两个端口**。换线上 = 换服务部署 + 换服务端的 `WorkspaceFS`/`Store` 实现，前端只改一个 `baseURL`。
@@ -175,6 +237,8 @@ export type RunRequest = {
   workspaceId: string
   conversationId: string
   roleId: string
+  provider: string                 // provider id，地址与密钥由服务端解析，客户端不传 URL
+  model: string
   goal: string
   history: { role: 'user' | 'assistant'; text: string }[]
   resume?: { interruptId: string; answer: string }[]   // 回答上一次的 interrupt
@@ -222,6 +286,7 @@ export type ErrorCode =
 - Electron 壳：打包问题，等 runtime 稳定后单独做。
 - RAG / 向量检索：先用「文件树 + 大纲 + 最近改动」的地图顶住，不做嵌入。
 - 多用户、权限、计费：`accountId` 先只做透传，不做鉴权。
+- 密钥加密存储（DPAPI / Keychain / `safeStorage`）：现在明文 + 文件权限，等 Electron 阶段再上。
 - 云端同步冲突：`Store` 端口先按「单端最后写入」设计。
 - 移动端。
 
@@ -240,7 +305,7 @@ export type ErrorCode =
 
 | # | 交付 | 对应 |
 | --- | --- | --- |
-| M1 | 本地服务 + 相对路径代理 + 密钥隔离 | 1.1 |
+| M1 | 本地服务 + 相对路径代理 + 密钥读写（含「测试连接」与状态显示） | 1.1 / 1.1.1 |
 | M2 | `Store` 端口 + `LocalStore`，App 不再直接写 localStorage | 1.2 |
 | M3 | 单 agent 真流式（无工具），停止可中断 | 1.3 |
 | M4 | 只读工具 + 工具循环 + 路径监狱 | 1.4 |
