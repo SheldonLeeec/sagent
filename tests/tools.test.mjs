@@ -1,0 +1,115 @@
+/**
+ * 工具层断言：路径监狱、写入权限、HTML 转文本。
+ * 路径逃逸是这一层唯一的高危项，必须钉死。
+ */
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { globToRegExp, resolveInRoot } from '../server/tools/paths.ts'
+import { builtinByName, htmlToText } from '../server/tools/index.ts'
+
+const ctx = (root, fullAccess = false) => ({
+  workspaceDir: root,
+  fullAccess,
+  signal: new AbortController().signal,
+})
+
+const tool = (name) => {
+  const found = builtinByName.get(name)
+  assert.ok(found, `缺少工具 ${name}`)
+  return found
+}
+
+async function withWorkspace(fn) {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-'))
+  try {
+    await mkdir(join(root, 'src'), { recursive: true })
+    await writeFile(join(root, 'src', 'a.ts'), 'export const a = 1\nexport const b = 2\n', 'utf8')
+    await fn(root)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+}
+
+test('路径监狱：拒绝 .. 逃逸', () => {
+  assert.throws(() => resolveInRoot('D:/work', '../../etc/passwd'))
+})
+
+test('路径监狱：允许工作区内路径', () => {
+  const inside = resolveInRoot('D:/work', 'src/app.ts')
+  assert.match(inside.replace(/\\/g, '/'), /D:\/work\/src\/app\.ts/i)
+})
+
+test('glob 模式：* 不跨目录，** 跨目录', () => {
+  assert.equal(globToRegExp('src/*.ts').test('src/a.ts'), true)
+  assert.equal(globToRegExp('src/*.ts').test('src/deep/a.ts'), false)
+  assert.equal(globToRegExp('src/**/*.ts').test('src/deep/a.ts'), true)
+})
+
+test('read_file 返回带行号的内容', async () => {
+  await withWorkspace(async (root) => {
+    const result = await tool('read_file').run({ path: 'src/a.ts' }, ctx(root))
+    assert.equal(result.ok, true)
+    assert.match(result.content, /^1\| export const a = 1/)
+    assert.match(result.content, /2\| export const b = 2/)
+  })
+})
+
+test('read_file 拒绝工作区之外', async () => {
+  await withWorkspace(async (root) => {
+    const result = await tool('read_file').run({ path: '../../../etc/passwd' }, ctx(root))
+    assert.equal(result.ok, false)
+    assert.match(result.content, /工作区之外/)
+  })
+})
+
+test('grep 命中并给出行号', async () => {
+  await withWorkspace(async (root) => {
+    const result = await tool('grep').run({ pattern: 'export const b' }, ctx(root))
+    assert.equal(result.ok, true)
+    assert.match(result.content, /src\/a\.ts:2:/)
+  })
+})
+
+test('没有完全访问时，写操作被拒并给出可操作提示', async () => {
+  await withWorkspace(async (root) => {
+    const result = await tool('write_file').run({ path: 'new.txt', content: 'x' }, ctx(root, false))
+    assert.equal(result.ok, false)
+    assert.match(result.content, /完全访问/)
+  })
+})
+
+test('有完全访问时可以写文件', async () => {
+  await withWorkspace(async (root) => {
+    const result = await tool('write_file').run({ path: 'new.txt', content: 'hello' }, ctx(root, true))
+    assert.equal(result.ok, true)
+    assert.equal(await readFile(join(root, 'new.txt'), 'utf8'), 'hello')
+  })
+})
+
+test('edit_file 要求 find 唯一命中', async () => {
+  await withWorkspace(async (root) => {
+    const dup = await tool('edit_file').run(
+      { path: 'src/a.ts', find: 'export const', replace: 'const' },
+      ctx(root, true),
+    )
+    assert.equal(dup.ok, false)
+    assert.match(dup.content, /命中多处/)
+
+    const one = await tool('edit_file').run(
+      { path: 'src/a.ts', find: 'export const b = 2', replace: 'export const b = 3' },
+      ctx(root, true),
+    )
+    assert.equal(one.ok, true)
+    assert.match(await readFile(join(root, 'src/a.ts'), 'utf8'), /b = 3/)
+  })
+})
+
+test('HTML 转文本：去脚本样式、保留段落', () => {
+  const text = htmlToText('<style>a{}</style><p>第一段</p><script>bad()</script><p>第二段</p>')
+  assert.match(text, /第一段/)
+  assert.match(text, /第二段/)
+  assert.doesNotMatch(text, /bad\(\)/)
+})

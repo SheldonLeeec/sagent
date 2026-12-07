@@ -1,0 +1,374 @@
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { basename, dirname, resolve } from 'node:path'
+import { spawn } from 'node:child_process'
+import { openSecure, readAll } from '../egress.ts'
+import { globToRegExp, PathDenied, realPathInRoot, relPath, resolveInRoot, walk } from './paths.ts'
+
+/**
+ * 内置工具集：对齐 Claude Code 的最小集（Read / Write / Edit / Bash / Glob / Grep）
+ * 加一个 WebFetch。
+ *
+ * 为什么内置而不是全走 MCP：MCP 服务器要 npx 拉包、起子进程，冷启动慢；
+ * 文件与命令这几样是每次对话都要用的，内置更快也更可控。
+ * 生态工具（git / memory / 各种 SaaS）走 MCP，见 mcp.ts。
+ */
+
+export type ToolResult = { ok: boolean; content: string; summary?: string }
+
+export type ToolContext = {
+  workspaceDir: string
+  /** 工作区是否被授予写入与执行权限（对应界面的「完全访问」） */
+  fullAccess: boolean
+  signal: AbortSignal
+}
+
+export type Tool = {
+  name: string
+  description: string
+  parameters: Record<string, unknown>
+  /** 需要写入或执行权限的工具，未授权时直接拒绝并给出可操作提示 */
+  needsWrite?: boolean
+  run(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolResult>
+}
+
+const str = (value: unknown, fallback = '') => (typeof value === 'string' ? value : fallback)
+const num = (value: unknown, fallback: number) => (typeof value === 'number' && Number.isFinite(value) ? value : fallback)
+
+const MAX_READ = 200 * 1024
+const MAX_LINES = 2000
+
+function denied(): ToolResult {
+  return {
+    ok: false,
+    content: '当前工作区没有写入权限。请在输入区的「完全访问」开关里开启后重试。',
+  }
+}
+
+async function guard<T>(fn: () => Promise<T>): Promise<T | ToolResult> {
+  try {
+    return await fn()
+  } catch (error) {
+    if (error instanceof PathDenied) return { ok: false, content: error.message }
+    return { ok: false, content: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+export const builtinTools: Tool[] = [
+  {
+    name: 'list_dir',
+    description: '列出目录下的文件与子目录（相对工作区路径）。不传 path 则列工作区根目录。',
+    parameters: {
+      type: 'object',
+      properties: { path: { type: 'string', description: '相对路径，默认 .' } },
+    },
+    async run(args, ctx) {
+      return guard(async () => {
+        const target = await realPathInRoot(ctx.workspaceDir, str(args.path, '.'))
+        const info = await stat(target).catch(() => null)
+        if (!info?.isDirectory()) return { ok: false, content: `不是目录：${str(args.path, '.')}` }
+
+        const { readdir } = await import('node:fs/promises')
+        const items = await readdir(target, { withFileTypes: true })
+        const lines = items
+          .filter((item) => !item.name.startsWith('.') || item.name === '.env.example')
+          .sort((left, right) => Number(right.isDirectory()) - Number(left.isDirectory()) || left.name.localeCompare(right.name))
+          .slice(0, 200)
+          .map((item) => `${item.isDirectory() ? 'd' : '-'} ${item.name}`)
+
+        return { ok: true, content: `${relPath(ctx.workspaceDir, target)}\n${lines.join('\n') || '(空)'}` }
+      }) as Promise<ToolResult>
+    },
+  },
+
+  {
+    name: 'read_file',
+    description: '读取文本文件，返回带行号的内容。大文件可用 offset/limit 分段读。',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '相对工作区路径' },
+        offset: { type: 'number', description: '从第几行开始（1 起）' },
+        limit: { type: 'number', description: '最多读多少行，默认 400' },
+      },
+      required: ['path'],
+    },
+    async run(args, ctx) {
+      return guard(async () => {
+        const target = await realPathInRoot(ctx.workspaceDir, str(args.path))
+        const info = await stat(target)
+        if (info.size > MAX_READ) return { ok: false, content: `文件过大（${info.size} 字节），请用 offset/limit 或 grep 定位` }
+
+        const text = await readFile(target, 'utf8')
+        const all = text.split('\n')
+        const offset = Math.max(1, num(args.offset, 1))
+        const limit = Math.min(MAX_LINES, Math.max(1, num(args.limit, 400)))
+        const slice = all.slice(offset - 1, offset - 1 + limit)
+        const body = slice.map((line, index) => `${offset + index}| ${line}`).join('\n')
+        const tail = offset - 1 + limit < all.length ? `\n…（共 ${all.length} 行，已截断）` : ''
+
+        return { ok: true, content: body + tail }
+      }) as Promise<ToolResult>
+    },
+  },
+
+  {
+    name: 'glob',
+    description: '按文件名模式查找文件，支持 * ** ?。返回相对路径，按修改时间倒序。',
+    parameters: {
+      type: 'object',
+      properties: { pattern: { type: 'string', description: '例如 src/**/*.ts' } },
+      required: ['pattern'],
+    },
+    async run(args, ctx) {
+      return guard(async () => {
+        const pattern = str(args.pattern, '**/*')
+        const matcher = globToRegExp(pattern)
+        const files = await walk(ctx.workspaceDir)
+        const hits = files.filter((file) => matcher.test(file.rel)).sort((left, right) => right.mtime - left.mtime).slice(0, 100)
+        return {
+          ok: true,
+          content: hits.length ? hits.map((file) => file.rel).join('\n') : `没有匹配 ${pattern} 的文件`,
+        }
+      }) as Promise<ToolResult>
+    },
+  },
+
+  {
+    name: 'grep',
+    description: '在工作区文件内容里按正则搜索，返回「文件:行号: 内容」。默认最多 60 条。',
+    parameters: {
+      type: 'object',
+      properties: {
+        pattern: { type: 'string', description: '正则表达式' },
+        glob: { type: 'string', description: '限定文件范围，例如 src/**/*.ts' },
+        max: { type: 'number', description: '最多返回多少条，默认 60' },
+      },
+      required: ['pattern'],
+    },
+    async run(args, ctx) {
+      return guard(async () => {
+        let regex: RegExp
+        try {
+          regex = new RegExp(str(args.pattern), 'i')
+        } catch {
+          return { ok: false, content: `正则不合法：${str(args.pattern)}` }
+        }
+        const limit = Math.min(200, Math.max(1, num(args.max, 60)))
+        const matcher = args.glob ? globToRegExp(str(args.glob)) : null
+        const files = await walk(ctx.workspaceDir)
+        const hits: string[] = []
+
+        for (const file of files) {
+          if (matcher && !matcher.test(file.rel)) continue
+          if (file.size > MAX_READ) continue
+          let text: string
+          try {
+            text = await readFile(file.path, 'utf8')
+          } catch {
+            continue
+          }
+          if (!text.includes('\n') && text.length > 100_000) continue
+          const lines = text.split('\n')
+          for (let i = 0; i < lines.length; i++) {
+            if (!regex.test(lines[i])) continue
+            hits.push(`${file.rel}:${i + 1}: ${lines[i].trim().slice(0, 200)}`)
+            if (hits.length >= limit) break
+          }
+          if (hits.length >= limit) break
+        }
+
+        return { ok: true, content: hits.length ? hits.join('\n') : `没有匹配 /${str(args.pattern)}/ 的内容` }
+      }) as Promise<ToolResult>
+    },
+  },
+
+  {
+    name: 'write_file',
+    description: '写入或覆盖文件（需要完全访问权限）。',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        content: { type: 'string' },
+      },
+      required: ['path', 'content'],
+    },
+    needsWrite: true,
+    async run(args, ctx) {
+      if (!ctx.fullAccess) return denied()
+      return guard(async () => {
+        const target = await realPathInRoot(ctx.workspaceDir, str(args.path))
+        await mkdir(dirname(target), { recursive: true })
+        await writeFile(target, str(args.content), 'utf8')
+        return { ok: true, content: `已写入 ${relPath(ctx.workspaceDir, target)}（${str(args.content).length} 字符）` }
+      }) as Promise<ToolResult>
+    },
+  },
+
+  {
+    name: 'edit_file',
+    description: '精确替换文件中的一段文本（需要完全访问权限）。find 必须唯一命中。',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string' },
+        find: { type: 'string', description: '要替换的原文，必须唯一' },
+        replace: { type: 'string', description: '替换成什么' },
+      },
+      required: ['path', 'find', 'replace'],
+    },
+    needsWrite: true,
+    async run(args, ctx) {
+      if (!ctx.fullAccess) return denied()
+      return guard(async () => {
+        const target = await realPathInRoot(ctx.workspaceDir, str(args.path))
+        const text = await readFile(target, 'utf8')
+        const find = str(args.find)
+        if (!find) return { ok: false, content: 'find 不能为空' }
+
+        const first = text.indexOf(find)
+        if (first < 0) return { ok: false, content: '没有找到要替换的原文，请先用 read_file 确认' }
+        if (text.indexOf(find, first + 1) >= 0) return { ok: false, content: 'find 命中多处，请提供更长的上下文' }
+
+        await writeFile(target, text.slice(0, first) + str(args.replace) + text.slice(first + find.length), 'utf8')
+        return { ok: true, content: `已修改 ${relPath(ctx.workspaceDir, target)}` }
+      }) as Promise<ToolResult>
+    },
+  },
+
+  {
+    name: 'make_dir',
+    description: '创建目录（需要完全访问权限），父目录不存在会一起创建。',
+    parameters: {
+      type: 'object',
+      properties: { path: { type: 'string' } },
+      required: ['path'],
+    },
+    needsWrite: true,
+    async run(args, ctx) {
+      if (!ctx.fullAccess) return denied()
+      return guard(async () => {
+        const target = await realPathInRoot(ctx.workspaceDir, str(args.path))
+        await mkdir(target, { recursive: true })
+        return { ok: true, content: `已创建 ${relPath(ctx.workspaceDir, target)}` }
+      }) as Promise<ToolResult>
+    },
+  },
+
+  {
+    name: 'run_command',
+    description: '在工作区里执行 shell 命令（需要完全访问权限）。返回 stdout/stderr，最多 20KB。',
+    parameters: {
+      type: 'object',
+      properties: {
+        command: { type: 'string' },
+        timeoutMs: { type: 'number', description: '默认 30000' },
+      },
+      required: ['command'],
+    },
+    needsWrite: true,
+    async run(args, ctx) {
+      if (!ctx.fullAccess) return denied()
+      return guard(async () => {
+        const command = str(args.command)
+        const timeoutMs = Math.min(120_000, Math.max(1000, num(args.timeoutMs, 30_000)))
+        const isWindows = process.platform === 'win32'
+
+        return await new Promise<ToolResult>((resolvePromise) => {
+          const child = spawn(isWindows ? 'cmd' : 'bash', isWindows ? ['/c', command] : ['-lc', command], {
+            cwd: resolve(ctx.workspaceDir),
+            windowsHide: true,
+          })
+
+          let output = ''
+          const push = (chunk: Buffer) => {
+            if (output.length < 20_000) output += chunk.toString('utf8')
+          }
+          child.stdout.on('data', push)
+          child.stderr.on('data', push)
+
+          const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs)
+          const onAbort = () => child.kill('SIGKILL')
+          ctx.signal.addEventListener('abort', onAbort, { once: true })
+
+          child.on('error', (error) => {
+            clearTimeout(timer)
+            ctx.signal.removeEventListener('abort', onAbort)
+            resolvePromise({ ok: false, content: `无法执行：${error.message}` })
+          })
+
+          child.on('close', (code) => {
+            clearTimeout(timer)
+            ctx.signal.removeEventListener('abort', onAbort)
+            const trimmed = output.length > 20_000 ? `${output.slice(0, 20_000)}\n…（已截断）` : output
+            resolvePromise({
+              ok: code === 0,
+              content: `exit ${code}\n${trimmed || '(无输出)'}`,
+              summary: `${basename(command.split(' ')[0])} → exit ${code}`,
+            })
+          })
+        })
+      }) as Promise<ToolResult>
+    },
+  },
+
+  {
+    name: 'web_fetch',
+    description: '抓取一个网页并转成纯文本，用于查资料。只支持 https，最多 20KB。',
+    parameters: {
+      type: 'object',
+      properties: { url: { type: 'string', description: 'https:// 开头的地址' } },
+      required: ['url'],
+    },
+    async run(args, ctx) {
+      return guard(async () => {
+        const url = str(args.url)
+        if (!url.startsWith('https://')) return { ok: false, content: '只支持 https 地址' }
+
+        const response = await openSecure(url, {
+          headers: { accept: 'text/html,text/plain,application/json', 'user-agent': 'Sagent/0.1' },
+          timeoutMs: 15_000,
+          signal: ctx.signal,
+        })
+        const status = response.statusCode ?? 0
+        const raw = await readAll(response, 1024 * 1024)
+        if (status !== 200) return { ok: false, content: `HTTP ${status}` }
+
+        const text = htmlToText(raw).slice(0, 20_000)
+        return { ok: true, content: text || '(没有可读文本)' }
+      }) as Promise<ToolResult>
+    },
+  },
+]
+
+/** 粗暴但够用的 HTML → 文本：去脚本样式、去标签、压空白、解常见实体 */
+export function htmlToText(html: string): string {
+  return html
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<\/(p|div|li|tr|h[1-6]|section|article)>/gi, '\n')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
+export const builtinByName = new Map(builtinTools.map((tool) => [tool.name, tool]))
+
+/** 给模型看的工具声明（OpenAI 兼容格式的 parameters） */
+export const builtinSchemas = builtinTools.map((tool) => ({
+  name: tool.name,
+  description: tool.description,
+  parameters: tool.parameters,
+}))
+
+export { resolveInRoot }

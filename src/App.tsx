@@ -333,7 +333,13 @@ export function App() {
       provider: role.provider ?? providerList[0]?.id ?? 'deepseek',
       model: role.model,
       title: conversation.title,
-      origin: { threadId: conversationId, workspaceId, conversationId },
+      origin: {
+        threadId: conversationId,
+        workspaceId,
+        conversationId,
+        workspaceDir: workspace.directory,
+        fullAccess: workspace.fullAccess,
+      },
       history: history
         .filter((entry) => (entry.kind === 'user' || entry.kind === 'reply') && entry.text.trim())
         .map((entry) => ({ role: entry.kind === 'user' ? 'user' as const : 'assistant' as const, text: entry.text })),

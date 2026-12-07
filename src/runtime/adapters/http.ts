@@ -27,6 +27,8 @@ export function createHttpAdapter(transport: RunTransport): AgentAdapter {
         providerId: spec.assignee.provider,
         model: spec.assignee.model,
         goal: spec.goal,
+        workspaceDir: origin?.workspaceDir ?? '',
+        fullAccess: Boolean(origin?.fullAccess),
         history: spec.history ?? [],
       }
 

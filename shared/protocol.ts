@@ -45,6 +45,10 @@ export type RunRequest = {
   providerId: string
   model: string
   goal: string
+  /** 工作区真实路径；服务端据此做路径监狱，工具只能在此之下活动 */
+  workspaceDir: string
+  /** 是否允许写入与执行，对应界面的「完全访问」 */
+  fullAccess: boolean
   history: ChatTurn[]
   /** 恢复：指向被中断的那个 run；必须与 resume 同时出现或同时缺席 */
   resumeOf?: string
