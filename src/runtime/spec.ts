@@ -1,5 +1,5 @@
 import { defaultBudget } from '../../shared/contracts'
-import type { TaskSpec } from '../../shared/contracts'
+import type { TaskOrigin, TaskSpec } from '../../shared/contracts'
 
 /**
  * 把「一条用户消息」包装成一次任务。
@@ -15,6 +15,8 @@ export function chatSpec(input: {
   model: string
   parentId?: string | null
   title?: string
+  origin?: TaskOrigin
+  history?: { role: 'user' | 'assistant'; text: string }[]
 }): TaskSpec {
   return {
     id: input.id,
@@ -33,5 +35,7 @@ export function chatSpec(input: {
     inputs: [],
     budget: defaultBudget,
     assignee: { roleId: input.roleId, provider: input.provider, model: input.model },
+    origin: input.origin,
+    history: input.history,
   }
 }

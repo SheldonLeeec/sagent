@@ -12,6 +12,8 @@ npm run dev            # http://localhost:5178
 
 前端只写相对路径 `/api/...`，由 Vite 代理到 8787；以后上线上服务只换 `src/api.ts` 的 baseURL。
 
+想看演示回放而不连服务：`VITE_ADAPTER=mock npm run dev`。
+
 `npm run build` 产出静态文件到 `dist/`；`npm test` 跑工作流引擎断言；`npm run typecheck` 做类型检查（`tsconfig` 严格模式）。
 
 持久化：主题、账户、工作区/会话、角色、分组、API、角色使用次数、工作流都写 localStorage；会议运行态不持久化（定时器无法恢复）。

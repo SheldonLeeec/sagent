@@ -40,6 +40,13 @@ export type Budget = {
   maxTokens?: number
 }
 
+/** 这次任务来自哪个会话/工作区，用于回传事件与落盘 */
+export type TaskOrigin = {
+  threadId: string
+  workspaceId: string
+  conversationId: string
+}
+
 export type TaskSpec = {
   id: string
   parentId: string | null
@@ -50,6 +57,10 @@ export type TaskSpec = {
   inputs: ArtifactRef[]
   budget: Budget
   assignee: { roleId: string; provider: string; model: string }
+  /** 派发来源，可选：纯离线任务（如单测）不需要 */
+  origin?: TaskOrigin
+  /** 对话上下文，按时间顺序 */
+  history?: { role: 'user' | 'assistant'; text: string }[]
 }
 
 export type FileChange = { path: string; additions?: number; deletions?: number }
@@ -138,10 +149,15 @@ export type RunEvent =
 
 export type Emit = (event: RunEvent) => void
 
-/** 适配器接口：mock 与 http 实现同一份，界面不感知差别。 */
+/**
+ * 适配器接口：mock 与 http 实现同一份，界面不感知差别。
+ *
+ * 约定：**适配器只返回终态，不自己 emit `run.finished`**。
+ * 终态由 runStore 统一发出，保证「一个 run 只有一个终态」这条不变量。
+ */
 export interface AgentAdapter {
   readonly id: string
-  run(spec: TaskSpec, emit: Emit, signal: AbortSignal): Promise<TaskResult>
+  run(spec: TaskSpec, emit: Emit, signal: AbortSignal): Promise<RunOutcome>
 }
 
 export const defaultBudget: Budget = {

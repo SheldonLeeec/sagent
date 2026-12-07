@@ -32,7 +32,7 @@ export function createRunStore(adapter: AgentAdapter) {
 
     void adapter
       .run(spec, sink.onEvent, controller.signal)
-      .then((result) => finish({ type: 'success', result }))
+      .then((outcome) => finish(outcome))
       .catch((error: unknown) => {
         finish({
           type: 'failed',

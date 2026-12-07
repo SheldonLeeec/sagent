@@ -19,6 +19,8 @@ import type { MeetingState } from './MeetingView'
 import type { Provider, Role, RoleGroup } from './data'
 import { createRunStore } from './runtime/runStore'
 import { createMockAdapter } from './runtime/adapters/mock'
+import { createHttpAdapter } from './runtime/adapters/http'
+import { createHttpTransport } from './runtime/transport'
 import { applyEvent } from './runtime/project'
 import { chatSpec } from './runtime/spec'
 import { api, toProvider } from './api'
@@ -42,7 +44,9 @@ const store: Store = createLocalStore(window.localStorage)
 const boot = store.loadSync?.() ?? {}
 
 /* 所有在跑的 run 都由 runtime 管：App 只把事件折进界面，不再自己记定时器 */
-const runs = createRunStore(createMockAdapter())
+const transport = createHttpTransport()
+/* 想看演示回放就 `VITE_ADAPTER=mock npm run dev`，默认走真模型 */
+const runs = createRunStore(import.meta.env.VITE_ADAPTER === 'mock' ? createMockAdapter() : createHttpAdapter(transport))
 
 /** 上次关窗/刷新时正在跑的回复：定时器已经没了，恢复成「已停止」，否则会永久占着输入区。 */
 function reviveWorkspaces(list: Workspace[]): Workspace[] {
@@ -321,7 +325,7 @@ export function App() {
   }
 
   /** 起一次 run：任务说明书交给 runtime，事件折回界面。换 adapter 就能接真模型。 */
-  const startRun = (workspaceId: string, conversationId: string, entryId: string, goal: string) => {
+  const startRun = (workspaceId: string, conversationId: string, entryId: string, goal: string, history: Entry[]) => {
     const spec = chatSpec({
       id: entryId,
       goal,
@@ -329,6 +333,10 @@ export function App() {
       provider: role.provider ?? providerList[0]?.id ?? 'deepseek',
       model: role.model,
       title: conversation.title,
+      origin: { threadId: conversationId, workspaceId, conversationId },
+      history: history
+        .filter((entry) => (entry.kind === 'user' || entry.kind === 'reply') && entry.text.trim())
+        .map((entry) => ({ role: entry.kind === 'user' ? 'user' as const : 'assistant' as const, text: entry.text })),
     })
     runs.start(spec, {
       onEvent: (event) => updateEntry(workspaceId, conversationId, entryId, (entry) => applyEvent(entry, event)),
@@ -352,7 +360,7 @@ export function App() {
       ...entry, text: '', trace: [], running: true, stopped: false,
       startedAt, elapsed: undefined, ms: undefined,
     }))
-    startRun(wsId, convId, entryId, goal)
+    startRun(wsId, convId, entryId, goal, conversation.entries.slice(0, Math.max(index, 0)))
   }
 
   const editUserEntry = (entryId: string, text: string) => {
@@ -407,7 +415,7 @@ export function App() {
     }))
     if (targetId !== convId) setConvId(targetId)
     setDraft('')
-    startRun(wsId, targetId, replyId, body)
+    startRun(wsId, targetId, replyId, body, conversation.entries)
   }
 
   /* Ctrl/Cmd + , 打开设置；工作流里 Ctrl/Cmd + Z 撤销 */

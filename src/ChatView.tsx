@@ -151,13 +151,13 @@ function AssistantEntry({ entry, onRegenerate }: { entry: Entry; onRegenerate: (
         </>
       ) : (
         <>
-          {trace.length > 0 && (
-            <button className="run-summary" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+          {(trace.length > 0 || elapsed !== undefined) && (
+            <button className="run-summary" aria-expanded={open} onClick={() => { if (trace.length) setOpen((value) => !value) }}>
               <span>{entry.stopped ? '已停止' : '已完成'} {fmtDuration(elapsed)}</span>
-              <Chevron size={11} className="chev" />
+              {trace.length > 0 && <Chevron size={11} className="chev" />}
             </button>
           )}
-          {open && <TraceList items={trace} />}
+          {open && trace.length > 0 && <TraceList items={trace} />}
         </>
       )}
 
@@ -228,25 +228,34 @@ export function ChatView({ conversation, roleName, onRegenerate, onEditUser, onR
   onPickSample: (text: string) => void
 }) {
   const end = useRef<HTMLDivElement>(null)
+  /* 是否贴着底部：跟着用户的实际滚动意图走，而不是每次用距离现算 ——
+     流式输出时内容长得比 effect 快，现算会一直判成「已经离开底部」 */
+  const pinned = useRef(true)
   const last = conversation.entries[conversation.entries.length - 1]
-  const follow = `${conversation.entries.length}:${last?.id ?? ''}:${last?.trace?.length ?? 0}:${last?.running ? 1 : 0}`
+  const follow = `${conversation.entries.length}:${last?.id ?? ''}:${last?.text?.length ?? 0}:${last?.trace?.length ?? 0}:${last?.running ? 1 : 0}`
   const lastUser = [...conversation.entries].reverse().find((entry) => entry.kind === 'user')?.id
+
+  useEffect(() => {
+    const scroller = end.current?.closest('.stage-body')
+    if (!scroller) return
+    const onScroll = () => {
+      pinned.current = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 120
+    }
+    scroller.addEventListener('scroll', onScroll, { passive: true })
+    return () => scroller.removeEventListener('scroll', onScroll)
+  }, [])
 
   /* 刚发出新消息/回退时一定跟到底：流式更新才需要「不抢滚动」 */
   useEffect(() => {
+    pinned.current = true
     end.current?.scrollIntoView({ block: 'end', behavior: 'smooth' })
   }, [lastUser])
 
-  // 只有贴着底部时才跟随，用户翻历史时不会被拽回去
+  // 用户翻历史时不被拽回去；回到底部就恢复跟随
   useEffect(() => {
-    const node = end.current
-    if (!node) return
-    const scroller = node.closest('.stage-body')
-    if (scroller) {
-      const distance = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight
-      if (distance > 220) return
-    }
-    node.scrollIntoView({ block: 'end', behavior: 'smooth' })
+    if (!pinned.current) return
+    /* 流式时用 auto：smooth 会在高频更新下堆积动画，反而追不上 */
+    end.current?.scrollIntoView({ block: 'end', behavior: last?.running ? 'auto' : 'smooth' })
   }, [follow])
 
   useEffect(() => {

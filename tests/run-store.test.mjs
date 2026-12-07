@@ -38,7 +38,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 const terminals = (events) => events.filter((event) => event.type === 'run.finished')
 
 test('正常完成：只发一个 success 终态', async () => {
-  const store = createRunStore({ id: 'fake', run: async () => result('a') })
+  const store = createRunStore({ id: 'fake', run: async () => ({ type: 'success', result: result('a') }) })
   const events = []
   store.start(spec('a'), { onEvent: (event) => events.push(event) })
   await tick()
@@ -90,7 +90,7 @@ test('适配器抛错：只发一个 failed 终态', async () => {
 })
 
 test('先完成后停止：不会把 success 改成 cancelled', async () => {
-  const store = createRunStore({ id: 'fake', run: async () => result('e') })
+  const store = createRunStore({ id: 'fake', run: async () => ({ type: 'success', result: result('e') }) })
   const events = []
   const runId = store.start(spec('e'), { onEvent: (event) => events.push(event) })
   await tick()

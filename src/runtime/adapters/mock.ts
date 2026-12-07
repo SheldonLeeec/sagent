@@ -1,4 +1,4 @@
-import type { AgentAdapter, Emit, FileChange, TaskResult, TaskSpec } from '../../../shared/contracts'
+import type { AgentAdapter, Emit, FileChange, RunOutcome, TaskResult, TaskSpec } from '../../../shared/contracts'
 
 /**
  * 演示适配器：按固定节奏把一段假过程发成 RunEvent。
@@ -46,7 +46,7 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 export function createMockAdapter(): AgentAdapter {
   return {
     id: 'mock',
-    async run(spec: TaskSpec, emit: Emit, signal: AbortSignal): Promise<TaskResult> {
+    async run(spec: TaskSpec, emit: Emit, signal: AbortSignal): Promise<RunOutcome> {
       const startedAt = Date.now()
       let callSeq = 0
       emit({ type: 'task.started', taskId: spec.id, depth: 0, title: spec.title })
@@ -93,7 +93,7 @@ export function createMockAdapter(): AgentAdapter {
         spend: { tokens: 0, ms: Date.now() - startedAt },
       }
       emit({ type: 'task.returned', taskId: spec.id, result })
-      return result
+      return { type: 'success', result }
     },
   }
 }
