@@ -1,8 +1,8 @@
 /**
  * 编排契约：与 docs/ORCHESTRATION.md 第 3/4/5/10 节一一对应。
  *
- * 这一层不依赖 React，也不认识界面类型。界面只消费 RunEvent，
- * 模型只产出 TaskResult —— 两边都被这份文件钉住，换模型不动界面。
+ * 放在 shared/ 是因为客户端与服务端共用同一份定义 —— 类型漂移比 bug 更难查。
+ * 这一层不依赖 React，也不认识界面类型。
  */
 
 export type TaskStatus = 'done' | 'partial' | 'failed' | 'blocked' | 'rejected'
@@ -76,14 +76,26 @@ export type Question = {
 }
 
 /**
+ * 一次运行的终态。中断不是失败：它在等用户回答，恢复时用新的 run 带 resume。
+ * 参考 AG-UI 的 RunFinished.outcome 与 LangGraph 的 interrupt/resume。
+ */
+export type RunOutcome =
+  | { type: 'success'; result: TaskResult }
+  | { type: 'interrupt'; interrupts: Question[] }
+
+/**
  * 推给界面的最小事件集。界面不认识模型 chunk，只认这几种。
- * task.started / task.returned 是给调用栈用的；text.delta 是真实流式输出用。
+ *
+ * tool.call 与 tool.result 必须成对：前者是意图，后者是观察。
+ * 拆开之后界面才能在工具执行期间显示「正在跑」，失败时也留得住调用参数。
  */
 export type RunEvent =
   | { type: 'task.started'; taskId: string; depth: number; title: string }
   | {
     type: 'tool.call'
     taskId: string
+    /** 调用 id，tool.result 用它指回来 */
+    callId: string
     tool: string
     /** 展示文案；缺省时界面用 `tool：target` 兜底 */
     text?: string
@@ -91,13 +103,23 @@ export type RunEvent =
     command?: string
     files?: FileChange[]
     detail?: string
+  }
+  | {
+    type: 'tool.result'
+    taskId: string
+    callId: string
+    ok: boolean
+    summary: string
+    detail?: string
     durationMs?: number
   }
   | { type: 'task.note'; taskId: string; text: string }
   | { type: 'text.delta'; taskId: string; text: string }
   | { type: 'task.returned'; taskId: string; result: TaskResult }
   | { type: 'task.blocked'; taskId: string; question: Question }
-  | { type: 'run.finished'; root: TaskResult }
+  /** 上下文被压缩：丢了哪些、摘要是什么。压缩本身也要留痕，否则用户以为模型失忆。 */
+  | { type: 'context.compacted'; taskId: string; dropped: number; summary: string }
+  | { type: 'run.finished'; outcome: RunOutcome }
   | { type: 'run.failed'; taskId: string; message: string }
 
 export type Emit = (event: RunEvent) => void

@@ -1,4 +1,4 @@
-import type { AgentAdapter, Emit, FileChange, TaskResult, TaskSpec } from '../contracts'
+import type { AgentAdapter, Emit, FileChange, TaskResult, TaskSpec } from '../../../shared/contracts'
 
 /**
  * 演示适配器：按固定节奏把一段假过程发成 RunEvent。
@@ -48,6 +48,7 @@ export function createMockAdapter(): AgentAdapter {
     id: 'mock',
     async run(spec: TaskSpec, emit: Emit, signal: AbortSignal): Promise<TaskResult> {
       const startedAt = Date.now()
+      let callSeq = 0
       emit({ type: 'task.started', taskId: spec.id, depth: 0, title: spec.title })
 
       for (const step of script) {
@@ -55,14 +56,24 @@ export function createMockAdapter(): AgentAdapter {
         if (step.kind === 'note') {
           emit({ type: 'task.note', taskId: spec.id, text: step.text })
         } else {
+          const callId = `call-${startedAt.toString(36)}-${callSeq++}`
           emit({
             type: 'tool.call',
             taskId: spec.id,
+            callId,
             tool: 'tool',
             text: step.text,
             command: step.command,
             files: step.files,
             detail: step.detail,
+          })
+          /* 演示里结果立刻回来；真实链路中这里是工具真正执行完的时刻 */
+          emit({
+            type: 'tool.result',
+            taskId: spec.id,
+            callId,
+            ok: true,
+            summary: '完成',
             durationMs: step.durationMs,
           })
         }

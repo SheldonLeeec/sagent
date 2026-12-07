@@ -1,5 +1,5 @@
-import { defaultBudget } from './contracts'
-import type { TaskSpec } from './contracts'
+import { defaultBudget } from '../../shared/contracts'
+import type { TaskSpec } from '../../shared/contracts'
 
 /**
  * 把「一条用户消息」包装成一次任务。

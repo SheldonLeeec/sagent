@@ -1,4 +1,4 @@
-import type { AgentAdapter, RunEvent, TaskSpec } from './contracts'
+import type { AgentAdapter, RunEvent, TaskSpec } from '../../shared/contracts'
 
 export type RunSink = { onEvent: (event: RunEvent) => void }
 
@@ -15,10 +15,10 @@ export function createRunStore(adapter: AgentAdapter) {
 
     void adapter
       .run(spec, sink.onEvent, controller.signal)
-      .then((root) => {
+      .then((result) => {
         /* 已经取消的 run 不再收尾：界面那边已经标成「已停止」了 */
         if (controller.signal.aborted) return
-        sink.onEvent({ type: 'run.finished', root })
+        sink.onEvent({ type: 'run.finished', outcome: { type: 'success', result } })
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return
