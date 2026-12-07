@@ -1,0 +1,79 @@
+/**
+ * 事件投影断言：RunEvent → Entry。
+ * 这层错了，界面会把「执行中」显示成「已完成」，或者把停止覆盖成成功。
+ */
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { applyEvent } from '../src/runtime/project.ts'
+
+const base = { id: 'e1', kind: 'reply', title: '实现工程师', text: '', running: true, startedAt: Date.now() - 1200 }
+
+test('tool.call 落成灰字行，用 callId 当行 id', () => {
+  const entry = applyEvent(base, {
+    type: 'tool.call', taskId: 'r1', callId: 'c1', tool: 'read_file', text: 'read_file a.ts', target: 'a.ts',
+  })
+  assert.equal(entry.trace.length, 1)
+  assert.equal(entry.trace[0].id, 'c1')
+  assert.equal(entry.trace[0].kind, 'progress')
+  assert.equal(entry.trace[0].text, 'read_file a.ts')
+})
+
+test('tool.result 回填耗时与详情，不新增行', () => {
+  const called = applyEvent(base, { type: 'tool.call', taskId: 'r1', callId: 'c1', tool: 'grep', text: 'grep /x/' })
+  const done = applyEvent(called, {
+    type: 'tool.result', taskId: 'r1', callId: 'c1', ok: true, summary: '完成', detail: '3 处命中', durationMs: 42,
+  })
+  assert.equal(done.trace.length, 1)
+  assert.equal(done.trace[0].duration, 42)
+  assert.equal(done.trace[0].detail, '3 处命中')
+})
+
+test('tool.result 失败时把原因写进详情', () => {
+  const called = applyEvent(base, { type: 'tool.call', taskId: 'r1', callId: 'c1', tool: 'read_file', text: 'read_file a.ts' })
+  const failed = applyEvent(called, {
+    type: 'tool.result', taskId: 'r1', callId: 'c1', ok: false, summary: '拒绝访问工作区之外的路径',
+  })
+  assert.match(failed.trace[0].detail, /工作区之外/)
+})
+
+test('text.delta 追加到正文', () => {
+  const a = applyEvent(base, { type: 'text.delta', taskId: 'r1', text: '你' })
+  const b = applyEvent(a, { type: 'text.delta', taskId: 'r1', text: '好' })
+  assert.equal(b.text, '你好')
+})
+
+test('context.compacted 留痕', () => {
+  const entry = applyEvent(base, { type: 'context.compacted', taskId: 'r1', dropped: 9, summary: '省略 9 条' })
+  assert.match(entry.trace[0].text, /丢弃 9 条/)
+})
+
+test('run.finished success：收尾并写入结论', () => {
+  const result = {
+    taskId: 'r1', status: 'done', summary: '答案是 42', artifacts: [], evidence: [],
+    criteria: [], risks: [], spend: { tokens: 0, ms: 1 },
+  }
+  const entry = applyEvent(base, { type: 'run.finished', outcome: { type: 'success', result } })
+  assert.equal(entry.running, false)
+  assert.equal(entry.stopped, false)
+  assert.equal(entry.failed, false)
+  assert.equal(entry.text, '答案是 42')
+  assert.ok(entry.elapsed >= 1000)
+})
+
+test('run.finished cancelled：标 stopped 且不被覆盖', () => {
+  const entry = applyEvent(base, { type: 'run.finished', outcome: { type: 'cancelled' } })
+  assert.equal(entry.stopped, true)
+  assert.match(entry.text, /已停止/)
+
+  const again = applyEvent(entry, {
+    type: 'run.finished',
+    outcome: { type: 'success', result: { taskId: 'r1', status: 'done', summary: '迟到的成功', artifacts: [], evidence: [], criteria: [], risks: [], spend: { tokens: 0, ms: 0 } } },
+  })
+  assert.equal(again.text, entry.text)
+})
+
+test('run.finished failed：标 failed 并带原因', () => {
+  const entry = applyEvent(base, { type: 'run.finished', outcome: { type: 'failed', code: 'auth', message: '密钥无效' } })
+  assert.equal(entry.failed, true)
+  assert.match(entry.text, /密钥无效/)
+})

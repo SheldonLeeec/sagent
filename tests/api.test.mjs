@@ -1,0 +1,147 @@
+/**
+ * HTTP 集成 + 契约断言：起真服务（随机端口），走真请求。
+ * 这一层验的是「路由接线」和「响应形状」，不碰模型。
+ */
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+/* 先把数据目录指到临时位置，避免污染真实 .data/config.json */
+const dataDir = await mkdtemp(join(tmpdir(), 'sagent-api-'))
+process.env.SAGENT_DATA_DIR = dataDir
+
+const { app } = await import('../server/index.ts')
+
+await new Promise((resolve) => app.listen(0, '127.0.0.1', resolve))
+const base = `http://127.0.0.1:${app.address().port}`
+
+const json = async (path, init) => {
+  const response = await fetch(`${base}${path}`, {
+    ...init,
+    headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
+  })
+  const text = await response.text()
+  return { status: response.status, body: text ? JSON.parse(text) : null, raw: text }
+}
+
+test('健康检查带协议版本', async () => {
+  const { status, body } = await json('/api/health')
+  assert.equal(status, 200)
+  assert.equal(body.ok, true)
+  assert.equal(body.protocol, 1)
+})
+
+test('provider 列表：默认 deepseek，未配置密钥', async () => {
+  const { body } = await json('/api/providers')
+  const provider = body.providers.find((item) => item.id === 'deepseek')
+  assert.ok(provider)
+  assert.equal(provider.baseUrl, 'https://api.deepseek.com')
+  assert.equal(provider.keyConfigured, false)
+  assert.equal(provider.keySource, null)
+})
+
+test('写入密钥：只回后四位，响应里没有明文', async () => {
+  const secret = 'sk-integration-test-9f8e7d'
+  const { body } = await json('/api/providers/deepseek/secret', {
+    method: 'PUT',
+    body: JSON.stringify({ key: secret }),
+  })
+
+  assert.equal(body.keyConfigured, true)
+  assert.equal(body.keySource, 'config')
+  assert.match(body.keyHint, /7d$/)
+  assert.doesNotMatch(JSON.stringify(body), /integration-test/)
+
+  const list = await json('/api/providers')
+  assert.doesNotMatch(list.raw, /integration-test/)
+})
+
+test('改 host 后旧密钥立即失效', async () => {
+  await json('/api/providers/deepseek', {
+    method: 'PUT',
+    body: JSON.stringify({ baseUrl: 'https://api.example.com' }),
+  })
+  const { body } = await json('/api/providers')
+  assert.equal(body.providers.find((item) => item.id === 'deepseek').keyConfigured, false)
+
+  await json('/api/providers/deepseek', {
+    method: 'PUT',
+    body: JSON.stringify({ baseUrl: 'https://api.deepseek.com' }),
+  })
+})
+
+test('契约：非 https 地址被拒', async () => {
+  const { status, body } = await json('/api/providers/deepseek', {
+    method: 'PUT',
+    body: JSON.stringify({ baseUrl: 'http://api.deepseek.com' }),
+  })
+  assert.equal(status, 400)
+  assert.match(body.error, /https/)
+})
+
+test('契约：默认模型必须属于 models', async () => {
+  const { status, body } = await json('/api/providers/deepseek', {
+    method: 'PUT',
+    body: JSON.stringify({ defaultModel: 'gpt-4o' }),
+  })
+  assert.equal(status, 400)
+  assert.match(body.error, /models/)
+})
+
+test('契约：未知 provider 返回 404', async () => {
+  const { status } = await json('/api/providers/nope/secret', {
+    method: 'PUT',
+    body: JSON.stringify({ key: 'sk-x' }),
+  })
+  assert.equal(status, 404)
+})
+
+test('契约：删除密钥后回到未配置', async () => {
+  const { body } = await json('/api/providers/deepseek/secret', { method: 'DELETE' })
+  assert.equal(body.keyConfigured, false)
+})
+
+test('起跑校验：未知 provider / 越界模型 / 协议版本 / 缺密钥', async () => {
+  const base = {
+    protocol: 1,
+    runId: 'r1',
+    threadId: 't1',
+    workspaceId: 'w',
+    conversationId: 'c',
+    roleId: 'implementer',
+    providerId: 'deepseek',
+    model: 'deepseek-chat',
+    goal: 'hi',
+    workspaceDir: '.',
+    fullAccess: false,
+    history: [],
+  }
+
+  const unknown = await json('/api/runs', { method: 'POST', body: JSON.stringify({ ...base, providerId: 'nope' }) })
+  assert.equal(unknown.status, 400)
+
+  const badModel = await json('/api/runs', { method: 'POST', body: JSON.stringify({ ...base, model: 'gpt-4o' }) })
+  assert.equal(badModel.status, 400)
+
+  const badProtocol = await json('/api/runs', { method: 'POST', body: JSON.stringify({ ...base, protocol: 9 }) })
+  assert.equal(badProtocol.status, 400)
+
+  const noKey = await json('/api/runs', { method: 'POST', body: JSON.stringify(base) })
+  assert.equal(noKey.status, 400)
+  assert.match(noKey.body.error, /密钥/)
+})
+
+test('未知路由与不支持的方法', async () => {
+  assert.equal((await json('/api/nope')).status, 404)
+  const patch = await fetch(`${base}/api/providers/deepseek`, { method: 'PATCH' })
+  assert.equal(patch.status, 405)
+})
+
+test('收尾：关服务并清临时目录', async () => {
+  /* fetch 会保持 keep-alive 连接，不主动断开的话进程不会退出 */
+  app.closeAllConnections?.()
+  await new Promise((resolve) => app.close(resolve))
+  await rm(dataDir, { recursive: true, force: true })
+})

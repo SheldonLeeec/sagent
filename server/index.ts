@@ -1,6 +1,7 @@
 import { createServer } from 'node:http'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { randomUUID } from 'node:crypto'
+import { pathToFileURL } from 'node:url'
 import { PROTOCOL_VERSION } from '../shared/protocol.ts'
 import type { ProviderTestResult, ProviderView } from '../shared/protocol.ts'
 import {
@@ -171,6 +172,11 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     } catch (error) {
       fail(res, 400, scrub(error instanceof Error ? error.message : String(error)))
     }
+    return
+  }
+
+  if (providerMatch) {
+    fail(res, 405, 'method not allowed')
     return
   }
 
@@ -359,12 +365,9 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   fail(res, 404, 'not found')
 }
 
-server.listen(PORT, HOST, () => {
-  console.log(`[sagent] local service on http://${HOST}:${PORT} (protocol ${PROTOCOL_VERSION})`)
-
-  /* MCP 放在 listen 之后异步加载：npx 首次拉包可能要几十秒，
-     不能把服务启动一起卡住。没装就什么都不做。 */
-  void loadMcpTools()
+/** MCP 放在 listen 之后异步加载：npx 首次拉包可能要几十秒，不能把服务启动一起卡住 */
+export function startMcp(path?: string) {
+  void loadMcpTools(path)
     .then((tools) => {
       if (!tools.length) return
       registerTools(tools)
@@ -373,10 +376,22 @@ server.listen(PORT, HOST, () => {
     .catch((error: unknown) => {
       console.warn(`[sagent] MCP 加载失败：${error instanceof Error ? error.message : String(error)}`)
     })
-})
+}
 
-for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-  process.on(signal, () => {
-    server.close(() => process.exit(0))
+/* 测试里 import 这个模块拿 app，不会自动监听端口 */
+export const app = server
+
+const isMain = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]).href
+
+if (isMain) {
+  server.listen(PORT, HOST, () => {
+    console.log(`[sagent] local service on http://${HOST}:${PORT} (protocol ${PROTOCOL_VERSION})`)
+    startMcp()
   })
+
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+    process.on(signal, () => {
+      server.close(() => process.exit(0))
+    })
+  }
 }

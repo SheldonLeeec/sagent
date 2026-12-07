@@ -1,5 +1,5 @@
 import { ModelError, openAICompatClient } from './model.ts'
-import type { ChatMessage, ToolCall } from './model.ts'
+import type { ChatMessage, ModelClient, ToolCall } from './model.ts'
 import type { RunRegistry } from './runs.ts'
 import type { RunRequest } from '../shared/protocol.ts'
 import type { ProviderRecord } from './config.ts'
@@ -65,6 +65,8 @@ export async function executeRun(
   request: RunRequest,
   provider: ProviderRecord,
   apiKey: string,
+  /* 注入点：测试用假模型驱动工具循环，生产用真实客户端 */
+  client: ModelClient = openAICompatClient,
 ): Promise<void> {
   const run = registry.get(runId)
   if (!run) return
@@ -132,7 +134,7 @@ export async function executeRun(
       let reason: 'stop' | 'tool_calls' | 'length' | 'unknown' = 'stop'
       const pending = new Map<number, ToolCall>()
 
-      for await (const chunk of openAICompatClient.stream({
+      for await (const chunk of client.stream({
         baseUrl: provider.baseUrl,
         apiKey,
         model: request.model,

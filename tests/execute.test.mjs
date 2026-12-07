@@ -1,0 +1,170 @@
+/**
+ * 工具循环断言（假模型驱动，不联网、不花钱）。
+ * 覆盖：调用→回填→继续、无权限拒绝、卡死检测、步数上限。
+ */
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createRunRegistry } from '../server/runs.ts'
+import { executeRun } from '../server/execute.ts'
+
+const provider = {
+  id: 'deepseek',
+  name: 'DeepSeek',
+  baseUrl: 'https://api.deepseek.com',
+  models: ['deepseek-chat'],
+  defaultModel: 'deepseek-chat',
+}
+
+/** 按步骤返回预设 chunk；用完后重复最后一步 */
+function scripted(steps) {
+  let index = 0
+  return {
+    async *stream() {
+      const step = steps[Math.min(index, steps.length - 1)]
+      index += 1
+      for (const chunk of step) yield chunk
+    },
+  }
+}
+
+const call = (name, args, id = 'c1') => ({ type: 'tool_call', index: 0, id, name, argsDelta: JSON.stringify(args) })
+
+async function run(workspaceDir, client, overrides = {}) {
+  const registry = createRunRegistry()
+  const events = []
+  registry.create('r1')
+  registry.subscribe('r1', 0, (frame) => events.push(frame.event))
+
+  const request = {
+    protocol: 1,
+    runId: 'r1',
+    threadId: 't1',
+    workspaceId: 'ws',
+    conversationId: 'c1',
+    roleId: 'implementer',
+    providerId: 'deepseek',
+    model: 'deepseek-chat',
+    goal: '看看目录',
+    workspaceDir,
+    fullAccess: false,
+    history: [],
+    ...overrides,
+  }
+
+  await executeRun(registry, 'r1', request, provider, 'sk-test', client)
+  return { snapshot: registry.snapshot('r1'), events }
+}
+
+const kinds = (events, type) => events.filter((event) => event.type === type)
+
+test('工具调用 → 结果回填 → 继续作答', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    await writeFile(join(root, 'a.ts'), 'export const a = 1\n', 'utf8')
+    const client = scripted([
+      [call('list_dir', { path: '.' }), { type: 'done', reason: 'tool_calls' }],
+      [{ type: 'text', text: '目录里有 a.ts' }, { type: 'done', reason: 'stop' }],
+    ])
+
+    const { snapshot, events } = await run(root, client)
+
+    assert.equal(snapshot.status, 'done')
+    assert.equal(kinds(events, 'tool.call').length, 1)
+    assert.equal(kinds(events, 'tool.result')[0].ok, true)
+    assert.equal(kinds(events, 'text.delta')[0].text, '目录里有 a.ts')
+    assert.equal(kinds(events, 'run.finished').length, 1)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('没有完全访问时写文件被拒，模型拿到拒绝原因', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const client = scripted([
+      [call('write_file', { path: 'x.txt', content: 'hi' }), { type: 'done', reason: 'tool_calls' }],
+      [{ type: 'text', text: '没有权限' }, { type: 'done', reason: 'stop' }],
+    ])
+
+    const { snapshot, events } = await run(root, client)
+    const result = kinds(events, 'tool.result')[0]
+
+    assert.equal(result.ok, false)
+    assert.match(result.detail, /完全访问/)
+    assert.equal(snapshot.status, 'done')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('卡死检测：同工具同参数连续三次直接中止', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const client = scripted([[call('list_dir', { path: '.' }), { type: 'done', reason: 'tool_calls' }]])
+    const { snapshot, events } = await run(root, client)
+
+    assert.equal(snapshot.status, 'failed')
+    assert.match(snapshot.outcome.message, /原地打转/)
+    /* 第三次在发事件前就中止，所以只看到两次调用 */
+    assert.equal(kinds(events, 'tool.call').length, 2)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('步数上限：参数不同也会在预算处停下', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    let index = 0
+    const client = {
+      async *stream() {
+        index += 1
+        yield call('list_dir', { path: `dir-${index}` }, `c${index}`)
+        yield { type: 'done', reason: 'tool_calls' }
+      },
+    }
+
+    const { snapshot, events } = await run(root, client, { budget: { maxSteps: 2, maxWallClockMs: 30_000 } })
+
+    assert.equal(snapshot.status, 'failed')
+    assert.match(snapshot.outcome.message, /2 步上限/)
+    assert.equal(kinds(events, 'tool.call').length, 2)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('模型直接回答时不会调用任何工具', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const client = scripted([[{ type: 'text', text: '你好' }, { type: 'done', reason: 'stop' }]])
+    const { snapshot, events } = await run(root, client)
+
+    assert.equal(snapshot.status, 'done')
+    assert.equal(kinds(events, 'tool.call').length, 0)
+    assert.equal(snapshot.outcome.result.summary, '你好')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('历史超预算时发 context.compacted', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const history = Array.from({ length: 20 }, (_, i) => ({
+      role: i % 2 === 0 ? 'user' : 'assistant',
+      text: '占位'.repeat(1000),
+    }))
+    const client = scripted([[{ type: 'text', text: 'ok' }, { type: 'done', reason: 'stop' }]])
+    const { events } = await run(root, client, { history })
+
+    const compacted = kinds(events, 'context.compacted')
+    assert.equal(compacted.length, 1)
+    assert.ok(compacted[0].dropped > 0)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

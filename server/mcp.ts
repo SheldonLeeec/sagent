@@ -31,6 +31,14 @@ const REQUEST_TIMEOUT = 60_000
 /* npx 首次拉包可能要几十秒，握手给足时间；服务启动不等它，见 index.ts */
 const INIT_TIMEOUT = 90_000
 
+/** 活着的连接，退出或测试收尾时要统一关掉，否则子进程会让事件循环不退出 */
+const connections = new Set<Connection>()
+
+export function closeMcp() {
+  connections.forEach((connection) => connection.close())
+  connections.clear()
+}
+
 class Connection {
   private child: ChildProcessWithoutNullStreams
   private name: string
@@ -145,9 +153,9 @@ class Connection {
   }
 }
 
-export async function readMcpConfig(): Promise<Config> {
+export async function readMcpConfig(path = configFile): Promise<Config> {
   try {
-    const raw = await readFile(configFile, 'utf8')
+    const raw = await readFile(path, 'utf8')
     const parsed: unknown = JSON.parse(raw)
     return parsed && typeof parsed === 'object' ? (parsed as Config) : {}
   } catch {
@@ -159,8 +167,8 @@ export async function readMcpConfig(): Promise<Config> {
  * 读取配置并把每个服务器的工具包装成内置工具的同款接口。
  * 任何一个服务器失败都只跳过它自己 —— 少几个工具，不影响对话。
  */
-export async function loadMcpTools(): Promise<Tool[]> {
-  const config = await readMcpConfig()
+export async function loadMcpTools(path = configFile): Promise<Tool[]> {
+  const config = await readMcpConfig(path)
   const servers = Object.entries(config.mcpServers ?? {})
   if (!servers.length) return []
 
@@ -169,6 +177,7 @@ export async function loadMcpTools(): Promise<Tool[]> {
   await Promise.all(servers.map(async ([name, server]) => {
     try {
       const connection = new Connection(name, server)
+      connections.add(connection)
       const list = await connection.listTools()
       for (const item of list) {
         tools.push({
