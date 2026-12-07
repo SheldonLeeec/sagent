@@ -171,7 +171,15 @@ function AssistantEntry({ entry, onRegenerate }: { entry: Entry; onRegenerate: (
       {entry.running ? (
         <>
           {trace.length > 0 && <TraceList items={trace} live />}
-          <p className="trace-wait"><i />等待模型响应…</p>
+          {/* 运行中也要把已收到的文字画出来，否则用户只能干等，最后「一口气」蹦出来 */}
+          {entry.text
+            ? (
+              <div className="assistant-body streaming">
+                <Rich text={entry.text} />
+                <span className="type-caret" />
+              </div>
+            )
+            : <p className="trace-wait"><i />等待模型响应…</p>}
         </>
       ) : (
         <>
