@@ -355,14 +355,19 @@ label { display: grid; gap: 5px; color: var(--text); font-size: 12px; }
   padding: 7px 10px; text-align: start; vertical-align: top;
   border-bottom: 1px solid var(--line); border-inline-end: 1px solid var(--line);
 }
-.md-table th { background: var(--sunken); color: var(--text); font-weight: 500; white-space: nowrap; }
+.md-table th {
+  position: sticky; top: 0; z-index: 1;
+  background: var(--sunken); color: var(--text); font-weight: 500; white-space: nowrap;
+}
 .md-table tr:last-child td { border-bottom: 0; }
 .md-table td:last-child, .md-table th:last-child { border-inline-end: 0; }
 
 .md-code {
-  margin: 4px 0 12px; padding: 10px 12px; overflow-x: auto;
-  background: var(--code); border: 1px solid var(--line); border-radius: 8px;
-  font-size: 12px; line-height: 1.6;
+  margin: 0; padding: 10px 12px; overflow-x: auto;
+  /* 用「下沉面」而不是 --code：less 主题里 --code 只在那套主题下定义 */
+  /* 用「下沉面」而不是 --code：less 主题里 --code 只在那套主题下定义 */
+  background: var(--sunken); border-top: 1px solid var(--line);
+  font-size: 12px; line-height: 1.65;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 .md-code code { padding: 0; border: 0; background: none; font-size: inherit; }
@@ -1598,3 +1603,67 @@ label { display: grid; gap: 5px; color: var(--text); font-size: 12px; }
 .mem-meta { display: flex; align-items: center; gap: 8px; font-size: 10.5px; color: var(--muted-2); }
 .mem-meta code { font-size: 10px; padding: 1px 4px; border-radius: 4px; background: var(--secondary); }
 .mem-meta .icon-btn { margin-left: auto; }
+
+
+/* ── 代码块：语言标签 + 复制 ── */
+.md-codeblock {
+  margin: 4px 0 12px; border: 1px solid var(--line); border-radius: 8px;
+  overflow: hidden; background: var(--sunken);
+}
+.md-code-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 5px 10px; background: var(--sunken);
+  border-bottom: 1px solid var(--line);
+}
+.md-code-lang {
+  font-size: 10.5px; letter-spacing: .02em; text-transform: lowercase;
+  color: var(--muted-2); font-family: var(--mono, ui-monospace, monospace);
+}
+.md-code-copy {
+  margin-left: auto; border: 0; background: transparent; cursor: pointer;
+  font-size: 10.5px; color: var(--muted-2); padding: 2px 4px; border-radius: 4px;
+}
+.md-code-copy:hover { color: var(--text); background: var(--muted); }
+
+/* 高亮配色：用图表色板，明暗主题都跟着变 */
+.hljs-comment, .hljs-quote { color: var(--muted-2); font-style: italic; }
+.hljs-keyword, .hljs-selector-tag, .hljs-literal { color: var(--viz-series-4); }
+.hljs-string, .hljs-attr, .hljs-template-tag { color: var(--viz-series-7); }
+.hljs-number, .hljs-symbol, .hljs-bullet { color: var(--viz-series-6); }
+.hljs-title, .hljs-section, .hljs-name { color: var(--viz-series-1); }
+.hljs-built_in, .hljs-type, .hljs-params { color: var(--viz-series-2); }
+.hljs-variable, .hljs-template-variable { color: var(--viz-series-3); }
+.hljs-meta, .hljs-doctag { color: var(--muted); }
+
+/* ── 链接：带域名的小卡片，不裸奔 ── */
+.md-link {
+  display: inline-flex; align-items: baseline; gap: 6px;
+  color: var(--text); text-decoration: none;
+  border-bottom: 1px solid var(--line-strong);
+}
+.md-link:hover { border-bottom-color: var(--text); }
+.md-link-host {
+  font-size: 10px; color: var(--muted-2);
+  padding: 0 5px; border-radius: 4px; background: var(--muted);
+}
+.md-img { max-width: 100%; border-radius: 8px; border: 1px solid var(--line); margin: 6px 0; }
+.md-file-chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 11px; color: var(--muted-2);
+  padding: 2px 6px; border: 1px dashed var(--line-strong); border-radius: 6px;
+}
+
+/* ── 任务列表 ── */
+.md-tasks { list-style: none; margin: 0 0 10px; padding-inline-start: 2px; }
+.md-tasks li { display: flex; gap: 7px; align-items: flex-start; margin-bottom: 5px; }
+.md-tasks li.done > span:last-child { color: var(--muted-2); text-decoration: line-through; }
+.md-check {
+  flex: none; width: 14px; height: 14px; margin-top: 3px;
+  border: 1px solid var(--line-strong); border-radius: 4px;
+  font-size: 10px; line-height: 13px; text-align: center; color: var(--text);
+}
+
+/* ── 公式 ── */
+.md-math { margin: 6px 0 12px; overflow-x: auto; font-size: 13.5px; }
+.md-math-inline { padding: 0 1px; }
+.katex { font-size: 1.02em; }

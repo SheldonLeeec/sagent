@@ -51,3 +51,33 @@ test('连续行合成一段，空行分段', () => {
   assert.equal(blocks.length, 2)
   assert.equal(blocks[0].text, '第一行 第二行')
 })
+
+/* ───────────── L1 新增：表格对齐、公式、任务列表 ───────────── */
+
+test('表格对齐：冒号决定左中右', () => {
+  const blocks = parseBlocks([
+    '| 名称 | 数量 | 备注 |',
+    '| :--- | ---: | :---: |',
+    '| a | 12 | 居中 |',
+  ].join('\n'))
+  const table = blocks.find((block) => block.kind === 'table')
+  assert.deepEqual(table.align, ['left', 'right', 'center'])
+})
+
+test('块级公式：$$ 独占块，内容原样保留', () => {
+  const blocks = parseBlocks(['$$', 'E = mc^2', '$$'].join('\n'))
+  assert.equal(blocks[0].kind, 'math')
+  assert.match(blocks[0].text, /E = mc\^2/)
+})
+
+test('任务列表：勾选状态被解析出来，不再当成普通列表', () => {
+  const blocks = parseBlocks(['- [x] 定契约', '- [ ] 写实现'].join('\n'))
+  assert.equal(blocks[0].kind, 'tasks')
+  assert.deepEqual(blocks[0].items.map((item) => item.checked), [true, false])
+  assert.equal(blocks[0].items[0].text, '定契约')
+})
+
+test('孤立竖线不当作表格：不会吞掉整段', () => {
+  const blocks = parseBlocks('这行 | 有竖线\n但没有分隔行')
+  assert.equal(blocks[0].kind, 'p')
+})

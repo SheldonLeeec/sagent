@@ -5,12 +5,16 @@
  * 只认 `###` 和 `-` 的话，一张对比表会被拼成一坨。
  */
 
+export type Align = 'left' | 'center' | 'right' | null
+
 export type Block =
   | { kind: 'heading'; level: number; text: string }
   | { kind: 'ul'; items: string[] }
   | { kind: 'ol'; items: string[] }
-  | { kind: 'table'; header: string[]; rows: string[][] }
+  | { kind: 'table'; header: string[]; rows: string[][]; align: Align[] }
   | { kind: 'code'; lang: string; text: string }
+  | { kind: 'math'; text: string }
+  | { kind: 'tasks'; items: { text: string; checked: boolean }[] }
   | { kind: 'quote'; text: string }
   | { kind: 'hr' }
   | { kind: 'p'; text: string }
@@ -66,13 +70,53 @@ export function parseBlocks(text: string): Block[] {
 
     if (isTableRow(line) && index + 1 < lines.length && isTableDivider(lines[index + 1])) {
       const header = splitRow(line)
+      /* 对齐写在分隔行里：:--- 左、---: 右、:---: 居中。数字列右对齐是硬需求 */
+      const align: Align[] = splitRow(lines[index + 1]).map((cell) => {
+        const left = cell.startsWith(':')
+        const right = cell.endsWith(':')
+        if (left && right) return 'center'
+        if (right) return 'right'
+        if (left) return 'left'
+        return null
+      })
       const rows: string[][] = []
       index += 2
       while (index < lines.length && isTableRow(lines[index])) {
         rows.push(splitRow(lines[index]))
         index += 1
       }
-      blocks.push({ kind: 'table', header, rows })
+      blocks.push({ kind: 'table', header, rows, align })
+      continue
+    }
+
+    /* 块级公式：$$ ... $$ 独占若干行 */
+    if (trimmed.startsWith('$$')) {
+      const body: string[] = []
+      const first = trimmed.slice(2)
+      if (first && !first.endsWith('$$')) body.push(first)
+      index += 1
+      while (index < lines.length && !lines[index].trim().endsWith('$$')) {
+        body.push(lines[index])
+        index += 1
+      }
+      if (index < lines.length) {
+        const last = lines[index].trim().replace(/\$\$$/, '')
+        if (last) body.push(last)
+        index += 1
+      }
+      blocks.push({ kind: 'math', text: body.join('\n').trim() })
+      continue
+    }
+
+    if (/^[-*+]\s+\[[ xX]\]\s+/.test(trimmed)) {
+      const items: { text: string; checked: boolean }[] = []
+      while (index < lines.length && /^\s*[-*+]\s+\[[ xX]\]\s+/.test(lines[index])) {
+        const body = lines[index].trim().replace(/^[-*+]\s+\[(.)\]\s+/, (_all, mark: string) => `${mark}|`)
+        const [mark, ...rest] = body.split('|')
+        items.push({ text: rest.join('|'), checked: mark.toLowerCase() === 'x' })
+        index += 1
+      }
+      blocks.push({ kind: 'tasks', items })
       continue
     }
 
