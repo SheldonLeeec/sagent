@@ -116,6 +116,7 @@ src/
 ## 下一步
 
 完整计划（对话 → 会议室 → 工作流 → 产品化）、端口清单与线协议草案见 [docs/ROADMAP.md](docs/ROADMAP.md)。
+与成熟 agent 的差距对照与后续排期见 [docs/GAP-ANALYSIS.md](docs/GAP-ANALYSIS.md)。
 
 1. ~~阶段一：基础对话~~ 9 步全完成（配置 / 出站校验 / Store / 模型客户端 / SSE / 工具 / 预算 / 上下文 / MCP）。
 2. ~~阶段二：会议室~~ 4 步全完成（状态机 / 串行发言 / 主持人收敛 / 界面接线与恢复）。
