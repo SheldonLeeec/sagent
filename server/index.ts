@@ -18,7 +18,7 @@ import {
 import { openSecure, readAll } from './egress.ts'
 import { createRunRegistry } from './runs.ts'
 import { executeRun } from './execute.ts'
-import { createMeetingRegistry, driveMeeting } from './meeting.ts'
+import { createMeetingRegistry, driveMeeting } from './meeting/index.ts'
 import { openAICompatClient } from './model.ts'
 import { loadMcpTools } from './mcp.ts'
 import { registerTools } from './tools/index.ts'

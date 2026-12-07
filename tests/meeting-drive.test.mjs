@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createMeetingRegistry, driveMeeting } from '../server/meeting.ts'
+import { createMeetingRegistry, driveMeeting } from '../server/meeting/index.ts'
 
 /**
  * 会议状态机的集成测试：用假模型驱动完整一场会。
@@ -16,12 +16,16 @@ const provider = { id: 'fake', name: '假模型', baseUrl: 'https://example.com'
 function fakeClient(script, stepMs = 0) {
   let index = 0
   let calls = 0
+  const seen = []
   return {
     get calls() { return calls },
+    /** 每次调用收到的 messages，用来断言提示词里到底给了什么 */
+    get seen() { return seen },
     async *stream(request) {
       const item = script[Math.min(index, script.length - 1)]
       index += 1
       calls += 1
+      seen.push(request.messages)
       /* 给取消留出插队的机会；真模型本来就有几秒延迟 */
       if (stepMs) await new Promise((resolve) => setTimeout(resolve, stepMs))
       if (request.signal?.aborted) throw new Error('已取消')
@@ -172,6 +176,88 @@ test('发言上限：到顶强制收敛，且不再多问一次主持人', async
   /* 开场判断 + 第 1 次发言 + 判断 + 第 2 次发言 + 结论 = 5 次。
      到顶后不再问主持人，所以不是 6 次。 */
   assert.equal(client.calls, 5)
+})
+
+test('主持人连续点同一人时改派，避免重复劳动', async () => {
+  const registry = createMeetingRegistry()
+  const request = makeMeeting(registry)
+  const client = fakeClient([
+    decision({ next: 'architect' }),
+    '架构师：第一版边界。',
+    /* 主持人第二次又点架构师 —— AutoGen 的 allow_repeated_speaker 默认就是禁止的 */
+    decision({ next: 'architect' }),
+    '实现工程师：我来补充落地。',
+    decision({ converged: true }),
+    '结论。',
+  ])
+
+  await driveMeeting({ registry, meetingId: request.meetingId, provider, apiKey: 'k', client })
+
+  const snapshot = registry.snapshot(request.meetingId)
+  const talks = snapshot.lines.filter((line) => line.kind === 'talk' && line.roleId !== 'host')
+  assert.equal(talks.length, 2)
+  assert.notEqual(talks[1].roleId, talks[0].roleId, '第二个人不能和第一个相同')
+})
+
+test('开场独立作答：每个座位第一次发言都看不到别人，第二次才看得到', async () => {
+  const registry = createMeetingRegistry()
+  const request = makeMeeting(registry, { maxTurns: 4 })
+  const client = fakeClient([
+    decision({ next: 'architect' }),
+    '架构师：先定契约。',
+    decision({ next: 'implementer' }),
+    '实现者：补落地。',
+    decision({ next: 'reviewer' }),
+    '评审员：先说风险。',
+    /* 第四位：架构师第二次说话，这次该看到前面三个人 */
+    decision({ next: 'architect' }),
+    '架构师：综合三条，我改一下顺序。',
+    decision({ converged: true }),
+    '结论。',
+  ])
+
+  const frames = []
+  registry.create(request)
+  const unsubscribe = registry.subscribe(request.meetingId, 0, (frame) => frames.push(frame))
+  await driveMeeting({ registry, meetingId: request.meetingId, provider, apiKey: 'k', client })
+  unsubscribe()
+
+  const userPrompt = (index) => client.seen[index].find((message) => message.role === 'user').content
+
+  /* 第 1、3、5 次调用是三次首秀发言，都该是独立判断 */
+  for (const index of [1, 3, 5]) {
+    assert.match(userPrompt(index), /独立判断/, `第 ${index} 次调用应是独立判断`)
+    assert.equal(userPrompt(index).includes('此前发言'), false)
+  }
+
+  /* 第 7 次是架构师第二次发言：看得到前三条 */
+  const later = userPrompt(7)
+  assert.match(later, /此前发言/)
+  assert.match(later, /先定契约/)
+  assert.match(later, /补落地/)
+
+  const thinking = frames.map((frame) => frame.event).filter((event) => event.type === 'seat.thinking')
+  assert.deepEqual(thinking.map((event) => event.independent), [true, true, true, false])
+})
+
+test('token 预算用尽就收敛，不再继续烧', async () => {
+  const registry = createMeetingRegistry()
+  const request = makeMeeting(registry, { maxTurns: 6, budget: { maxTokens: 10_000 } })
+  /* 每次调用 46 tokens，200 次调用才到 1 万，所以这里直接把 usage 放大 */
+  const big = {
+    async *stream() {
+      yield { type: 'text', text: JSON.stringify({ converged: false, next: 'architect', instruction: '继续' }) }
+      yield { type: 'usage', inputTokens: 9000, outputTokens: 1000 }
+      yield { type: 'done', reason: 'stop' }
+    },
+  }
+
+  await driveMeeting({ registry, meetingId: request.meetingId, provider, apiKey: 'k', client: big })
+
+  const snapshot = registry.snapshot(request.meetingId)
+  assert.equal(snapshot.status, 'concluded')
+  /* 第一次判断就超预算，一次发言都不该有 */
+  assert.equal(snapshot.turns, 0)
 })
 
 test('终态必须发到事件流上，而不是只写进快照', async () => {

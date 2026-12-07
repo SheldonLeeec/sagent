@@ -14,6 +14,8 @@ export type MeetingLine = {
   round: number
   text: string
   kind: 'talk' | 'ask' | 'answer' | 'result'
+  /** 开场独立判断：没看过别人的发言。界面标出来，用户才知道哪几条是各自想的 */
+  independent?: boolean
 }
 
 export type MeetingState = {
@@ -81,6 +83,7 @@ export function applyMeetingEvent(state: MeetingState, event: MeetingEvent): Mee
         round: event.round,
         kind: 'talk',
         text: event.text,
+        independent: event.independent,
       }
       return {
         ...state,

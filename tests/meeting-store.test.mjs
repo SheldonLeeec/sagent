@@ -15,7 +15,7 @@ const dir = await mkdtemp(join(tmpdir(), 'sagent-meetings-'))
 process.env.SAGENT_DATA_DIR = dir
 
 const { saveMeetingRecord, loadMeetingRecords } = await import('../server/meetingStore.ts')
-const { createMeetingRegistry } = await import('../server/meeting.ts')
+const { createMeetingRegistry } = await import('../server/meeting/index.ts')
 
 const request = {
   protocol: 1,

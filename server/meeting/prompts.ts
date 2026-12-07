@@ -1,0 +1,200 @@
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import type { HostDecision } from '../../shared/protocol.ts'
+
+/**
+ * 会议的提示词与解析：全是纯函数，可以离线断言，不碰网络也不碰状态。
+ *
+ * 这里集中了会议「说什么」的部分。改话术、改解析规则、调温度常量都在这个文件，
+ * 不会碰到状态机和存储。
+ */
+
+export type Seat = { id: string; name: string; brief?: string }
+
+/**
+ * 解析主持人的 JSON。模型经常把 JSON 包在 ```json 里，或在前后加一句解释，
+ * 所以不能直接 JSON.parse。解析失败时返回一个安全的默认决定 ——
+ * 宁可让会议继续一轮，也不要因为格式问题整场崩掉。
+ */
+export function parseDecision(raw: string, seats: Seat[], fallbackNext: string | null): HostDecision {
+  const text = raw.replace(/```(?:json)?/gi, '').trim()
+  const start = text.indexOf('{')
+  const end = text.lastIndexOf('}')
+  const body = start >= 0 && end > start ? text.slice(start, end + 1) : ''
+
+  let parsed: Record<string, unknown> = {}
+  if (body) {
+    try {
+      const candidate: unknown = JSON.parse(body)
+      if (candidate && typeof candidate === 'object') parsed = candidate as Record<string, unknown>
+    } catch {
+      /* 走默认 */
+    }
+  }
+
+  const ids = new Set(seats.map((seat) => seat.id))
+  const converged = parsed.converged === true
+  const rawNext = typeof parsed.next === 'string' ? parsed.next : null
+  /* 已收敛就忽略 next：模型常会既说收敛又点一个人，留着会让界面显示「下一个是评审员」 */
+  const next = converged ? null : (rawNext && ids.has(rawNext) ? rawNext : fallbackNext)
+
+  const askRaw = parsed.ask
+  let ask: HostDecision['ask'] = null
+  if (askRaw && typeof askRaw === 'object') {
+    const record = askRaw as Record<string, unknown>
+    const text = typeof record.text === 'string' ? record.text.trim() : ''
+    const options = Array.isArray(record.options)
+      ? record.options.filter((item): item is string => typeof item === 'string' && Boolean(item.trim()))
+      : []
+    if (text) ask = { text, options }
+  }
+
+  return {
+    converged,
+    next,
+    instruction: typeof parsed.instruction === 'string' ? parsed.instruction.trim() : '',
+    reason: typeof parsed.reason === 'string' ? parsed.reason.trim() : '',
+    missing: Array.isArray(parsed.missing)
+      ? parsed.missing.filter((item): item is string => typeof item === 'string')
+      : [],
+    ask,
+  }
+}
+
+export function transcriptText(transcript: { name: string; text: string }[]): string {
+  if (!transcript.length) return '（还没有人发言）'
+  return transcript.map((line, index) => `[${index + 1}] ${line.name}：${line.text}`).join('\n\n')
+}
+
+export function buildSeatSystem(seat: Seat, topic: string, brief?: string): string {
+  return [
+    `你是「${seat.name}」，正在参加一场多人圆桌会议。`,
+    seat.brief ? `你的职责：${seat.brief}` : '',
+    '',
+    brief ? `项目背景（供你判断用，不要在发言里复述）：${brief}` : '',
+    brief ? '' : '',
+    `会议议题：${topic}`,
+    '',
+    '发言规则：',
+    '- 直接给判断和理由，不要客套，不要复述别人说过的话',
+    '- 只谈你职责范围内的事，把别的领域留给别人',
+    '- 有具体依据就说依据；没有就说「我不确定」，不要编',
+    '- 250 字以内，需要分点时用短列表',
+    '',
+    '关于分歧：',
+    '- 不同意就直说不同意，并指出是哪一句、为什么。不要为了显得配合而改口。',
+    '- 如果你被说服了，说清「哪一条论据让我改变判断」，而不是笼统地说「同意」。',
+    '- 如果你仍然坚持，就重申结论和理由 —— 少数意见被记下来比虚假的共识有价值。',
+  ].filter(Boolean).join('\n')
+}
+
+export function buildHostSystem(topic: string, seats: Seat[], brief?: string): string {
+  const roster = seats.map((seat) => `- ${seat.id}：${seat.name}${seat.brief ? `（${seat.brief}）` : ''}`).join('\n')
+  return [
+    '你是会议主持人。你不发表自己的观点，只做判断和调度。',
+    '',
+    `会议议题：${topic}`,
+    brief ? `项目背景（供你判断用，不要在输出里复述）：${brief}` : '',
+    brief ? '' : '',
+    '与席：',
+    roster,
+    '',
+    '每轮按这五个问题自问：',
+    '1. 议题解决了吗？',
+    '2. 最近的发言在原地打转吗（只是换个说法重复）？',
+    '3. 最近一条有实质新信息吗？',
+    '4. 下一个该谁说？给他什么具体指令？',
+    '5. 还缺什么？',
+    '',
+    '只输出一个 JSON 对象，不要任何解释文字、不要代码围栏：',
+    '{"converged":false,"next":"角色id","instruction":"给下一个人的具体指令",',
+    ' "reason":"为什么这么安排（一句话）","missing":["还缺的信息"],',
+    ' "ask":null}',
+    '',
+    '规则：',
+    `- next 必须是以下 id 之一：${seats.map((seat) => seat.id).join(', ')}`,
+    '- 连续两条发言都没有新增论据，就判定收敛（converged=true，next=null）',
+    '- 只有当「缺的信息只有用户本人知道」时，才把 ask 填成 {"text":"问题","options":["选项A","选项B"]}；',
+    '  能从讨论中推出来的，不要问用户',
+    '- 已经说过的事不要让人再说一遍',
+    '',
+    '判断收敛时要警惕「虚假一致」：如果大家只是互相附和而没有拿出新证据，',
+    '那不算收敛，应该点名让某个角色去查证或给出反例。',
+  ].join('\n')
+}
+
+export function buildConcludePrompt(topic: string): string {
+  return [
+    `议题：${topic}`,
+    '',
+    '基于上面的讨论，写出会议结论。要求：',
+    '- 3–5 条可执行条目，每条一句话，按执行顺序排列',
+    '- 有分歧就写清分歧点和各自理由，不要假装一致',
+    '- 不要复述讨论过程，不要客套',
+    '- 直接给结论正文，不要加「结论：」这样的前缀',
+  ].join('\n')
+}
+
+/**
+ * 读一段项目背景喂给会议。
+ *
+ * 没有它，模型只能凭议题的字面意思猜 —— 实测「给 Sagent 加会议室功能」
+ * 会被理解成「会议室预订系统」，整个讨论跑偏。README 的首段是成本最低的
+ * 项目自述，比文件树有用得多。
+ */
+export async function readProjectBrief(dir: string): Promise<string> {
+  try {
+    const raw = await readFile(join(dir, 'README.md'), 'utf8')
+    const plain = raw
+      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/^#+\s*/gm, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+    return plain.slice(0, 800)
+  } catch {
+    return ''
+  }
+}
+
+export function seatPrompt(
+  topic: string,
+  instruction: string,
+  transcript: { name: string; text: string }[],
+  independent = false,
+): string {
+  if (independent) {
+    return [
+      `议题：${topic}`,
+      '',
+      instruction ? `主持人给你的任务：${instruction}` : '请就议题给出你的判断。',
+      '',
+      '**这是你的开场独立判断：现在看不到别人的发言，也不要猜他们会说什么。**',
+      '写三件事：你的结论、你的依据、你最不确定的一点。',
+    ].join('\n')
+  }
+
+  return [
+    `议题：${topic}`,
+    '',
+    instruction ? `主持人给你的任务：${instruction}` : '主持人没有给具体任务，请就议题给出你的判断。',
+    '',
+    '此前发言：',
+    transcriptText(transcript),
+    '',
+    '现在轮到你发言。',
+  ].join('\n')
+}
+
+/** 主持人是判断题，温度要低；CrewAI 实测 0.6–0.9 的通过率只有 0.0–0.3 的八成 */
+export const HOST_TEMPERATURE = 0.2
+export const SEAT_TEMPERATURE = 0.7
+export const CONCLUDE_TEMPERATURE = 0.3
+
+/**
+ * 让主持人做一次判断。它的输出不流式展示（是一段 JSON），只在解析后广播。
+ *
+ * 两条后处理规则：
+ * 1. **同一人不能连续发言**（AutoGen 的 `allow_repeated_speaker` 默认就是 False）。
+ *    实测放任的话，主持人会连着两次派给同一个人，第二次基本是重复劳动。
+ * 2. 收敛判断要警惕虚假一致 —— 这条写在 prompt 里，代码层只能做上面那条硬规则。
+ */

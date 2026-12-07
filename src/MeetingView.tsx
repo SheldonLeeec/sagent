@@ -181,7 +181,10 @@ export function MeetingView({ state, onChange, onStart, onAnswer, onStop, onRese
           {/* 结论有专门的卡片，这里不重复；ask 也在提问卡里 */}
           {state.log.filter((line) => line.kind !== 'ask' && line.kind !== 'result').map((line) => (
             <div key={line.id} className={`mline ${line.roleId === 'you' ? 'you' : ''} ${line.kind}`}>
-              <span className="mline-who">{line.name}</span>
+              <span className="mline-who">
+                {line.name}
+                {line.independent && <em className="mline-tag">独立判断</em>}
+              </span>
               <p>{line.text}</p>
             </div>
           ))}

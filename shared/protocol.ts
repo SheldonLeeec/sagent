@@ -85,6 +85,8 @@ export type MeetingLine = {
   round: number
   kind: 'talk' | 'ask' | 'answer' | 'result'
   text: string
+  /** 开场独立判断：没看过别人的发言。要落进快照，否则刷新后这个信息就丢了 */
+  independent?: boolean
 }
 
 /**
@@ -109,10 +111,13 @@ export type MeetingEvent =
   | { type: 'meeting.started'; topic: string; seats: string[] }
   | { type: 'meeting.round'; round: number }
   /** 主持人派活：谁、说什么。界面据此显示「思考中」 */
-  | { type: 'seat.thinking'; roleId: string; instruction: string; round: number }
+  | { type: 'seat.thinking'; roleId: string; instruction: string; round: number; independent?: boolean }
   | { type: 'seat.delta'; roleId: string; text: string }
-  /** 一次发言的产出。spend 让用户看到这场会花了多少，而不是月底看账单才知道 */
-  | { type: 'seat.spoke'; roleId: string; name: string; text: string; round: number; spend?: { tokens: number; ms: number } }
+  /**
+   * 一次发言的产出。spend 让用户看到这场会花了多少，而不是月底看账单才知道。
+   * independent 表示这是开场独立判断（没看过别人的发言）。
+   */
+  | { type: 'seat.spoke'; roleId: string; name: string; text: string; round: number; independent?: boolean; spend?: { tokens: number; ms: number } }
   /** 主持人开始判断（界面显示「主持人在思考」） */
   | { type: 'host.thinking' }
   /** 主持人的判断。暴露出来，用户能看到「为什么让他发言」 */

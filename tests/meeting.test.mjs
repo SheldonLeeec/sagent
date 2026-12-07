@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { buildHostSystem, buildSeatSystem, parseDecision } from '../server/meeting.ts'
+import { buildHostSystem, buildSeatSystem, parseDecision } from '../server/meeting/index.ts'
 
 /**
  * 主持人的输出是模型自由生成的 JSON，格式一定会飘：
