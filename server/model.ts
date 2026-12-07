@@ -57,6 +57,17 @@ function classify(status: number): ModelError['code'] {
   return 'upstream'
 }
 
+/** 上游的报错体通常是 JSON，取 error.message 比截一段原文可读得多 */
+export function upstreamMessage(status: number, text: string): string {
+  try {
+    const parsed = JSON.parse(text) as { error?: { message?: string } }
+    if (parsed.error?.message) return `HTTP ${status}：${parsed.error.message}`
+  } catch {
+    /* 不是 JSON，退回原文 */
+  }
+  return `HTTP ${status}：${text.slice(0, 160)}`
+}
+
 /** 从 SSE 文本流里切出 `data:` 负载。抽成纯函数，方便不联网测。 */
 export function parseSseLines(text: string): string[] {
   const payloads: string[] = []
@@ -199,7 +210,7 @@ export const openAICompatClient: ModelClient = {
     const status = response.statusCode ?? 0
     if (status !== 200) {
       const text = await readAll(response).catch(() => '')
-      throw new ModelError(classify(status), `上游返回 HTTP ${status}：${text.slice(0, 200)}`, status)
+      throw new ModelError(classify(status), upstreamMessage(status, text), status)
     }
 
     yield* readSse(response)

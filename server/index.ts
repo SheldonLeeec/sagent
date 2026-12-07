@@ -1,5 +1,6 @@
 import { createServer } from 'node:http'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { randomUUID } from 'node:crypto'
 import { PROTOCOL_VERSION } from '../shared/protocol.ts'
 import type { ProviderTestResult, ProviderView } from '../shared/protocol.ts'
 import {
@@ -14,6 +15,9 @@ import {
   upsertProvider,
 } from './config.ts'
 import { openSecure, readAll } from './egress.ts'
+import { createRunRegistry } from './runs.ts'
+import { executeRun } from './execute.ts'
+import type { RunRequest } from '../shared/protocol.ts'
 
 /**
  * 本地服务：只监听 127.0.0.1，只接受本机来源。
@@ -96,6 +100,8 @@ const server = createServer((req, res) => {
     fail(res, 400, message)
   })
 })
+
+const registry = createRunRegistry()
 
 async function handle(req: IncomingMessage, res: ServerResponse) {
   if (!isLocalOrigin(req)) {
@@ -256,6 +262,94 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       return
     }
     fail(res, 405, 'method not allowed')
+    return
+  }
+
+  if (method === 'POST' && path === '/api/runs') {
+    const body = (await readBody(req)) as unknown as RunRequest
+    if (body.protocol !== PROTOCOL_VERSION) {
+      fail(res, 400, `协议版本不匹配：${String(body.protocol)}`)
+      return
+    }
+    if (!body.goal?.trim()) {
+      fail(res, 400, 'goal 不能为空')
+      return
+    }
+
+    const provider = getProvider(body.providerId)
+    if (!provider) {
+      fail(res, 400, `未知 provider：${String(body.providerId)}`)
+      return
+    }
+    if (!provider.models.includes(body.model)) {
+      fail(res, 400, `模型 ${String(body.model)} 不属于 ${provider.id}`)
+      return
+    }
+    const apiKey = resolveKey(provider.id)
+    if (!apiKey) {
+      fail(res, 400, '还没有配置密钥')
+      return
+    }
+
+    const runId = body.runId || randomUUID()
+    registry.create(runId)
+    void executeRun(registry, runId, body, provider, apiKey).finally(() => registry.prune())
+    send(res, 202, { runId })
+    return
+  }
+
+  const runEventsMatch = /^\/api\/runs\/([^/]+)\/events$/.exec(path)
+  if (runEventsMatch && method === 'GET') {
+    const runId = decodeURIComponent(runEventsMatch[1])
+    if (!registry.get(runId)) {
+      fail(res, 404, 'run 不存在')
+      return
+    }
+
+    const from = Number(url.searchParams.get('from') ?? 0) || 0
+    res.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-store',
+      connection: 'keep-alive',
+      'x-accel-buffering': 'no',
+    })
+
+    const write = (frame: { kind: string; event: { seq: number } }) => {
+      /* id 必须是 seq：不写 id，浏览器重连时不会带 Last-Event-ID */
+      res.write(`id: ${frame.event.seq}\n`)
+      res.write(`event: ${frame.kind}\n`)
+      res.write(`data: ${JSON.stringify(frame)}\n\n`)
+    }
+
+    const unsubscribe = registry.subscribe(runId, from, write)
+    const keepAlive = setInterval(() => res.write(': ping\n\n'), 15_000)
+    req.on('close', () => {
+      clearInterval(keepAlive)
+      unsubscribe()
+    })
+    return
+  }
+
+  const runMatch = /^\/api\/runs\/([^/]+)$/.exec(path)
+  if (runMatch && method === 'GET') {
+    const snapshot = registry.snapshot(decodeURIComponent(runMatch[1]))
+    if (!snapshot) {
+      fail(res, 404, 'run 不存在')
+      return
+    }
+    send(res, 200, snapshot as unknown as Json)
+    return
+  }
+
+  const cancelMatch = /^\/api\/runs\/([^/]+)\/cancel$/.exec(path)
+  if (cancelMatch && method === 'POST') {
+    const runId = decodeURIComponent(cancelMatch[1])
+    if (!registry.get(runId)) {
+      fail(res, 404, 'run 不存在')
+      return
+    }
+    registry.cancel(runId)
+    send(res, 200, { ok: true })
     return
   }
 
