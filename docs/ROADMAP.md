@@ -34,6 +34,10 @@
 - 路由：`/api/health`、`/api/providers`、`/api/runs`（起跑）、`/api/runs/:id/events`（SSE）、`/api/runs/:id/cancel`。
 - Vite `server.proxy` 把 `/api` 转发到 `127.0.0.1:8787`，前端代码里只写相对路径 `/api/...`。
 - 密钥只从 `server/.env` 读，`.env` 进 `.gitignore`；`/api/providers` 只回 `keyConfigured: boolean`，永不回密钥。
+- **线协议先定**（照抄 AG-UI / OpenHands 的三个设计，详见 `docs/PRIOR-ART.md` 第 10 节）：
+  事件信封带 `seq` / `ts` / `runId` / `parentRunId` / `subagentRunId` / `cause`；
+  工具拆成 `tool.call`（意图）与 `tool.result`（观察）；
+  `interrupt` 是正常终态（`outcome: success | interrupt`），恢复靠新 run，不是内存回调。
 
 **为什么把「起跑」和「订阅事件」拆成两个接口**
 
@@ -84,7 +88,9 @@
 **做什么**
 
 - 系统提示组装：角色描述 + 工作区路径 + 工具清单 + 行为约束，分块拼装而不是一坨模板字符串。
-- 历史裁剪：按估算 token 截断早期消息，超出阈值时先丢工具结果、再丢中间对话、最后压缩成摘要。
+- 上下文选择：**地图常驻（文件树 + 大纲 + 最近改动）+ 工具按需展开**，而不是简单截断。
+  先做轻量版，不上 tree-sitter；等真遇到几十万行的仓库再考虑符号级索引。
+- 超出预算时才压缩，且压缩要发 `context.compacted` 事件并在过程里留一行 —— 否则用户会以为模型突然失忆。
 - 预算：`maxSteps` / `maxTokens` / `maxWallClockMs`，由服务端强制。
 - 中断贯穿：客户端 `cancel` → 服务端 `AbortController` → 上游 fetch 与工具执行同时收到信号。
 
@@ -125,6 +131,23 @@
 - **断点续跑**：每完成一个子任务落一次 checkpoint。
 
 **验收**：公司式模板（11 块）能真跑完；某节点失败能按矩阵重试 / 上报；`maxTotalDispatches` 触发时正确返回 `partial`。
+
+## 3.5 从开源项目借来的 8 条
+
+调研了 AG-UI、OpenHands、Magentic-One、Aider、LangGraph、n8n、OpenAI Agents SDK、Temporal，完整对照见 `docs/PRIOR-ART.md`。落到里程碑上的改动：
+
+| # | 改动 | 挂在哪 | 成本 |
+| --- | --- | --- | --- |
+| 1 | 事件信封：`seq` / `ts` / `runId` / `parentRunId` / `subagentRunId` / `cause` | M1 | 小 |
+| 2 | `tool.call` 拆成 `tool.call` + `tool.result` | M1 / M4 | 小 |
+| 3 | `interrupt` 作为正常终态，恢复用新 run | M1 / M6 | 中 |
+| 4 | `STATE_SNAPSHOT` / `STATE_DELTA`（JSON Patch）同步席位与任务树 | M6 / M7 | 中 |
+| 5 | `context.compacted` 事件 | M5 | 小 |
+| 6 | `StuckDetector`：同工具同参数 3 次 → 中断上报 | M4 | 小 |
+| 7 | 上下文改为「地图常驻 + 工具展开」 | M5 | 中 |
+| 8 | 文档写死：dispatcher 确定性、副作用幂等、恢复会重跑 | 立即 | 小 |
+
+前 3 条是协议层，现在改是改类型定义，M6 之后改是改所有消费方。
 
 ## 4. 端口清单（「接口留好」的具体落点）
 
