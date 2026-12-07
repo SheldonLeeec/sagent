@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { HostDecision, MeetingKind } from '../../shared/protocol.ts'
+import { seatIdentity } from '../identity.ts'
 
 /**
  * 会议的提示词与解析：全是纯函数，可以离线断言，不碰网络也不碰状态。
@@ -116,7 +117,8 @@ export function transcriptText(transcript: { name: string; text: string }[]): st
 
 export function buildSeatSystem(seat: Seat, topic: string, brief?: string, kind?: MeetingKind): string {
   return [
-    `你是「${seat.name}」，正在参加一场多人圆桌会议。`,
+    seatIdentity(seat.name),
+    `你在参加一场多人圆桌会议。`,
     seat.brief ? `你的职责：${seat.brief}` : '',
     '',
     brief ? `工作区里的项目背景（只在议题与该项目有关时参考；议题无关就忽略，不要硬扯回来）：${brief}` : '',
@@ -144,7 +146,8 @@ export function buildSeatSystem(seat: Seat, topic: string, brief?: string, kind?
 export function buildHostSystem(topic: string, seats: Seat[], brief?: string): string {
   const roster = seats.map((seat) => `- ${seat.id}：${seat.name}${seat.brief ? `（${seat.brief}）` : ''}`).join('\n')
   return [
-    '你是会议主持人。你不发表自己的观点，只做判断和调度。',
+    seatIdentity('主持人'),
+    '这场会议里你只做判断和调度，不发表自己的观点。',
     '',
     `会议议题：${topic}`,
     brief ? `工作区里的项目背景（只在议题与该项目有关时参考；无关就忽略）：${brief}` : '',

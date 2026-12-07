@@ -7,6 +7,7 @@ import { ModelError } from './model.ts'
 import type { ProviderRecord } from './config.ts'
 import { scrub } from './config.ts'
 import type { RunRegistry } from './runs.ts'
+import { nodeIdentity } from './identity.ts'
 
 /**
  * 工作流执行器：把画布按波次跑成一条流水线。
@@ -320,7 +321,7 @@ function buildNodeMessages(
   const isOutput = block.kind === 'output'
 
   const system = [
-    `你在一个多步工作流里负责「${block.label}」这一步。`,
+    nodeIdentity(block.label),
     role ? `你的职责：${role.brief ?? role.name}` : '',
     '',
     `整个工作流的目标：${request.goal}`,

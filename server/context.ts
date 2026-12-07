@@ -1,5 +1,6 @@
 import { readdir, stat } from 'node:fs/promises'
 import { resolve } from 'node:path'
+import { identityBlock } from './identity.ts'
 import { relPath, walk } from './tools/paths.ts'
 
 const fmtSize = (bytes: number) => (bytes < 1024 ? `${bytes}B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)}KB` : `${(bytes / 1024 / 1024).toFixed(1)}MB`)
@@ -115,7 +116,8 @@ export function buildSystemPrompt(input: {
   fullAccess: boolean
 }): string {
   const blocks = [
-    `你是工作区里的执行者，角色标识 ${input.roleId}。`,
+    identityBlock(),
+    `本次任务以角色「${input.roleId}」的身份执行。`,
     `工作区：${input.workspaceDir}`,
     input.fullAccess
       ? '权限：完全访问（可以写文件、建目录、执行命令）。'
