@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -137,6 +137,27 @@ test('未知路由与不支持的方法', async () => {
   assert.equal((await json('/api/nope')).status, 404)
   const patch = await fetch(`${base}/api/providers/deepseek`, { method: 'PATCH' })
   assert.equal(patch.status, 405)
+})
+
+test('图片服务：回真图与正确 Content-Type，坏 id 404', async () => {
+  const id = 'c'.repeat(20)
+  await mkdir(join(dataDir, 'uploads'), { recursive: true })
+  await writeFile(join(dataDir, 'uploads', `${id}.png`), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]))
+
+  const response = await fetch(`${base}/api/file/${id}`)
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('content-type'), 'image/png')
+  const bytes = Buffer.from(await response.arrayBuffer())
+  assert.equal(bytes[0], 0x89)
+  /* 内容寻址，可以长缓存 */
+  assert.match(response.headers.get('cache-control') ?? '', /immutable/)
+
+  const missing = await fetch(`${base}/api/file/${'d'.repeat(20)}`)
+  assert.equal(missing.status, 404)
+
+  /* 形状不对的 id 不进入读盘逻辑 */
+  const bad = await fetch(`${base}/api/file/..%2F..%2Fetc%2Fpasswd`)
+  assert.equal(bad.status, 404)
 })
 
 test('收尾：关服务并清临时目录', async () => {

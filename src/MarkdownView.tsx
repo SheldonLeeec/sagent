@@ -14,6 +14,7 @@ import { parseBlocks } from './markdown'
 import type { Block } from './markdown'
 import { parseCallout, parseCompare, parseMetrics, parseSteps, parseTimeline } from './blocks'
 import { Sandbox } from './Sandbox'
+import { imageKind } from './imageSrc'
 
 /**
  * Markdown 渲染。对话、会议室、节点产出共用一份。
@@ -42,13 +43,6 @@ hljs.registerLanguage('tsx', typescript)
 hljs.registerLanguage('html', xml)
 hljs.registerLanguage('xml', xml)
 
-/** 图片白名单：只放行这几个常被引用的图床，其余一律降级成文字 */
-const IMAGE_HOSTS = new Set([
-  'raw.githubusercontent.com',
-  'user-images.githubusercontent.com',
-  'cdn.jsdelivr.net',
-])
-
 function tex(expr: string, display = false): string | null {
   try {
     return katex.renderToString(expr, { displayMode: display, throwOnError: false, trust: false })
@@ -75,14 +69,29 @@ function Link({ href, text }: { href: string; text: string }) {
 }
 
 function Image({ src, alt }: { src: string; alt: string }) {
-  try {
-    const url = new URL(src)
-    if (url.protocol !== 'https:' || !IMAGE_HOSTS.has(url.host)) throw new Error('blocked')
-    return <img className="md-img" src={src} alt={alt} loading="lazy" referrerPolicy="no-referrer" />
-  } catch {
-    /* 本地路径与外链图都不直接加载：外链会泄露 IP，本地还没有文件服务 */
-    return <span className="md-file-chip" title="图片未加载：仅放行白名单域名">图片：{alt || src}</span>
+  const [open, setOpen] = useState(false)
+  const kind = imageKind(src)
+
+  /* 外链默认不加载：浏览器直连会把 IP 与阅读行为交出去。
+     要显示外图，让 agent 用 fetch_image 下载后给 /api/file/<id> */
+  if (kind === 'blocked') {
+    return <span className="md-file-chip" title="外链图片未加载：避免向第三方暴露 IP；可让 agent 下载到本地后再显示">图片：{alt || src}</span>
   }
+
+  return (
+    <figure className="md-figure">
+      <button className="md-figure-btn" onClick={() => setOpen(true)} type="button" aria-label={alt || '放大图片'}>
+        <img className="md-img" src={src} alt={alt} loading="lazy" referrerPolicy="no-referrer" />
+      </button>
+      {alt && <figcaption className="md-figure-cap">{alt}</figcaption>}
+      {open && (
+        <div className="md-lightbox" role="dialog" aria-modal="true" onClick={() => setOpen(false)}>
+          <img src={src} alt={alt} />
+          <span className="md-lightbox-hint">点击任意处关闭</span>
+        </div>
+      )}
+    </figure>
+  )
 }
 
 function inline(text: string) {

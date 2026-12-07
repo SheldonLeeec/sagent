@@ -19,6 +19,7 @@ import { openSecure, readAll } from './egress.ts'
 import { createRunRegistry } from './runs.ts'
 import { executeRun } from './execute.ts'
 import { localMemory } from './memory.ts'
+import { readImage } from './images.ts'
 import { localCheckpoints } from './checkpoint.ts'
 import type { MemoryKind } from '../shared/protocol.ts'
 import { createMeetingRegistry, driveMeeting } from './meeting/index.ts'
@@ -166,6 +167,23 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       protocol: PROTOCOL_VERSION,
       uptime: Math.round(process.uptime()),
     })
+    return
+  }
+
+  /* 图片：只回已落盘的内容，id 是内容哈希，天然不可穿越 */
+  const fileMatch = /^\/api\/file\/([a-f0-9]{20})$/.exec(path)
+  if (fileMatch && method === 'GET') {
+    const found = await readImage(fileMatch[1])
+    if (!found) {
+      fail(res, 404, '图片不存在')
+      return
+    }
+    res.writeHead(200, {
+      'content-type': found.mime,
+      'content-length': found.buffer.length,
+      'cache-control': 'public, max-age=31536000, immutable',
+    })
+    res.end(found.buffer)
     return
   }
 

@@ -3,6 +3,8 @@ import { basename, dirname, resolve } from 'node:path'
 import { spawn } from 'node:child_process'
 import { openSecure, readAll } from '../egress.ts'
 import { globToRegExp, PathDenied, realPathInRoot, relPath, resolveInRoot, walk } from './paths.ts'
+import { captionOf, fetchAndSaveImage, pruneImages } from '../images.ts'
+import { searchImages } from '../imageSearch.ts'
 
 /**
  * 内置工具集：对齐 Claude Code 的最小集（Read / Write / Edit / Bash / Glob / Grep）
@@ -340,6 +342,76 @@ export const builtinTools: Tool[] = [
             })
           })
         })
+      }) as Promise<ToolResult>
+    },
+  },
+
+  {
+    name: 'search_images',
+    description: '按关键词检索图片，返回标题、尺寸、来源站点与可下载地址。给用户「看图」时先用它选图，再用 fetch_image 下载。',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '搜索词，尽量带上型号与场景，例如「索尼 A7R2 实拍 样张」' },
+        limit: { type: 'number', description: '要几条，默认 6，最多 12' },
+      },
+      required: ['query'],
+    },
+    async run(args, ctx) {
+      return guard(async () => {
+        const query = str(args.query)
+        const limit = Math.min(12, Math.max(1, num(args.limit, 6)))
+        const hits = await searchImages(query, limit, ctx.signal)
+        if (!hits.length) {
+          return { ok: false, content: `没有搜到「${query}」的图片。换个更具体的词（型号 + 场景），或改用 web_fetch 抓指定页面的图集。` }
+        }
+        const lines: string[] = [`「${query}」找到 ${hits.length} 张：`]
+        hits.forEach((hit, index) => {
+          lines.push(`${index + 1}. ${hit.title}${hit.width && hit.height ? ` — ${hit.width}×${hit.height}` : ''}${hit.site ? ` · ${hit.site}` : ''}`)
+          if (hit.original) lines.push(`   原图：${hit.original}`)
+          if (hit.thumb) lines.push(`   缩略图：${hit.thumb}`)
+          if (hit.page) lines.push(`   出处：${hit.page}`)
+        })
+        lines.push(
+          '',
+          '挑 2–4 张用 fetch_image 下载；下载后把返回的 markdown 行原样放进回复，界面才会显示图片。',
+          '挑图标准：优先「样片 / 实拍 / 人像 / 风光」这类成片，尺寸大的原图优先；',
+          '避开菜单截图、参数表、器材开箱图、带大片水印的图 —— 那不是用户要看的样片。',
+        )
+        return { ok: true, content: lines.join('\n'), summary: `${hits.length} 张` }
+      }) as Promise<ToolResult>
+    },
+  },
+
+  {
+    name: 'fetch_image',
+    description: '下载一张图片到本地并给出可在界面显示的地址（jpeg/png/webp/gif，单张 ≤8MB）。回复里要原样贴返回的 markdown 行。',
+    parameters: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: '图片地址（https；http 会自动尝试升级）' },
+        alt: { type: 'string', description: '图片说明，会作为图注显示，建议带上来源或拍摄参数' },
+      },
+      required: ['url'],
+    },
+    async run(args, ctx) {
+      return guard(async () => {
+        const url = str(args.url)
+        const alt = str(args.alt, '图片')
+        const saved = await fetchAndSaveImage(url, undefined, ctx.signal)
+        void pruneImages()
+        const caption = captionOf(saved)
+        const markdown = `![${alt}](/api/file/${saved.id})`
+        return {
+          ok: true,
+          content: [
+            `已保存：${saved.mime} · ${Math.round(saved.bytes / 1024)}KB${caption ? ` · ${caption}` : ''}${saved.source ? ` · 来源 ${saved.source}` : ''}`,
+            '把这行原样放进回复（界面会渲染成图片，外链不会直连，不会泄露你的 IP）：',
+            markdown,
+            caption ? `图注建议：${caption}` : '',
+          ].filter(Boolean).join('\n'),
+          summary: `${saved.mime} ${Math.round(saved.bytes / 1024)}KB`,
+        }
       }) as Promise<ToolResult>
     },
   },
