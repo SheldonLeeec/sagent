@@ -170,26 +170,49 @@
 export type RunRequest = {
   protocol: 1
   runId: string
+  threadId: string                 // 会话 / 工作流实例，跨多次 run 连续
+  parentRunId?: string             // 血缘：重新生成、分支、子任务
   workspaceId: string
   conversationId: string
   roleId: string
   goal: string
   history: { role: 'user' | 'assistant'; text: string }[]
+  resume?: { interruptId: string; answer: string }[]   // 回答上一次的 interrupt
   attachments?: { id: string; name: string; kind: 'image' | 'file' }[]
   budget?: Partial<Budget>
 }
 
+// 所有事件共用的信封（AG-UI 的做法）
+export type Envelope = {
+  seq: number                      // 单调递增，断线重连用
+  ts: number
+  runId: string
+  parentRunId?: string
+  subagentRunId?: string           // 哪个子 agent 产生的，缺省属于父
+  cause?: string                   // 本事件由哪条事件触发，tool.result 指回 tool.call
+}
+
 export type SseFrame =
-  | { seq: number; kind: 'run'; event: RunEvent }
-  | { seq: number; kind: 'meeting'; event: MeetingEvent }
-  | { seq: number; kind: 'error'; code: ErrorCode; message: string; retryable: boolean }
+  | { kind: 'run'; event: Envelope & RunEvent }
+  | { kind: 'meeting'; event: Envelope & MeetingEvent }
+  | { kind: 'state'; event: Envelope & { type: 'snapshot' | 'delta'; patch?: JsonPatch } }
+  | { kind: 'error'; event: Envelope & { code: ErrorCode; message: string; retryable: boolean } }
+
+// 一次运行的终态：中断不是失败
+export type RunOutcome =
+  | { type: 'success'; result: TaskResult }
+  | { type: 'interrupt'; interrupts: Question[] }
 
 export type ErrorCode =
   | 'auth' | 'rate_limit' | 'context_overflow'
   | 'tool_denied' | 'timeout' | 'upstream' | 'cancelled'
 ```
 
-- `seq` 单调递增：断线重连、刷新恢复、多端同看都靠它。
+- `seq` 单调递增，同时支持标准 `Last-Event-ID` 请求头 —— 浏览器 `EventSource` 能自动重连补放，不用自己写重连。
+- `parentRunId` 让「重新生成」「分支」「子任务」共用一条血缘链，可回溯、可对比。
+- `subagentRunId` 是工作流调用栈与会议发言归属的依据。
+- `cause` 让 `tool.result` 指回 `tool.call`，出问题能追「谁导致的」。
+- `interrupt` 走 `RunOutcome`，恢复用新的 `RunRequest` + `resume` 数组，不是挂起回调。
 - `protocol: 1`：将来服务端可以拒绝过旧客户端，而不是靠猜。
 - `workspaceId` 对服务端是**不透明字符串**，不假设格式 —— 本地由客户端生成，线上可以由服务端签发。
 - 请求头预留 `Authorization`，本地实现里忽略。
@@ -197,7 +220,7 @@ export type ErrorCode =
 ## 6. 明确不做（避免摊子铺大）
 
 - Electron 壳：打包问题，等 runtime 稳定后单独做。
-- RAG / 向量检索：先用 grep + 上下文裁剪顶住。
+- RAG / 向量检索：先用「文件树 + 大纲 + 最近改动」的地图顶住，不做嵌入。
 - 多用户、权限、计费：`accountId` 先只做透传，不做鉴权。
 - 云端同步冲突：`Store` 端口先按「单端最后写入」设计。
 - 移动端。
