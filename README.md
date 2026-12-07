@@ -81,6 +81,8 @@ src/
 
 ## 下一步
 
+完整的三阶段计划（对话 → 会议室 → 工作流）、端口清单与线协议草案见 [docs/ROADMAP.md](docs/ROADMAP.md)。
+
 1. ~~定数据契约~~ 已落：`src/runtime/contracts.ts` 把 `TaskSpec` / `TaskResult` / `Budget` / `RunEvent` 写成了代码。
 2. **本地服务 `server/`**：一个 SSE 端点，密钥只在服务端，Vite proxy 转发。先跑通单 agent 一轮（流式 token、真 `AbortController`、刷新不卡）。
 3. **调度器** `runDispatcher`：递归派发 + 逐级回传 + 预算与返回包校验，用可验收任务验证 `criteria` / `evidence` 闭环。

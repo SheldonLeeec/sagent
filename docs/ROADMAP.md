@@ -1,0 +1,206 @@
+# 路线图：三步走（对话 → 会议室 → 工作流）
+
+> 2026-12-07 制定。前置已完成：UI 壳子、`src/runtime/`（契约 / runStore / 事件投影 / mock 适配器）、`docs/ORCHESTRATION.md` 的编排语义。
+>
+> 一条总原则：**先定端口，再填实现**。本地和线上的差别必须收敛在少数几个实现类里，上层代码一行不改。
+
+## 0. 为什么是这个顺序
+
+三个阶段不是并列的三个功能，而是**层层叠加**：
+
+```
+工作流   调度器、调用栈、预算与回传      ← 最薄，主要是编排
+会议室   多角色、收敛、提问            ← 中等，主要是协议
+基础对话 流式、工具、上下文、持久化、中断  ← 最厚，全部底座都在这里
+────────────────────────────────
+端口层   ModelClient · Tool · WorkspaceFS · Store · Transport
+```
+
+- 对话阶段把**事件通道、工具执行、上下文预算、运行持久化、取消语义**全部做实；
+- 会议室只是「多个 agent 轮流用同一个通道说话 + 一个主持人判断收敛」；
+- 工作流只是「把画布结构翻译成任务树，交给调度器递归跑」。
+
+所以阶段一做完，阶段二三主要是**编排差异**，不是重新造轮子。反过来先做会议室，等于把底座抄两遍。
+
+## 1. 阶段一：基础对话
+
+这是唯一一个「必须一次做对」的阶段。下面 7 块按依赖顺序排，1.1–1.4 是关键路径。
+
+### 1.1 本地服务骨架
+
+**做什么**
+
+- 新建 `server/`，Node + TypeScript，`tsx` 直跑，生产用 `tsc` 编译。
+- 路由：`/api/health`、`/api/providers`、`/api/runs`（起跑）、`/api/runs/:id/events`（SSE）、`/api/runs/:id/cancel`。
+- Vite `server.proxy` 把 `/api` 转发到 `127.0.0.1:8787`，前端代码里只写相对路径 `/api/...`。
+- 密钥只从 `server/.env` 读，`.env` 进 `.gitignore`；`/api/providers` 只回 `keyConfigured: boolean`，永不回密钥。
+
+**为什么把「起跑」和「订阅事件」拆成两个接口**
+
+刷新页面后定时器没了，但服务端的 run 还在跑。拆开之后客户端可以带着 `from=<seq>` 重新订阅，接着看结果 —— 这是「刷新不卡」的正解，也是线上多端查看的同一套机制。如果合成一个请求，这个能力以后要重做。
+
+**验收**：`npm run dev:all` 同时起前端和本地服务；`curl /api/health` 通；`/api/providers` 里看不到任何密钥；`dist/` 打包产物里 grep 不到 key。
+
+### 1.2 存储分层（Store 端口）
+
+**做什么**
+
+- 定义 `Store` 端口：`loadApp()` / `saveWorkspaces()` / `saveConversation()` / `saveRun()`，全部 `async`。
+- 现在实现 `LocalStore`（localStorage，内部仍是整块 JSON），行为与今天一致。
+- `App.tsx` 的 7 个 `useEffect(saveJson)` 收敛成一次 `store.save*` 调用。
+
+**为什么现在就 async**
+
+线上存储必然是网络请求。如果现在写成同步，接线上那天要把所有调用点改成 `await`，等于重写状态层。async 现在几乎零成本。
+
+**验收**：把 `LocalStore` 换成内存实现，界面功能不变（证明端口是干净的）。
+
+### 1.3 模型客户端（服务端）
+
+**做什么**
+
+- `ModelClient` 端口：`stream(request, signal): AsyncIterable<ModelChunk>`。
+- `OpenAICompatClient`：DeepSeek / OpenAI / 任何 OpenAI 兼容端点共用一份实现（SSE 解析、增量 delta、tool_calls 拼装、usage 统计）。
+- 错误映射成稳定错误码：`auth` / `rate_limit` / `context_overflow` / `timeout` / `upstream`，每个带 `retryable`。
+
+**验收**：一条消息能逐字流式显示；401 与 429 在界面上给出不同且可操作的提示；Ctrl+C 级别的中断能让上游请求真的断开。
+
+### 1.4 工具层（先只读）
+
+**做什么**
+
+- `Tool` 端口：`{ name, description, parameters, run(args, ctx) }`，`ctx` 含 `workspaceDir`、`signal`、`emit`、`access`。
+- 只读工具：`list_dir` / `read_file` / `grep` / `glob` / `stat`。
+- **路径监狱**：所有路径 `path.resolve` 后必须仍在 `workspaceDir` 内，拒绝 `..`、绝对路径、符号链接逃逸。
+- 工具循环：模型返回 `tool_calls` → 执行 → 结果回灌 → 继续，受 `maxSteps` 约束。
+- 每次工具调用发 `tool.call` 事件，界面现有的灰字行直接能用。
+
+**为什么先只读**：写文件 + 跑命令需要确认机制和命令白名单，是独立的一块工作量。只读已经能验证「模型 → 工具 → 结果 → 继续」这条主循环，风险最低。
+
+**验收**：让 agent 在 `src/` 里找一处具体实现并给出文件行号，结果可人工核对；构造 `../../etc/passwd` 的调用被拒绝并有明确错误。
+
+### 1.5 上下文与预算
+
+**做什么**
+
+- 系统提示组装：角色描述 + 工作区路径 + 工具清单 + 行为约束，分块拼装而不是一坨模板字符串。
+- 历史裁剪：按估算 token 截断早期消息，超出阈值时先丢工具结果、再丢中间对话、最后压缩成摘要。
+- 预算：`maxSteps` / `maxTokens` / `maxWallClockMs`，由服务端强制。
+- 中断贯穿：客户端 `cancel` → 服务端 `AbortController` → 上游 fetch 与工具执行同时收到信号。
+
+**验收**：长对话不爆上下文；预算耗尽时返回 `partial` 而不是硬失败；停止后 1 秒内不再有新事件。
+
+### 1.6 附件（可后置）
+
+上传落到 `<workspace>/.sagent/uploads/`，消息里只存引用；是否送多模态由 provider 能力决定。
+
+### 1.7 界面补齐
+
+- 错误态：每种错误码对应一句人话 + 一个动作（去配置 / 稍后重试 / 缩小范围）。
+- 首次使用引导：没配密钥时，输入区上方给一条明确提示，而不是发出去才报错。
+- 运行态：进度行、耗时、停止按钮接真（UI 已有）。
+- 重试 / 重新生成：接真 run，不再是演示回放。
+
+**阶段一完成标志**：在一个真实目录里，agent 能读文件、搜代码、给出带行号的结论；停止真的中断；刷新页面 run 继续且能看到后续事件；打包产物里没有密钥。
+
+## 2. 阶段二：会议室
+
+复用阶段一的全部底座，新增的只有「多角色协议」。
+
+- **会议状态机**（服务端）：议题 → 开场 → 逐个发言 → 主持人提问（`task.blocked`）→ 收敛 → 结论。
+- **每个发言 = 一次 run**：输入是「议题 + 前面发言的摘要 + 自己的角色设定」，输出是发言内容 + 一个「是否有新信息」的判断。
+- **主持人是一个特殊 agent**：决定下一个发言者、判断是否收敛、生成结论。收敛条件要可核对（比如「连续两人没有新增论据」）。
+- **先串行**：并发发言读起来像吵架，且难以复现。串行跑通后再加「并行发言 + 汇总」。
+- **协议扩展**：在 `RunEvent` 之外加会议级事件（`meeting.round` / `seat.spoke` / `meeting.concluded`），走同一条 SSE 通道，用 `kind` 区分。
+- **界面**：`MeetingView` 从「按脚本推进」改成「消费服务端事件」；现有提问卡、逐字结论、导出纪要都保留。
+
+**验收**：给定一个真议题，4 个角色产出互不重复的观点，主持人能判断收敛并给结论；中途停止不丢已发言；刷新后能接着开。
+
+## 3. 阶段三：工作流
+
+- **画布 → 任务树**：`FlowBlock` 映射成 `TaskSpec`；往左的边就是 `parentId` 的返回关系。
+- **结构校验**：补 `validateFlow`（环检测、孤立节点、缺起点、返回边不成对），启动前就报错，而不是跑到一半卡住。
+- **调度器** `runDispatcher`：按 `docs/ORCHESTRATION.md` 实现预算、join 语义、返回包校验、失败矩阵。
+- **调用栈 UI**：`主任务 › 拆解 › 执行组 · 第 2/4 项`，替代现在的「按波次点亮」。
+- **断点续跑**：每完成一个子任务落一次 checkpoint。
+
+**验收**：公司式模板（11 块）能真跑完；某节点失败能按矩阵重试 / 上报；`maxTotalDispatches` 触发时正确返回 `partial`。
+
+## 4. 端口清单（「接口留好」的具体落点）
+
+| 端口 | 位置 | 现在 | 以后（线上） |
+| --- | --- | --- | --- |
+| `RunTransport` | 客户端 `runtime/transport.ts` | fetch + SSE 打本地服务 | 同一份实现，只换 `baseURL` |
+| `AgentAdapter` | 客户端 `runtime/contracts.ts` | mock | 不需要了（真实链路走 transport） |
+| `Store` | 客户端 `runtime/store.ts` | localStorage | HTTP API，资源级增量同步 |
+| `ModelClient` | 服务端 `model/` | OpenAI 兼容 | 多 provider、自建、路由与降级 |
+| `Tool` | 服务端 `tools/` | 只读 FS | 写 / 命令 / 检索 / 远程 MCP |
+| `WorkspaceFS` | 服务端 `fs/` | 本地磁盘 + 路径监狱 | 云端对象存储 / 容器卷 |
+| `Auth` | 服务端中间件 | 空实现（放行） | 令牌校验，`accountId` 注入 |
+
+关键点：**客户端只认 `RunTransport` 和 `Store` 两个端口**。换线上 = 换服务部署 + 换服务端的 `WorkspaceFS`/`Store` 实现，前端只改一个 `baseURL`。
+
+## 5. 线协议草案
+
+```ts
+// shared/protocol.ts —— 客户端与服务端共用，唯一真相
+export type RunRequest = {
+  protocol: 1
+  runId: string
+  workspaceId: string
+  conversationId: string
+  roleId: string
+  goal: string
+  history: { role: 'user' | 'assistant'; text: string }[]
+  attachments?: { id: string; name: string; kind: 'image' | 'file' }[]
+  budget?: Partial<Budget>
+}
+
+export type SseFrame =
+  | { seq: number; kind: 'run'; event: RunEvent }
+  | { seq: number; kind: 'meeting'; event: MeetingEvent }
+  | { seq: number; kind: 'error'; code: ErrorCode; message: string; retryable: boolean }
+
+export type ErrorCode =
+  | 'auth' | 'rate_limit' | 'context_overflow'
+  | 'tool_denied' | 'timeout' | 'upstream' | 'cancelled'
+```
+
+- `seq` 单调递增：断线重连、刷新恢复、多端同看都靠它。
+- `protocol: 1`：将来服务端可以拒绝过旧客户端，而不是靠猜。
+- `workspaceId` 对服务端是**不透明字符串**，不假设格式 —— 本地由客户端生成，线上可以由服务端签发。
+- 请求头预留 `Authorization`，本地实现里忽略。
+
+## 6. 明确不做（避免摊子铺大）
+
+- Electron 壳：打包问题，等 runtime 稳定后单独做。
+- RAG / 向量检索：先用 grep + 上下文裁剪顶住。
+- 多用户、权限、计费：`accountId` 先只做透传，不做鉴权。
+- 云端同步冲突：`Store` 端口先按「单端最后写入」设计。
+- 移动端。
+
+## 7. 风险与对策
+
+| 风险 | 对策 |
+| --- | --- |
+| 工具路径逃逸 | `WorkspaceFS` 内做 resolve + 前缀校验，单测覆盖 `..`、绝对路径、软链 |
+| token 估算不准 | 字符数近似 + 硬上限兜底，超限先丢工具结果 |
+| 刷新恢复做晚了要返工 | `seq` 与「起跑/订阅分离」在第一版就定死 |
+| 会议室并发发言混乱 | 先串行，可复现优先 |
+| 工作流递归停不下来 | 预算在调度器强制，不交给模型自觉 |
+| 线上化时发现工具耦合本地路径 | 工具只认 `WorkspaceFS`，不直接 `import fs` |
+
+## 8. 里程碑
+
+| # | 交付 | 对应 |
+| --- | --- | --- |
+| M1 | 本地服务 + 相对路径代理 + 密钥隔离 | 1.1 |
+| M2 | `Store` 端口 + `LocalStore`，App 不再直接写 localStorage | 1.2 |
+| M3 | 单 agent 真流式（无工具），停止可中断 | 1.3 |
+| M4 | 只读工具 + 工具循环 + 路径监狱 | 1.4 |
+| M5 | 上下文裁剪 + 预算 + 错误态 + 刷新恢复 | 1.5 / 1.7 |
+| M6 | 会议室串行版 | 阶段二 |
+| M7 | 调度器 + 调用栈 UI | 阶段三 |
+| M8 | 断点续跑 + 失败矩阵 | 阶段三 |
+
+M1–M3 是「能不能用」的分水岭；M4 之后才叫 agent。
