@@ -8,6 +8,7 @@ import type { ProviderRecord } from './config.ts'
 import { scrub } from './config.ts'
 import type { RunRegistry } from './runs.ts'
 import { nodeIdentity } from './identity.ts'
+import { judgeDelivery } from './judge.ts'
 
 /**
  * 工作流执行器：把画布按波次跑成一条流水线。
@@ -25,8 +26,8 @@ const DEFAULT_WALL_CLOCK = 10 * 60 * 1000
 const NODE_TEMPERATURE = 0.4
 /* 上游产出给下游多少字：给少了下游判断会基于残缺输入，给多了挤爆上下文 */
 const MAX_UPSTREAM_CHARS = 12_000
-/* 交付验收的底线：低于这个字数基本是「已完成」这类空壳，不是成果 */
-const MIN_NODE_CHARS = 80
+/* 粗筛：低于这个字数连验收调用都不必发（「已完成」这类空壳） */
+const MIN_NODE_CHARS = 24
 
 type NodeContext = {
   registry: RunRegistry
@@ -230,81 +231,111 @@ async function runNode(
       }
     }
 
-    const summary = text.trim() || ''
+    /* 派发者验收：由另一次模型调用按标准逐条核，不再数字数 */
+    const summaryText = text.trim()
 
-    /* 派发者验收：先看交上来的东西是不是真的能用。
-       过短基本等于敷衍（「已完成」「好的」这类），退回去重做一次；
-       重做仍不合格就判 rejected —— 下游不该基于一份空壳往下走。 */
-    const accepted = summary.length >= MIN_NODE_CHARS
-    if (!accepted && attempt < 2) {
+    if (summaryText.length < MIN_NODE_CHARS) {
+      const verdict = {
+        accepted: false,
+        reason: `产出只有 ${summaryText.length} 字，等于没有交付`,
+        evidence: [] as string[],
+        missing: '需要这一步的实际成果：做了什么、依据、结论',
+      }
+      if (attempt < 2) {
+        ctx.registry.emit(ctx.runId, {
+          type: 'task.note',
+          taskId: ctx.runId,
+          text: `验收：「${block.label}」产出过短，退回重做`,
+        })
+        return runNode(ctx, step, byId, attempt + 1, `${verdict.reason}。${verdict.missing}`)
+      }
+      return rejectNode(ctx, step, block, taskId, verdict, startedAt, 0)
+    }
+
+    const judged = await judgeDelivery(
+      ctx.client,
+      ctx.provider,
+      ctx.apiKey,
+      ctx.request.model,
+      { label: block.label, kind: block.kind, goal: ctx.request.goal, text: summaryText },
+      ctx.signal,
+    )
+    ctx.spent.tokens += 0 /* 验收的 token 不计入预算：它不属于交付成本 */
+
+    if (!judged.accepted && attempt < 2) {
       ctx.registry.emit(ctx.runId, {
         type: 'task.note',
         taskId: ctx.runId,
-        text: `派发者验收：「${block.label}」交付过短（${summary.length} 字，只回了「${summary.slice(0, 20) || '空'}」），退回重做`,
+        text: `验收：「${block.label}」退回重做 —— ${judged.reason}${judged.missing ? `；缺：${judged.missing}` : ''}`,
       })
       return runNode(ctx, step, byId, attempt + 1,
-        `上一次你只交回 ${summary.length} 个字（「${summary.slice(0, 40) || '空'}」），等于没交付。` +
-        '这一次要给出这一步的实质成果：做了什么、依据是什么、结论是什么。')
+        `${judged.reason}${judged.missing ? `。需要补：${judged.missing}` : ''}。不要重复上一版，给新的实质内容。`)
     }
 
-    const verdict = {
-      accepted,
-      reason: accepted
-        ? `产出 ${summary.length} 字，非空且可交给下游`
-        : `产出只有 ${summary.length} 字，两次都是空壳，退回`,
+    if (!judged.accepted) {
+      return rejectNode(ctx, step, block, taskId, judged, startedAt, 0)
     }
 
-    if (!accepted) {
-      ctx.registry.emit(ctx.runId, {
-        type: 'task.returned',
-        taskId,
-        to: ctx.runId,
-        verdict,
-        result: {
-          taskId,
-          status: 'rejected',
-          summary: '派发者拒收：产出过短，等于没有交付',
-          artifacts: [],
-          evidence: [],
-          criteria: [{ id: 'output', met: false }],
-          risks: [],
-          spend: { tokens, ms: Date.now() - startedAt },
-        },
-      })
-      return {
-        nodeId: step.id, round: step.round, status: 'failed',
-        summary: '派发者拒收：产出过短', tokens, ms: Date.now() - startedAt,
-      }
-    }
-
-    ctx.outputs.set(taskId, summary)
+    ctx.outputs.set(taskId, summaryText)
     ctx.spent.tokens += tokens
 
     ctx.registry.emit(ctx.runId, {
       type: 'task.returned',
       taskId,
-      /* 交回派发者：不是「发出去就算完」，要带验收结论 */
+      /* 交回派发者：不是「发出去就算完」，要带验收结论与依据 */
       to: ctx.runId,
-      verdict,
+      verdict: { accepted: true, reason: judged.reason },
       result: {
         taskId,
         status: 'done',
-        summary: summary.slice(0, 400),
+        summary: summaryText.slice(0, 400),
         artifacts: [],
-        evidence: [],
+        evidence: judged.evidence.map((detail) => ({ kind: 'citation' as const, result: 'pass' as const, detail })),
         criteria: [{ id: 'output', met: Boolean(text.trim()) }],
         risks: [],
         spend: { tokens, ms: Date.now() - startedAt },
       },
     })
 
-    return { nodeId: step.id, round: step.round, status: 'done', summary: summary.slice(0, 200), tokens, ms: Date.now() - startedAt }
+    return { nodeId: step.id, round: step.round, status: 'done', summary: summaryText.slice(0, 200), tokens, ms: Date.now() - startedAt }
   } catch (error) {
     if (ctx.signal.aborted) {
       return { nodeId: step.id, round: step.round, status: 'skipped', summary: '已取消', tokens: 0, ms: Date.now() - startedAt }
     }
     const message = scrub(error instanceof Error ? error.message : String(error))
     return { nodeId: step.id, round: step.round, status: 'failed', summary: message, tokens: 0, ms: Date.now() - startedAt }
+  }
+}
+
+/** 派发者拒收：留一条可核对的记录，然后中止整条流水线，不让下游基于空壳继续 */
+function rejectNode(
+  ctx: NodeContext,
+  step: PlanStep,
+  block: { label: string },
+  taskId: string,
+  verdict: { accepted: boolean; reason: string; evidence: string[]; missing?: string },
+  startedAt: number,
+  tokens: number,
+): NodeOutcome {
+  ctx.registry.emit(ctx.runId, {
+    type: 'task.returned',
+    taskId,
+    to: ctx.runId,
+    verdict: { accepted: false, reason: verdict.reason },
+    result: {
+      taskId,
+      status: 'rejected',
+      summary: `派发者拒收：${verdict.reason}`,
+      artifacts: [],
+      evidence: verdict.evidence.map((detail) => ({ kind: 'citation' as const, result: 'pass' as const, detail })),
+      criteria: [{ id: 'output', met: false }],
+      risks: [],
+      spend: { tokens, ms: Date.now() - startedAt },
+    },
+  })
+  return {
+    nodeId: step.id, round: step.round, status: 'failed',
+    summary: `派发者拒收：${verdict.reason}`, tokens, ms: Date.now() - startedAt,
   }
 }
 

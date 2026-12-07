@@ -22,12 +22,26 @@ const fill = (text) => `${text}。` + '这一步的实质成果、依据，以�
 
 function fakeClient(reply) {
   const seen = []
+  let contentCalls = 0
   return {
     get seen() { return seen },
+    get contentCalls() { return contentCalls },
     async *stream(request) {
+      const system = request.messages[0]?.content ?? ''
+      const prompt = request.messages.find((message) => message.role === 'user')?.content ?? ''
+
+      /* 验收调用：从产出里摘一句当证据，模拟一个不会盖章的验收员 */
+      if (system.includes('验收员')) {
+        const body = prompt.split('---')[1]?.trim() ?? ''
+        yield { type: 'text', text: JSON.stringify({ accepted: true, reason: '有具体成果与依据', evidence: [body.slice(0, 24)], missing: '' }) }
+        yield { type: 'done', reason: 'stop' }
+        return
+      }
+
       seen.push(request.messages)
-      const user = request.messages.find((message) => message.role === 'user')?.content ?? ''
-      const text = reply ? fill(reply(user, seen.length)) : fill(`${seen.length} 号节点的产出`)
+      contentCalls += 1
+      const user = prompt
+      const text = reply ? fill(reply(user, contentCalls)) : fill(`${contentCalls} 号节点的产出`)
       for (const piece of String(text).match(/.{1,20}/gs) ?? []) {
         yield { type: 'text', text: piece }
       }
@@ -81,7 +95,7 @@ test('线性链：按顺序跑，每个节点拿到上游产出', async () => {
   const { snapshot, frames } = await run(request, client)
 
   assert.equal(snapshot.status, 'done')
-  assert.equal(client.seen.length, 3, '三个节点各调一次模型')
+  assert.equal(client.contentCalls, 3, '三个节点各调一次模型')
 
   /* 第二、三个节点的提示里要带上游产出 */
   assert.match(client.seen[1].find((m) => m.role === 'user').content, /上游产出/)
@@ -103,7 +117,7 @@ test('并行：同一波次的两个节点都会跑', async () => {
   const { snapshot } = await run(request, client)
   assert.equal(snapshot.status, 'done')
   /* a + b + c + d = 4 次 */
-  assert.equal(client.seen.length, 4)
+  assert.equal(client.contentCalls, 4)
 })
 
 test('汇聚：下游同时拿到两个上游的产出', async () => {
@@ -157,15 +171,21 @@ test('结构有问题：直接失败，一次模型都不调', async () => {
   const { snapshot } = await run(request, client)
   assert.equal(snapshot.status, 'failed')
   assert.match(snapshot.outcome.message, /画布结构有问题/)
-  assert.equal(client.seen.length, 0, '结构错了不该花钱')
+  assert.equal(client.contentCalls, 0, '结构错了不该花钱')
 })
 
 test('节点抛错：整个工作流失败并指出是哪个节点', async () => {
-  let calls = 0
   const client = {
-    async *stream() {
-      calls += 1
-      if (calls === 2) throw new Error('上游 500')
+    async *stream(request) {
+      const system = request.messages[0]?.content ?? ''
+      const prompt = request.messages[1]?.content ?? ''
+      if (system.includes('验收员')) {
+        yield { type: 'text', text: JSON.stringify({ accepted: true, reason: 'ok', evidence: ['节点产出'], missing: '' }) }
+        yield { type: 'done', reason: 'stop' }
+        return
+      }
+      /* 节点 b 这一步直接抛错，验证失败传播到哪个节点 */
+      if (prompt.includes('「b」这一步')) throw new Error('上游 500')
       yield { type: 'text', text: fill('节点产出') }
       yield { type: 'done', reason: 'stop' }
     },
@@ -223,7 +243,9 @@ test('交付回执：每个节点的 returned 都带派发者与验收结论', a
   for (const event of returned) {
     assert.equal(event.to, 'wf-1')
     assert.equal(event.verdict.accepted, true)
-    assert.match(event.verdict.reason, /字/)
+    assert.ok(event.verdict.reason.length > 0)
+    /* 通过必须带依据，否则等于盖章 */
+    assert.ok(event.result.evidence.length > 0)
   }
 
   /* 每一波收完都有一次点名验收 */
