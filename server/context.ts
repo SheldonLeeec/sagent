@@ -113,6 +113,8 @@ export function buildSystemPrompt(input: {
   roleId: string
   roleName?: string
   roleBrief?: string
+  /** 记忆摘要：画像 + 项目 + 最近日志 */
+  memory?: string
   workspaceDir: string
   map: WorkspaceMap
   fullAccess: boolean
@@ -126,6 +128,7 @@ export function buildSystemPrompt(input: {
     input.fullAccess
       ? '权限：完全访问（可以写文件、建目录、执行命令）。'
       : '权限：只读（不能写文件、建目录或执行命令；需要时请让用户在输入区开启「完全访问」）。',
+    input.memory ? `我们之前做过的事（只在相关时引用，不要复述）：\n${input.memory}` : '',
     input.map.text
       ? `文件概览（${input.map.files} 个文件${input.map.truncated ? '，已截断' : ''}）：\n${input.map.text}`
       : '文件概览：（空目录）',

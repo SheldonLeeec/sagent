@@ -37,6 +37,8 @@ export async function realPathInRoot(root: string, input: string): Promise<strin
     return real
   } catch (error) {
     if (error instanceof PathDenied) throw error
+    /* 目标就是工作区根目录本身：根还没建也算合法，否则「list_dir .」会被判越界 */
+    if (norm(target) === norm(base)) return target
     /* 文件还不存在（准备新建）时，校验父目录即可 */
     const parent = resolve(target, '..')
     const realParent = await realpathSafe(parent)

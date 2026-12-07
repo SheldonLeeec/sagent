@@ -80,7 +80,13 @@ export const builtinTools: Tool[] = [
       return guard(async () => {
         const target = await realPathInRoot(ctx.workspaceDir, str(args.path, '.'))
         const info = await stat(target).catch(() => null)
-        if (!info?.isDirectory()) return { ok: false, content: `不是目录：${str(args.path, '.')}` }
+        if (!info) {
+          return {
+            ok: false,
+            content: `这个目录还不存在：${str(args.path, '.')}。工作区可能是新建的、还没放东西；要创建它请用 make_dir。`,
+          }
+        }
+        if (!info.isDirectory()) return { ok: false, content: `不是目录：${str(args.path, '.')}` }
 
         const { readdir } = await import('node:fs/promises')
         const items = await readdir(target, { withFileTypes: true })

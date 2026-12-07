@@ -113,3 +113,17 @@ test('HTML 转文本：去脚本样式、保留段落', () => {
   assert.match(text, /第二段/)
   assert.doesNotMatch(text, /bad\(\)/)
 })
+
+test('工作区目录还没建时，. 不算越界，但要说清「目录不存在」', async () => {
+  const root = join(await mkdtemp(join(tmpdir(), 'sagent-tools-')), 'not-yet')
+  try {
+    /* 路径校验：根目录本身合法（否则新建工作区连列目录都做不到） */
+    assert.equal(resolveInRoot(root, '.'), root)
+
+    const result = await tool('list_dir').run({ path: '.' }, ctx(root))
+    assert.equal(result.ok, false)
+    assert.match(result.content, /还不存在/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

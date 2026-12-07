@@ -1,4 +1,7 @@
 import { ModelError, openAICompatClient } from './model.ts'
+import { mkdir } from 'node:fs/promises'
+import { localMemory } from './memory.ts'
+import type { MemoryPort } from './memory.ts'
 import type { ChatMessage, ModelClient, ToolCall } from './model.ts'
 import type { RunRegistry } from './runs.ts'
 import type { RunRequest } from '../shared/protocol.ts'
@@ -21,6 +24,32 @@ import { buildSystemPrompt, buildWorkspaceMap, trimHistory } from './context.ts'
    8 步以内做完的情况很少，实测写一个单文件游戏都会撞顶（还因此被判失败）。
    24 步大约是「读 6 个文件、改 3 处、跑 4 次命令」还有余量。 */
 const DEFAULT_MAX_STEPS = 24
+
+/* 只有这几样会真的改变磁盘，才值得记进「今天做了什么」 */
+const WRITE_TOOLS = new Set(['write_file', 'edit_file', 'make_dir', 'run_command'])
+
+/**
+ * 收尾记一笔。只记事实：目标、改了哪些文件、结论开头。
+ * 没写文件就不记 —— 否则记忆里全是「聊了两句」，很快就没用了。
+ */
+async function rememberWork(
+  memory: MemoryPort,
+  request: RunRequest,
+  writes: string[],
+  answer: string,
+  outcome: 'success' | 'step-limit',
+): Promise<void> {
+  if (!writes.length) return
+  const goal = request.goal.replace(/\s+/g, ' ').slice(0, 80)
+  const files = [...new Set(writes)].slice(0, 5).join('、')
+  const tail = answer ? `；结论：${answer.replace(/\s+/g, ' ').slice(0, 80)}` : '；未完成'
+  await memory.append({
+    kind: 'daily',
+    workspaceId: request.workspaceId,
+    source: request.runId,
+    text: `${goal} → 改了 ${files}${tail}${outcome === 'step-limit' ? '（撞到步数上限）' : ''}`,
+  }).catch(() => {})
+}
 const DEFAULT_WALL_CLOCK = 5 * 60 * 1000
 const DEFAULT_TOKEN_BUDGET = 200_000
 const STUCK_THRESHOLD = 3
@@ -70,6 +99,8 @@ export async function executeRun(
   apiKey: string,
   /* 注入点：测试用假模型驱动工具循环，生产用真实客户端 */
   client: ModelClient = openAICompatClient,
+  /* 注入点：记忆端口。测试给内存实现，生产落 .data/memory */
+  memory: MemoryPort = localMemory,
 ): Promise<void> {
   const run = registry.get(runId)
   if (!run) return
@@ -81,6 +112,8 @@ export async function executeRun(
   const tokenBudget = Math.max(2_000, request.budget?.maxTokens ?? DEFAULT_TOKEN_BUDGET)
 
   const workspaceDir = request.workspaceDir || process.cwd()
+  /* 新建的工作区目录可能还没落盘：先建出来，否则地图与 list_dir 都会撞「目录不存在」 */
+  await mkdir(workspaceDir, { recursive: true }).catch(() => {})
   const ctx: ToolContext = { workspaceDir, fullAccess: Boolean(request.fullAccess), signal }
 
   registry.emit(runId, {
@@ -89,6 +122,9 @@ export async function executeRun(
     depth: 0,
     title: request.goal.slice(0, 40) || '对话',
   })
+
+  /* 记忆：常驻一小段「我们之前做过什么」。预算按字符算，约 1200 tokens */
+  const remembered = await memory.digest(request.workspaceId, 3000).catch(() => '')
 
   /* 上下文：地图常驻 + 历史裁剪。裁剪要留痕，否则用户以为模型失忆 */
   const map = await buildWorkspaceMap(workspaceDir).catch(() => ({ text: '', files: 0, truncated: false }))
@@ -109,6 +145,7 @@ export async function executeRun(
         roleId: request.roleId,
         roleName: request.roleName,
         roleBrief: request.roleBrief,
+        memory: remembered,
         workspaceDir,
         map,
         fullAccess: Boolean(request.fullAccess),
@@ -118,6 +155,7 @@ export async function executeRun(
     { role: 'user', content: request.goal },
   ]
 
+  const writes: string[] = []
   const seen = new Map<string, number>()
   let spentTokens = 0
   let spentChars = 0
@@ -181,6 +219,7 @@ export async function executeRun(
             spend: { tokens: spentTokens, ms: elapsed() },
           },
         })
+        void rememberWork(memory, request, writes, text, 'success')
         return
       }
 
@@ -231,6 +270,11 @@ export async function executeRun(
           durationMs: Date.now() - callStarted,
         })
 
+        if (result.ok && WRITE_TOOLS.has(call.name)) {
+          const where = typeof args.path === 'string' ? args.path : describeCall(call.name, args)
+          writes.push(String(where).slice(0, 60))
+        }
+
         const payload = result.content.slice(0, 8000)
         spentChars += payload.length
         messages.push({ role: 'tool', toolCallId: call.id, content: payload })
@@ -244,6 +288,7 @@ export async function executeRun(
       taskId: runId,
       text: `已用满 ${maxSteps} 个工具步骤，先停在这里。已经写入的文件保留。`,
     })
+    void rememberWork(memory, request, writes, '', 'step-limit')
     registry.fail(runId, 'internal', `用满 ${maxSteps} 个工具步骤上限，任务可能没做完；已完成的写入保留`)
   } catch (error) {
     if (signal.aborted) {

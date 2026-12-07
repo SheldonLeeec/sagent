@@ -30,9 +30,25 @@ function scripted(steps) {
   }
 }
 
+/** 内存记忆端口：记录注入与追加，不碰 .data */
+function quietMemory(seed = '') {
+  const appended = []
+  const injected = []
+  return {
+    appended,
+    injected,
+    async digest(_workspaceId, _budget) { injected.push(_budget); return seed },
+    async append(entry) { appended.push(entry); return entry },
+    async list() { return [] },
+    async forget() { return true },
+    async clear() { return 0 },
+  }
+}
+
 const call = (name, args, id = 'c1') => ({ type: 'tool_call', index: 0, id, name, argsDelta: JSON.stringify(args) })
 
 async function run(workspaceDir, client, overrides = {}) {
+  const { memory = quietMemory(), ...rest } = overrides
   const registry = createRunRegistry()
   const events = []
   registry.create('r1')
@@ -51,11 +67,11 @@ async function run(workspaceDir, client, overrides = {}) {
     workspaceDir,
     fullAccess: false,
     history: [],
-    ...overrides,
+    ...rest,
   }
 
-  await executeRun(registry, 'r1', request, provider, 'sk-test', client)
-  return { snapshot: registry.snapshot('r1'), events }
+  await executeRun(registry, 'r1', request, provider, 'sk-test', client, memory)
+  return { snapshot: registry.snapshot('r1'), events, memory }
 }
 
 const kinds = (events, type) => events.filter((event) => event.type === type)
@@ -167,6 +183,57 @@ test('历史超预算时发 context.compacted', async () => {
     const compacted = kinds(events, 'context.compacted')
     assert.equal(compacted.length, 1)
     assert.ok(compacted[0].dropped > 0)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('记忆注入：开跑前把「我们之前做过的事」放进系统提示', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    let system = ''
+    const client = {
+      async *stream(request) {
+        system = request.messages[0]?.content ?? ''
+        yield { type: 'text', text: '好' }
+        yield { type: 'done', reason: 'stop' }
+      },
+    }
+    const memory = quietMemory('用户是学生，节奏紧')
+    await run(root, client, { memory })
+    assert.match(system, /我们之前做过的事/)
+    assert.match(system, /用户是学生/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('收尾记一笔：写了文件才记，且只记事实', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const client = scripted([
+      [call('write_file', { path: 'note.txt', content: 'hi' }), { type: 'done', reason: 'tool_calls' }],
+      [{ type: 'text', text: '写好了' }, { type: 'done', reason: 'stop' }],
+    ])
+    const memory = quietMemory()
+    const { snapshot } = await run(root, client, { fullAccess: true, memory, goal: '创建 note.txt' })
+
+    assert.equal(snapshot.status, 'done')
+    const entry = memory.appended.find((item) => item.kind === 'daily')
+    assert.ok(entry, '应当写入一条 daily 记忆')
+    assert.match(entry.text, /note\.txt/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('收尾不写记忆：只聊两句、没动文件就不记', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const client = scripted([[{ type: 'text', text: '随便聊聊' }, { type: 'done', reason: 'stop' }]])
+    const memory = quietMemory()
+    await run(root, client, { memory })
+    assert.equal(memory.appended.length, 0)
   } finally {
     await rm(root, { recursive: true, force: true })
   }
