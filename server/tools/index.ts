@@ -37,10 +37,16 @@ const num = (value: unknown, fallback: number) => (typeof value === 'number' && 
 const MAX_READ = 200 * 1024
 const MAX_LINES = 2000
 
+/* 拒绝也要说人话：说清为什么不做 + 给可执行的替代，而不是只抛一句「无权限」 */
 function denied(): ToolResult {
   return {
     ok: false,
-    content: '当前工作区没有写入权限。请在输入区的「完全访问」开关里开启后重试。',
+    content: [
+      '我现在是只读权限，不会直接改这个工作区。',
+      '两个办法：',
+      '1. 在输入区右下角把「只读」切换成「完全访问」，我再动手；',
+      '2. 我把完整的文件内容或改动写给你，你自己保存。',
+    ].join('\n'),
   }
 }
 
@@ -48,7 +54,16 @@ async function guard<T>(fn: () => Promise<T>): Promise<T | ToolResult> {
   try {
     return await fn()
   } catch (error) {
-    if (error instanceof PathDenied) return { ok: false, content: error.message }
+    if (error instanceof PathDenied) {
+      return {
+        ok: false,
+        content: [
+          error.message,
+          '我只会碰当前工作区里的文件，工作区之外的路径不动。',
+          '要处理外部文件：在左侧切一个指向那里的工作区，或先把文件复制进来。',
+        ].join('\n'),
+      }
+    }
     return { ok: false, content: error instanceof Error ? error.message : String(error) }
   }
 }
