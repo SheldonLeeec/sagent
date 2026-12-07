@@ -1,16 +1,19 @@
 import { createServer } from 'node:http'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { PROTOCOL_VERSION } from '../shared/protocol.ts'
-import type { ProviderView } from '../shared/protocol.ts'
+import type { ProviderTestResult, ProviderView } from '../shared/protocol.ts'
 import {
   clearSecret,
   getProvider,
   keyState,
   listProviders,
+  removeProvider,
+  resolveKey,
   scrub,
   setSecret,
   upsertProvider,
 } from './config.ts'
+import { openSecure, readAll } from './egress.ts'
 
 /**
  * 本地服务：只监听 127.0.0.1，只接受本机来源。
@@ -133,6 +136,17 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   }
 
   const providerMatch = /^\/api\/providers\/([^/]+)$/.exec(path)
+  if (providerMatch && method === 'DELETE') {
+    const providerId = decodeURIComponent(providerMatch[1])
+    try {
+      removeProvider(providerId)
+      send(res, 200, { ok: true })
+    } catch (error) {
+      fail(res, 400, error instanceof Error ? error.message : String(error))
+    }
+    return
+  }
+
   if (providerMatch && method === 'PUT') {
     const providerId = decodeURIComponent(providerMatch[1])
     const body = await readBody(req)
@@ -150,6 +164,71 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       fail(res, 400, scrub(error instanceof Error ? error.message : String(error)))
     }
     return
+  }
+
+  const testMatch = /^\/api\/providers\/([^/]+)\/test$/.exec(path)
+  if (testMatch && method === 'POST') {
+    const providerId = decodeURIComponent(testMatch[1])
+    const provider = getProvider(providerId)
+    if (!provider) {
+      fail(res, 404, 'unknown provider')
+      return
+    }
+    const key = resolveKey(providerId)
+    if (!key) {
+      const result: ProviderTestResult = { ok: false, latencyMs: 0, message: '还没有配置密钥', code: 'auth' }
+      send(res, 200, result as unknown as Json)
+      return
+    }
+
+    const started = Date.now()
+    try {
+      const response = await openSecure(`${provider.baseUrl.replace(/\/+$/, '')}/models`, {
+        headers: { authorization: `Bearer ${key}`, accept: 'application/json' },
+        timeoutMs: 10_000,
+      })
+      const latencyMs = Date.now() - started
+      const status = response.statusCode ?? 0
+      const body = await readAll(response)
+
+      if (status === 200) {
+        let models: string[] = []
+        try {
+          const parsed = JSON.parse(body) as { data?: { id?: string }[] }
+          models = (parsed.data ?? []).map((item) => item.id ?? '').filter(Boolean)
+        } catch {
+          /* 200 但结构不认识，也算连通 */
+        }
+        const result: ProviderTestResult = {
+          ok: true,
+          latencyMs,
+          message: models.length ? `连通，返回 ${models.length} 个模型` : '连通',
+        }
+        send(res, 200, result as unknown as Json)
+        return
+      }
+
+      const authFailed = status === 401 || status === 403
+      const result: ProviderTestResult = {
+        ok: false,
+        latencyMs,
+        message: authFailed ? '密钥无效或没有权限' : scrub(`上游返回 HTTP ${status}：${body.slice(0, 160)}`),
+        code: authFailed ? 'auth' : 'upstream',
+      }
+      send(res, 200, result as unknown as Json)
+      return
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      const timeout = /超时/.test(message)
+      const result: ProviderTestResult = {
+        ok: false,
+        latencyMs: Date.now() - started,
+        message: scrub(message),
+        code: timeout ? 'timeout' : 'egress',
+      }
+      send(res, 200, result as unknown as Json)
+      return
+    }
   }
 
   const secretMatch = /^\/api\/providers\/([^/]+)\/secret$/.exec(path)

@@ -1,4 +1,4 @@
-import type { ProviderView } from '../shared/protocol'
+import type { ProviderTestResult, ProviderView } from '../shared/protocol'
 import type { Provider } from './data'
 
 /**
@@ -55,6 +55,12 @@ export const api = {
 
   clearSecret: (id: string) =>
     request<{ ok: true }>(`/api/providers/${encodeURIComponent(id)}/secret`, { method: 'DELETE' }),
+
+  deleteProvider: (id: string) =>
+    request<{ ok: true }>(`/api/providers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  testProvider: (id: string) =>
+    request<ProviderTestResult>(`/api/providers/${encodeURIComponent(id)}/test`, { method: 'POST' }),
 
   health: () => request<{ ok: boolean; version: string; protocol: number }>('/api/health'),
 }

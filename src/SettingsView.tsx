@@ -574,6 +574,34 @@ function ApiPane({ providers, error, onRefresh }: { providers: Provider[]; error
     }
   }
 
+  const test = async (id: string) => {
+    setBusy(true)
+    setNotice('正在连接…')
+    try {
+      const result = await api.testProvider(id)
+      setNotice(`${result.message} · ${result.latencyMs}ms`)
+    } catch (cause) {
+      setNotice(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const remove = async (id: string) => {
+    setBusy(true)
+    try {
+      await api.deleteProvider(id)
+      await onRefresh()
+      setDraft(null)
+      setEditing(null)
+      setNotice('已删除')
+    } catch (cause) {
+      setNotice(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const statusOf = (provider: Provider) => {
     if (provider.keySource === 'env') return '已配置 · 来自环境变量'
     if (provider.keyConfigured) return `已配置${provider.keyHint ? ` · ${provider.keyHint}` : ''}`
@@ -634,8 +662,14 @@ function ApiPane({ providers, error, onRefresh }: { providers: Provider[]; error
             <button className="primary" disabled={busy || !draft.name.trim() || !draft.url.trim()} onClick={() => void save()}>
               <Check size={13} />{busy ? '保存中…' : '保存'}
             </button>
+            {providers.some((item) => item.id === draft.id) && (
+              <button disabled={busy} onClick={() => void test(draft.id)}><Refresh size={13} />测试连接</button>
+            )}
             {providers.some((item) => item.id === draft.id && item.keyConfigured) && (
               <button className="danger" disabled={busy} onClick={() => void clearKey(draft.id)}><Trash size={13} />清除密钥</button>
+            )}
+            {providers.some((item) => item.id === draft.id) && (
+              <button className="danger" disabled={busy} onClick={() => void remove(draft.id)}><Trash size={13} />删除</button>
             )}
           </div>
           {notice && <p className="api-warn">{notice}</p>}

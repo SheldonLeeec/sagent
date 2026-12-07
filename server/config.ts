@@ -162,6 +162,14 @@ export function clearSecret(id: string) {
   write(config)
 }
 
+export function removeProvider(id: string) {
+  const config = read()
+  if (config.providers.length <= 1) throw new Error('至少保留一个 provider')
+  config.providers = config.providers.filter((item) => item.id !== id)
+  delete config.secrets[id]
+  write(config)
+}
+
 /** 落日志 / 落事件前统一擦除，不靠「记得别打日志」 */
 export function scrub(text: string): string {
   return text.replace(/sk-[A-Za-z0-9_-]{8,}/g, 'sk-***')

@@ -99,3 +99,14 @@ export type ProviderView = ProviderConfig & {
   /** 只给后四位，帮用户确认填的是哪一把 */
   keyHint?: string
 }
+
+/**
+ * 测试连接的结果。**HTTP 状态永远是 200**，用 `ok` 区分业务结果 ——
+ * 否则「密钥无效」和「我们自己的服务出错」都变成 401，前端分不清。
+ */
+export type ProviderTestResult = {
+  ok: boolean
+  latencyMs: number
+  message: string
+  code?: 'auth' | 'egress' | 'upstream' | 'timeout'
+}
