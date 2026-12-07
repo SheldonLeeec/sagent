@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ArrowLeft, Check, Chevron, Cpu, Folder, More, Pencil, Plus, Refresh, Shield, Trash, Users, Wand } from './icons'
 import { ContextMenu } from './ContextMenu'
 import type { MenuItem } from './ContextMenu'
@@ -6,12 +6,14 @@ import type { Provider, Role, RoleGroup, Workspace } from './data'
 import { RoleAvatar } from './RoleAvatar'
 import type { Account } from './Accounts'
 import { api } from './api'
+import type { MemoryEntryView, MemoryKind } from '../shared/protocol'
 
-export type SettingsSection = 'account' | 'roles' | 'api' | 'appearance' | 'update' | 'about'
+export type SettingsSection = 'account' | 'roles' | 'memory' | 'api' | 'appearance' | 'update' | 'about'
 type Section = SettingsSection
 const navItems: { id: Section; label: string }[] = [
   { id: 'account', label: '账户与工作区' },
   { id: 'roles', label: '角色库' },
+  { id: 'memory', label: '记忆' },
   { id: 'api', label: 'API 与模型' },
   { id: 'appearance', label: '外观' },
   { id: 'update', label: '更新' },
@@ -57,6 +59,7 @@ export function SettingsView({ onClose, initialSection = 'account', theme, onThe
             onSwitchAccount={onSwitchAccount} onSignOut={onSignOut} onToggleAccess={onToggleAccess} />
         )}
         {section === 'roles' && <RolesPane roles={roles} onPatchRole={onPatchRole} onAddRole={onAddRole} providers={providers} groups={groups} onChangeGroups={onChangeGroups} />}
+        {section === 'memory' && <MemoryPane workspace={workspace} />}
         {section === 'api' && <ApiPane providers={providers} error={providerError} onRefresh={onRefreshProviders} />}
         {section === 'appearance' && <AppearancePane theme={theme} onTheme={onTheme} />}
         {section === 'update' && <UpdatePane />}
@@ -521,6 +524,111 @@ function AppearancePane({ theme, onTheme }: { theme: string; onTheme: (theme: st
   )
 }
 
+
+
+const MEMORY_LABEL: Record<MemoryKind, string> = {
+  profile: '用户偏好（长期）',
+  project: '这个项目的事实与决定',
+  daily: '每天做过的事',
+}
+
+const MEMORY_HINT: Record<MemoryKind, string> = {
+  profile: '跨工作区生效，写的是你怎么工作，不是你做什么项目',
+  project: '只在这个工作区生效，记事实与已经定下的决定',
+  daily: '每次真的改了文件才写一条；刷新页面后我靠它接上上次',
+}
+
+function MemoryPane({ workspace }: { workspace: Workspace }) {
+  const [entries, setEntries] = useState<MemoryEntryView[]>([])
+  const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState('')
+
+  const load = async () => {
+    setBusy(true)
+    try {
+      const { entries: next } = await api.listMemory(workspace.id)
+      setEntries(next)
+      setNotice('')
+    } catch (cause) {
+      setNotice(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  useEffect(() => { void load() }, [workspace.id])
+
+  const forget = async (id: string) => {
+    setBusy(true)
+    try {
+      await api.forgetMemory(id)
+      setEntries((current) => current.filter((entry) => entry.id !== id))
+    } catch (cause) {
+      setNotice(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const clear = async (kind: MemoryKind) => {
+    if (!window.confirm(`清空「${MEMORY_LABEL[kind]}」？这条不可撤销。`)) return
+    setBusy(true)
+    try {
+      const { removed } = await api.clearMemory(workspace.id, kind)
+      setEntries((current) => current.filter((entry) => entry.kind !== kind))
+      setNotice(`已清空 ${removed} 条`)
+    } catch (cause) {
+      setNotice(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const groups: MemoryKind[] = ['profile', 'project', 'daily']
+
+  return (
+    <>
+      <header>
+        <h3>记忆</h3>
+        <p>这些是 agent 跨会话记得的东西。它决定「上次我们做到哪」能不能答对，所以这里必须看得见、删得掉。</p>
+      </header>
+
+      {notice && <p className="api-notice">{notice}</p>}
+
+      <div className="api-list">
+        {groups.map((kind) => {
+          const items = entries.filter((entry) => entry.kind === kind)
+          return (
+            <div className="mem-group" key={kind}>
+              <div className="mem-head">
+                <strong>{MEMORY_LABEL[kind]}</strong>
+                <span className="api-models">{items.length} 条</span>
+                <button className="icon-btn" title="清空这一类" disabled={busy || !items.length}
+                  onClick={() => void clear(kind)}><Trash size={13} /></button>
+              </div>
+              <p className="mem-hint">{MEMORY_HINT[kind]}</p>
+              {items.length === 0 && <p className="mem-empty">还没有记录。</p>}
+              {items.map((entry) => (
+                <div className="mem-row" key={entry.id}>
+                  <div className="mem-text">{entry.text}</div>
+                  <div className="mem-meta">
+                    <span>{new Date(entry.at).toLocaleString('zh-CN', { hour12: false })}</span>
+                    {entry.source && <code>{entry.source}</code>}
+                    <button className="icon-btn" title="删掉这条" disabled={busy}
+                      onClick={() => void forget(entry.id)}><Trash size={12} /></button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )
+        })}
+        <button className="api-add" onClick={() => void load()} disabled={busy}>
+          <Refresh size={14} />{busy ? '读取中…' : '刷新'}
+        </button>
+      </div>
+    </>
+  )
+}
 
 function ApiPane({ providers, error, onRefresh }: { providers: Provider[]; error: string | null; onRefresh: () => Promise<void> }) {
   const [editing, setEditing] = useState<string | null>(null)

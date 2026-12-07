@@ -263,3 +263,18 @@ export type ProviderTestResult = {
   message: string
   code?: 'auth' | 'egress' | 'upstream' | 'timeout'
 }
+
+/* ───────────────────────── 记忆 ───────────────────────── */
+
+export type MemoryKind = 'profile' | 'project' | 'daily'
+
+/** 只回事实，不回内部路径。用户能看见 agent 记住了什么，才能删得掉 */
+export type MemoryEntryView = {
+  id: string
+  kind: MemoryKind
+  workspaceId: string
+  day?: string
+  at: number
+  text: string
+  source?: string
+}

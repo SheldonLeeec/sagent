@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { dataRoot } from './config.ts'
+import type { MemoryEntryView, MemoryKind } from '../shared/protocol.ts'
 
 /**
  * 记忆端口：让 agent 跨会话记得「你是谁、我们做到哪」。
@@ -14,20 +15,9 @@ import { dataRoot } from './config.ts'
  * 不写密钥、不写长原文。记忆写错了比没有更糟。
  */
 
-export type MemoryKind = 'profile' | 'project' | 'daily'
-
-export type MemoryEntry = {
-  id: string
-  kind: MemoryKind
-  /** profile 落在 global，其余按工作区隔离 */
-  workspaceId: string
-  /** daily 用 YYYY-MM-DD；其他类型为空 */
-  day?: string
-  at: number
-  text: string
-  /** 哪来的：run id 或 manual */
-  source?: string
-}
+/** 形状与对外视图一致：同一份类型，服务端与界面不各写一遍 */
+export type MemoryEntry = MemoryEntryView
+export type { MemoryKind }
 
 export type MemoryPort = {
   list(kind?: MemoryKind, workspaceId?: string): Promise<MemoryEntry[]>

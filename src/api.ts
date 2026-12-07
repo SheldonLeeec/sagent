@@ -1,4 +1,4 @@
-import type { ProviderTestResult, ProviderView } from '../shared/protocol'
+import type { MemoryEntryView, MemoryKind, ProviderTestResult, ProviderView } from '../shared/protocol'
 import type { Provider } from './data'
 
 /**
@@ -63,4 +63,24 @@ export const api = {
     request<ProviderTestResult>(`/api/providers/${encodeURIComponent(id)}/test`, { method: 'POST' }),
 
   health: () => request<{ ok: boolean; version: string; protocol: number }>('/api/health'),
+
+  /* 记忆：不传 workspaceId 就是这台机器上的全部 */
+  listMemory: (workspaceId?: string, kind?: MemoryKind) => {
+    const query = new URLSearchParams()
+    if (workspaceId) query.set('workspaceId', workspaceId)
+    if (kind) query.set('kind', kind)
+    const suffix = query.toString() ? `?${query}` : ''
+    return request<{ entries: MemoryEntryView[] }>(`/api/memory${suffix}`)
+  },
+
+  forgetMemory: (id: string) =>
+    request<{ ok: true }>(`/api/memory/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  clearMemory: (workspaceId?: string, kind?: MemoryKind) => {
+    const query = new URLSearchParams()
+    if (workspaceId) query.set('workspaceId', workspaceId)
+    if (kind) query.set('kind', kind)
+    const suffix = query.toString() ? `?${query}` : ''
+    return request<{ ok: true; removed: number }>(`/api/memory${suffix}`, { method: 'DELETE' })
+  },
 }

@@ -18,6 +18,8 @@ import {
 import { openSecure, readAll } from './egress.ts'
 import { createRunRegistry } from './runs.ts'
 import { executeRun } from './execute.ts'
+import { localMemory } from './memory.ts'
+import type { MemoryKind } from '../shared/protocol.ts'
 import { createMeetingRegistry, driveMeeting } from './meeting/index.ts'
 import { executeWorkflow } from './workflow.ts'
 import { openAICompatClient } from './model.ts'
@@ -163,6 +165,30 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       protocol: PROTOCOL_VERSION,
       uptime: Math.round(process.uptime()),
     })
+    return
+  }
+
+  /* 记忆：只读 + 删除，不做自动改写。写错了比没有更糟 */
+  if (method === 'GET' && path === '/api/memory') {
+    const kind = (url.searchParams.get('kind') ?? undefined) as MemoryKind | undefined
+    const workspaceId = url.searchParams.get('workspaceId') ?? undefined
+    const entries = await localMemory.list(kind, workspaceId)
+    send(res, 200, { entries } as unknown as Json)
+    return
+  }
+
+  if (method === 'DELETE' && path === '/api/memory') {
+    const kind = (url.searchParams.get('kind') ?? undefined) as MemoryKind | undefined
+    const workspaceId = url.searchParams.get('workspaceId') ?? undefined
+    const removed = await localMemory.clear(kind, workspaceId)
+    send(res, 200, { ok: true, removed })
+    return
+  }
+
+  const memoryMatch = /^\/api\/memory\/([^/]+)$/.exec(path)
+  if (memoryMatch && method === 'DELETE') {
+    const removed = await localMemory.forget(decodeURIComponent(memoryMatch[1]))
+    send(res, removed ? 200 : 404, removed ? { ok: true } : { error: '这条记忆不存在' })
     return
   }
 
