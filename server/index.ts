@@ -19,10 +19,11 @@ import { openSecure, readAll } from './egress.ts'
 import { createRunRegistry } from './runs.ts'
 import { executeRun } from './execute.ts'
 import { createMeetingRegistry, driveMeeting } from './meeting/index.ts'
+import { executeWorkflow } from './workflow.ts'
 import { openAICompatClient } from './model.ts'
 import { loadMcpTools } from './mcp.ts'
 import { registerTools } from './tools/index.ts'
-import type { MeetingRequest, RunRequest } from '../shared/protocol.ts'
+import type { MeetingRequest, RunRequest, WorkflowRequest } from '../shared/protocol.ts'
 
 /**
  * 本地服务：只监听 127.0.0.1，只接受本机来源。
@@ -338,6 +339,44 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     const runId = body.runId || randomUUID()
     registry.create(runId)
     void executeRun(registry, runId, body, provider, apiKey).finally(() => registry.prune())
+    send(res, 202, { runId })
+    return
+  }
+
+  if (method === 'POST' && path === '/api/workflows') {
+    const body = (await readBody(req, 1024 * 1024)) as unknown as WorkflowRequest
+    if (body.protocol !== PROTOCOL_VERSION) {
+      fail(res, 400, `协议版本不匹配：${String(body.protocol)}`)
+      return
+    }
+    if (!body.goal?.trim()) {
+      fail(res, 400, 'goal 不能为空')
+      return
+    }
+    if (!Array.isArray(body.blocks) || !body.blocks.length) {
+      fail(res, 400, '画布是空的')
+      return
+    }
+
+    const provider = getProvider(body.providerId)
+    if (!provider) {
+      fail(res, 400, `未知 provider：${String(body.providerId)}`)
+      return
+    }
+    if (!provider.models.includes(body.model)) {
+      fail(res, 400, `模型 ${String(body.model)} 不属于 ${provider.id}`)
+      return
+    }
+    const apiKey = resolveKey(provider.id)
+    if (!apiKey) {
+      fail(res, 400, '还没有配置密钥')
+      return
+    }
+
+    const runId = body.runId || randomUUID()
+    registry.create(runId)
+    void executeWorkflow(registry, runId, body, provider, apiKey, openAICompatClient)
+      .finally(() => registry.prune())
     send(res, 202, { runId })
     return
   }

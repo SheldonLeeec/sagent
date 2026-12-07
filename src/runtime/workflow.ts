@@ -1,0 +1,72 @@
+import type { SseFrame, WorkflowRequest } from '../../shared/protocol'
+import { readSseFrames } from './transport'
+
+/**
+ * 工作流客户端。和对话共用同一套 SSE 解析 ——
+ * 工作流的一次执行就是一个 run，事件按 `taskId`（`节点@轮次`）区分。
+ */
+export type WorkflowClient = {
+  start(request: WorkflowRequest): Promise<{ runId: string }>
+  events(runId: string, from: number, signal: AbortSignal): AsyncIterable<SseFrame>
+  cancel(runId: string): Promise<void>
+}
+
+const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
+  if (signal.aborted) {
+    reject(new Error('aborted'))
+    return
+  }
+  const timer = setTimeout(() => {
+    signal.removeEventListener('abort', onAbort)
+    resolve()
+  }, ms)
+  const onAbort = () => {
+    clearTimeout(timer)
+    reject(new Error('aborted'))
+  }
+  signal.addEventListener('abort', onAbort, { once: true })
+})
+
+export function createWorkflowClient(base = ''): WorkflowClient {
+  return {
+    async start(request) {
+      const response = await fetch(`${base}/api/workflows`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(request),
+      })
+      const text = await response.text()
+      const body = text ? (JSON.parse(text) as Record<string, unknown>) : {}
+      if (!response.ok) throw new Error(typeof body.error === 'string' ? body.error : `HTTP ${response.status}`)
+      return { runId: String(body.runId) }
+    },
+
+    async *events(runId, from, signal) {
+      let cursor = from
+      let attempt = 0
+
+      while (!signal.aborted) {
+        try {
+          for await (const frame of readSseFrames(
+            `${base}/api/runs/${encodeURIComponent(runId)}/events?from=${cursor}`,
+            signal,
+          )) {
+            cursor = Math.max(cursor, frame.event.seq)
+            attempt = 0
+            yield frame
+          }
+          return
+        } catch (error) {
+          if (signal.aborted) return
+          attempt += 1
+          if (attempt > 3) throw error
+          await sleep(300 * attempt, signal)
+        }
+      }
+    },
+
+    async cancel(runId) {
+      await fetch(`${base}/api/runs/${encodeURIComponent(runId)}/cancel`, { method: 'POST' }).catch(() => {})
+    },
+  }
+}

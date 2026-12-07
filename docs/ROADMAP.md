@@ -197,6 +197,11 @@ process.env.DEEPSEEK_API_KEY  >  config.json 里的 key  >  未配置
 
 ## 3. 阶段三：工作流
 
+> 状态：**执行链路已完成**（2026-12-07）。`shared/flow.ts`（`validateFlow` + `planFlow`，两端共用）、
+> `server/workflow.ts`（按波次执行 + 汇聚 + 回环）、`src/runtime/workflow.ts` + `workflowState.ts`（客户端与投影）。
+> 断言 17 条：`tests/flow-validate.test.mjs`（11）+ `tests/workflow.test.mjs`（6）。
+> 待办：断点续跑（checkpoint 落盘）、调用栈的层级缩进。
+
 - **画布 → 任务树**：`FlowBlock` 映射成 `TaskSpec`，两种关系要分开（详见 `ORCHESTRATION.md` 6.1）：
   - **派发归属** `parentId`（唯一）：往左的返回边指向谁，谁就是父；普通出边的父是当前节点。
   - **执行依赖** `dependsOn`（可多条）：普通入边。多入边汇聚时 `parentId` 是共同的那个派发者，节点只跑一次。

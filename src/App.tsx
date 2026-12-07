@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Folder, Panel } from './icons'
 import { Rail } from './Rail'
 import { ChatView } from './ChatView'
@@ -6,6 +6,9 @@ import { RolePalette } from './RolePalette'
 import { MeetingLog, MeetingView } from './MeetingView'
 import { useMeeting } from './hooks/useMeeting'
 import { useFlow } from './hooks/useFlow'
+import { createWorkflowClient } from './runtime/workflow'
+import { applyWorkflowEvent } from './runtime/workflowState'
+import { PROTOCOL_VERSION } from '../shared/protocol'
 import { FlowView } from './FlowView'
 import { Composer } from './Composer'
 import { SettingsView } from './SettingsView'
@@ -46,6 +49,8 @@ const boot = store.loadSync?.() ?? {}
 const transport = createHttpTransport()
 /* 想看演示回放就 `VITE_ADAPTER=mock npm run dev`，默认走真模型 */
 const runs = createRunStore(import.meta.env.VITE_ADAPTER === 'mock' ? createMockAdapter() : createHttpAdapter(transport))
+/* 工作流：一次执行就是一个 run，事件走同一条 SSE */
+const workflowClient = createWorkflowClient()
 
 /** 上次关窗/刷新时正在跑的回复：定时器已经没了，恢复成「已停止」，否则会永久占着输入区。 */
 function reviveWorkspaces(list: Workspace[]): Workspace[] {
@@ -332,6 +337,83 @@ export function App() {
     runs.stop(current.id)
   }
 
+  /* ───────────────────────── 工作流 ───────────────────────── */
+
+  const workflowAbort = useRef<AbortController | null>(null)
+  const workflowRunId = useRef('')
+  useEffect(() => () => workflowAbort.current?.abort(), [])
+
+  const startWorkflow = (goal: string) => {
+    if (!goal.trim() || flow.running) return
+    const runId = `wf-${Date.now().toString(36)}-${Math.floor(Math.random() * 1000)}`
+    const provider = providerList[0]
+
+    updateFlow((current) => ({
+      ...current,
+      running: true,
+      activeIds: [],
+      doneIds: [],
+      log: [],
+      outputs: {},
+      progress: '准备执行',
+    }))
+
+    void workflowClient
+      .start({
+        protocol: PROTOCOL_VERSION,
+        runId,
+        workspaceId: wsId,
+        workflowId: wsId,
+        goal: goal.trim(),
+        blocks: flow.blocks.map((block) => ({
+          id: block.id,
+          kind: block.kind,
+          roleId: block.roleId,
+          label: block.label,
+        })),
+        edges: flow.edges.map((edge) => ({ from: edge.from, to: edge.to, loop: edge.loop })),
+        startId: flow.startId,
+        rounds: 2,
+        roles: roleList.map((item) => ({ id: item.id, name: item.name, brief: item.description })),
+        providerId: provider?.id ?? 'deepseek',
+        model: provider?.defaultModel ?? role.model,
+        workspaceDir: workspace.directory,
+        fullAccess: workspace.fullAccess,
+      })
+      .then(({ runId: started }) => {
+        workflowRunId.current = started
+        workflowAbort.current?.abort()
+        const controller = new AbortController()
+        workflowAbort.current = controller
+        void (async () => {
+          try {
+            for await (const frame of workflowClient.events(started, 0, controller.signal)) {
+              if (frame.kind !== 'run') continue
+              const { seq: _seq, ts: _ts, runId: _run, ...event } = frame.event
+              updateFlow((current) => applyWorkflowEvent(current, event))
+            }
+          } catch (error) {
+            if (controller.signal.aborted) return
+            const message = error instanceof Error ? error.message : String(error)
+            updateFlow((current) => ({ ...current, running: false, activeIds: [], progress: `连接中断：${message}` }))
+          }
+        })()
+      })
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error)
+        updateFlow((current) => ({ ...current, running: false, progress: `启动失败：${message}` }))
+      })
+  }
+
+  const stopWorkflow = () => {
+    /* 取消走 run 的接口：工作流的一次执行就是一个 run */
+    if (workflowRunId.current) {
+      void fetch(`/api/runs/${encodeURIComponent(workflowRunId.current)}/cancel`, { method: 'POST' }).catch(() => {})
+    }
+    workflowAbort.current?.abort()
+    updateFlow((current) => ({ ...current, running: false, activeIds: [], progress: '已停止' }))
+  }
+
   const regenerate = (entryId: string) => {
     if (running) return
     const index = conversation.entries.findIndex((entry) => entry.id === entryId)
@@ -373,6 +455,11 @@ export function App() {
       if (!meeting.asking) return
       setDraft('')
       answerMeeting(body)
+      return
+    }
+    if (mode === 'flow') {
+      setDraft('')
+      startWorkflow(body)
       return
     }
     if (mode !== 'chat') return
@@ -496,7 +583,9 @@ export function App() {
               {mode === 'flow' && (
                 <FlowView state={flow} onChange={updateFlow} roles={roleList}
                   canUndo={canUndo()} onUndo={undoFlow}
-                  onOpenLibrary={() => setInspector(true)} />
+                  onOpenLibrary={() => setInspector(true)}
+                  onRun={() => startWorkflow(draft || '按画布结构执行')}
+                  onStop={stopWorkflow} />
               )}
             </div>
             {!providerReady && mode === 'chat' && (
@@ -515,7 +604,7 @@ export function App() {
               running={mode === 'chat' && running}
               focusSignal={composerFocus}
               sendHint={
-                mode === 'flow' ? '工作流用上方的「启动」和模板，输入区不参与'
+                mode === 'flow' ? (flow.running ? '工作流正在执行，等它跑完或点停止' : undefined)
                   : mode !== 'meeting' ? undefined
                     : meeting.asking ? undefined
                       : meeting.result || meeting.error ? '会议已结束，点「重置」再开一场'

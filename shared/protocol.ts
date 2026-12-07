@@ -75,6 +75,45 @@ export type JsonPatch = { op: 'add' | 'remove' | 'replace'; path: string; value?
 
 /* ────────────────────────── 会议室 ────────────────────────── */
 
+/* ────────────────────────── 工作流 ────────────────────────── */
+
+export type WorkflowSeat = { id: string; name: string; brief?: string }
+
+/**
+ * 一次工作流执行。画布是图，执行是按波次线性推进：
+ * 同一波次的节点并行，汇聚节点等齐上游，回环边把结果交回上游开下一轮。
+ */
+export type WorkflowRequest = {
+  protocol: number
+  runId: string
+  workspaceId: string
+  workflowId: string
+  /** 用户给整个工作流的目标，每个节点都看得到 */
+  goal: string
+  blocks: { id: string; kind: string; roleId?: string; label: string }[]
+  edges: { from: string; to: string; loop?: boolean }[]
+  startId: string | null
+  /** 回环最多跑几轮 */
+  rounds: number
+  /** 角色表：服务端据此拼职责，不依赖客户端的角色数据 */
+  roles: WorkflowSeat[]
+  providerId: string
+  model: string
+  workspaceDir: string
+  fullAccess: boolean
+  budget?: Partial<Budget>
+}
+
+/** 单个节点跑完的产出，界面按节点显示 */
+export type NodeOutcome = {
+  nodeId: string
+  round: number
+  status: 'done' | 'failed' | 'skipped'
+  summary: string
+  tokens: number
+  ms: number
+}
+
 export type MeetingStatus = 'pending' | 'running' | 'waiting_input' | 'concluded' | 'cancelled' | 'failed'
 
 /**

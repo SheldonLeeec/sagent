@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { groupByWave, planFlow } from './flowEngine'
-import { Check, Copy, Flag, Link, Play, Plus, Stop, Trash } from './icons'
+import { Markdown } from './MarkdownView'
+import { validateFlow } from '../shared/flow'
+import type { FlowIssue } from '../shared/flow'
+import { Check, Chevron, Copy, Flag, Link, Play, Plus, Stop, Trash } from './icons'
 import { RoleAvatar } from './RoleAvatar'
 import { ContextMenu } from './ContextMenu'
 import type { MenuItem } from './ContextMenu'
@@ -9,7 +11,17 @@ import type { Role } from './data'
 export type BlockKind = 'input' | 'agent' | 'review' | 'gate' | 'output'
 export type FlowBlock = { id: string; kind: BlockKind; roleId?: string; label: string; x: number; y: number }
 export type FlowEdge = { id: string; from: string; to: string; loop?: boolean }
-export type FlowLogEntry = { key: string; text: string; kind: BlockKind }
+export type FlowLogEntry = {
+  key: string
+  text: string
+  kind: BlockKind
+  /** 第几轮（回环时 >1） */
+  round?: number
+  /** 完整产出，点开才看 */
+  full?: string
+  /** 节点 id，用来在画布上高亮 */
+  nodeId?: string
+}
 export type FlowState = {
   blocks: FlowBlock[]
   edges: FlowEdge[]
@@ -22,6 +34,8 @@ export type FlowState = {
   startId: string | null
   log: FlowLogEntry[]
   progress: string
+  /** 节点产出，按 `节点@轮次` 存；画布上点节点可以看 */
+  outputs: Record<string, string>
 }
 
 export const blockWidth = 186
@@ -37,7 +51,7 @@ const kindMeta: Record<BlockKind, { label: string; color: string }> = {
 
 export const initialFlow: FlowState = {
   blocks: [], edges: [], zoom: 1, panX: 0, panY: 0,
-  running: false, activeIds: [], doneIds: [], startId: null, log: [], progress: '',
+  running: false, activeIds: [], doneIds: [], startId: null, log: [], progress: '', outputs: {},
 }
 
 let seq = 0
@@ -102,21 +116,39 @@ function templates(roles: Role[]): Record<string, Template> {
   }
 }
 
-export function FlowView({ state, onChange, roles, canUndo, onUndo, onOpenLibrary }: {
+/** 一条执行记录：默认一行摘要，点开看这个节点的完整产出 */
+function FlowLogRow({ entry }: { entry: FlowLogEntry }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className={open ? 'flow-log-row open' : 'flow-log-row'}>
+      <button className="flow-log-head" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+        <Chevron size={11} className="chev" />
+        <span className="flow-log-name">{entry.text.split('：')[0]}</span>
+        {entry.round && entry.round > 1 && <em className="flow-log-round">第 {entry.round} 轮</em>}
+        <span className="flow-log-brief">{entry.text.split('：').slice(1).join('：')}</span>
+      </button>
+      {open && <div className="flow-log-full"><Markdown text={entry.full ?? ''} /></div>}
+    </div>
+  )
+}
+
+export function FlowView({ state, onChange, roles, canUndo, onUndo, onOpenLibrary, onRun, onStop }: {
   state: FlowState
   onChange: (next: FlowState | ((current: FlowState) => FlowState)) => void
   roles: Role[]
   canUndo: boolean
   onUndo: () => void
   onOpenLibrary: () => void
+  /** 结构校验通过后交给外部起跑：组件不直接发请求，好测也好换传输 */
+  onRun: (issues: FlowIssue[]) => void
+  /** 停止：取消服务端那次 run */
+  onStop: () => void
 }) {
   const canvas = useRef<HTMLDivElement>(null)
   const [pending, setPending] = useState<string | null>(null)
   const [drag, setDrag] = useState<{ id: string; dx: number; dy: number; moved: boolean } | null>(null)
   const [pan, setPan] = useState<{ sx: number; sy: number; px: number; py: number } | null>(null)
   const [menu, setMenu] = useState<{ x: number; y: number; block: FlowBlock } | null>(null)
-  const timers = useRef<number[]>([])
-  const token = useRef(0)
 
   const roleOf = (id?: string) => roles.find((role) => role.id === id)
 
@@ -197,15 +229,7 @@ export function FlowView({ state, onChange, roles, canUndo, onUndo, onOpenLibrar
     }
   }, [])
 
-  /* 切走模式时把播放停下来：定时器会随组件卸载消失，状态必须一起归位 */
-  useEffect(() => () => {
-    token.current += 1
-    timers.current.forEach((timer) => window.clearTimeout(timer))
-    timers.current = []
-    onChange((item) => item.running
-      ? { ...item, running: false, activeIds: [], progress: '已离开画布，运行已停止' }
-      : item)
-  }, [])
+  /* 切走模式只是离开视图：服务端还在跑，回来能接着看，所以不停 run */
 
   useEffect(() => {
     if (!pending) return
@@ -271,78 +295,21 @@ export function FlowView({ state, onChange, roles, canUndo, onUndo, onOpenLibrar
     onChange({ ...initialFlow, ...placement, blocks, edges, startId: blocks[0].id })
   }
 
-  const clearTimers = () => {
-    timers.current.forEach((timer) => window.clearTimeout(timer))
-    timers.current = []
-  }
-
-  const sleep = (ms: number) => new Promise<void>((resolve) => {
-    const timer = window.setTimeout(resolve, ms)
-    timers.current.push(timer)
-  })
-
   /**
-   * 运行：先由 flowEngine 算出「按波次排好的执行计划」，再照计划播放。
-   * 计划是纯函数，语义（等齐所有入边、多条出边并行、返回边不当作下一步）在 tests/flow-engine.test.mjs 里有断言。
-   * 这里只跑「一遍路径」做结构预览：真正的逐级回传由 docs/ORCHESTRATION.md 的调度器负责。
+   * 启动：把画布交给服务端跑，状态全部由事件驱动。
+   *
+   * 这里不再自己按波次播放 —— 之前那是「结构预览」，看起来像在执行，
+   * 实际上一个模型都没调。现在「启动」是真的执行。
    */
   const run = () => {
     if (!state.blocks.length || state.running) return
-    clearTimers()
-    const current = ++token.current
-    const alive = () => token.current === current
-    const byId = new Map(state.blocks.map((block) => [block.id, block]))
-    // 单次路径预览：回传/派发由调度器实现，画布不假装自己会循环
-    const rounds = 1
-    const pace = 900
-    const steps = planFlow(state.blocks, state.edges, rounds, state.startId ?? state.blocks[0].id)
-    if (!steps.length) {
-      onChange((item) => ({ ...item, progress: '没有可执行的路径，检查起点和连线' }))
+    const check = validateFlow(state.blocks, state.edges, state.startId)
+    if (!check.ok) {
+      const first = check.issues.find((issue) => issue.level === 'error')
+      onChange((item) => ({ ...item, progress: `画布有问题：${first?.message ?? '结构不合法'}` }))
       return
     }
-    const waves = groupByWave(steps)
-
-    const detail = (id: string) => {
-      const block = byId.get(id)
-      const role = block?.roleId ? roleOf(block.roleId)?.name : undefined
-      const suffix = block?.kind === 'review' ? ' · 给出结论' : block?.kind === 'gate' ? ' · 等齐入边' : role ? ` · ${role}` : ''
-      return `${block?.label ?? id}${suffix}`
-    }
-
-    onChange((item) => ({ ...item, running: true, activeIds: [], doneIds: [], log: [], progress: '准备执行 · 预览一次路径' }))
-
-    const play = async () => {
-      for (const wave of waves) {
-        if (!alive()) return
-        const ids = wave.map((step) => step.id)
-        onChange((item) => ({
-          ...item,
-          activeIds: ids,
-          progress: wave.map((step) => detail(step.id)).join(' / '),
-          log: [
-            ...item.log,
-            ...wave.map((step, index) => ({
-              key: `${step.id}-${item.log.length + index}`,
-              text: detail(step.id),
-              kind: byId.get(step.id)?.kind ?? 'agent' as BlockKind,
-            })),
-          ],
-        }))
-        await sleep(pace)
-        if (!alive()) return
-        onChange((item) => ({ ...item, activeIds: [], doneIds: [...new Set([...item.doneIds, ...ids])] }))
-      }
-      if (!alive()) return
-      clearTimers()
-      onChange((item) => ({ ...item, running: false, activeIds: [], progress: '预览完成' }))
-    }
-    void play()
-  }
-
-  const stop = () => {
-    token.current += 1
-    clearTimers()
-    onChange((item) => ({ ...item, running: false, activeIds: [], progress: '已手动停止' }))
+    onRun(check.issues)
   }
 
   const path = (from: FlowBlock, to: FlowBlock, loop?: boolean) => {
@@ -381,7 +348,7 @@ export function FlowView({ state, onChange, roles, canUndo, onUndo, onOpenLibrar
     <div className="flow-shell">
       <div className="flow-toolbar">
         <button className="primary" onClick={run} disabled={state.running || !state.blocks.length}><Play size={13} />启动</button>
-        <button onClick={stop} disabled={!state.running}><Stop size={12} />停止</button>
+        <button onClick={onStop} disabled={!state.running}><Stop size={12} />停止</button>
         <button onClick={onUndo} disabled={!canUndo || state.running} title="撤销上一步（Ctrl/Cmd + Z）">撤销</button>
         <span className="flow-count">{state.blocks.length} 个积木 · {state.edges.length} 条连线</span>
         <div className="flow-zoom">
@@ -528,7 +495,9 @@ export function FlowView({ state, onChange, roles, canUndo, onUndo, onOpenLibrar
       <div className="flow-log">
         {state.log.length
           ? state.log.map((entry) => (
-            <span key={entry.key} className={`log-chip ${entry.kind}`}>{entry.text}</span>
+            entry.full
+              ? <FlowLogRow key={entry.key} entry={entry} />
+              : <span key={entry.key} className={`log-chip ${entry.kind}`}>{entry.text}</span>
           ))
           : <span className="muted">运行后这里显示每一步的进度。</span>}
       </div>

@@ -1,0 +1,87 @@
+import type { RunEvent } from '../../shared/contracts'
+import type { FlowState } from '../FlowView'
+
+/**
+ * 工作流事件 → 画布状态。
+ *
+ * 节点用 `节点@轮次` 标识，但画布上的积木只认节点 id ——
+ * 同一个积木的第二轮要重新点亮，而不是当成另一块。
+ */
+export function applyWorkflowEvent(state: FlowState, event: RunEvent): FlowState {
+  switch (event.type) {
+    case 'task.started': {
+      /* depth 0 是整条工作流，只有 depth 1 才是画布上的节点 */
+      if (event.depth !== 1) return { ...state, running: true }
+      const nodeId = nodeOf(event.taskId)
+      return {
+        ...state,
+        running: true,
+        activeIds: [...new Set([...state.activeIds, nodeId])],
+        doneIds: state.doneIds.filter((id) => id !== nodeId),
+        progress: event.title,
+      }
+    }
+
+    case 'text.delta': {
+      const key = event.taskId
+      if (!key.includes('@')) return state
+      const previous = state.outputs[key] ?? ''
+      return { ...state, outputs: { ...state.outputs, [key]: previous + event.text } }
+    }
+
+    case 'task.returned': {
+      const nodeId = nodeOf(event.taskId)
+      return {
+        ...state,
+        activeIds: state.activeIds.filter((id) => id !== nodeId),
+        doneIds: [...new Set([...state.doneIds, nodeId])],
+        outputs: { ...state.outputs, [event.taskId]: event.result.summary },
+        log: [...state.log, {
+          key: `${event.taskId}-${state.log.length}`,
+          text: `${labelOf(state, event.taskId)}：${event.result.summary.slice(0, 80).replace(/\n/g, ' ')}`,
+          kind: 'agent',
+          round: Number(event.taskId.split('@')[1] ?? 1),
+          nodeId,
+          full: state.outputs[event.taskId] ?? event.result.summary,
+        }],
+      }
+    }
+
+    case 'task.blocked': {
+      const nodeId = nodeOf(event.taskId)
+      return {
+        ...state,
+        activeIds: state.activeIds.filter((id) => id !== nodeId),
+        progress: `等待你回答：${event.question.text}`,
+      }
+    }
+
+    case 'run.finished': {
+      const outcome = event.outcome
+      const progress = outcome.type === 'cancelled' ? '已停止'
+        : outcome.type === 'failed' ? `失败：${outcome.message}`
+          : '执行完成'
+      return {
+        ...state,
+        running: false,
+        activeIds: [],
+        progress,
+        log: outcome.type === 'success' && outcome.result.summary
+          ? [...state.log, { key: `final-${state.log.length}`, text: outcome.result.summary, kind: 'output' }]
+          : state.log,
+      }
+    }
+
+    default:
+      return state
+  }
+}
+
+const nodeOf = (taskId: string) => taskId.split('@')[0]
+
+/** `b-xxx@2` → 画布上那块积木的名字；找不到就退回 id */
+function labelOf(state: FlowState, taskId: string): string {
+  const [id, round] = taskId.split('@')
+  const label = state.blocks.find((block) => block.id === id)?.label ?? id
+  return round && Number(round) > 1 ? `${label}（第 ${round} 轮）` : label
+}
