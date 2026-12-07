@@ -1,7 +1,7 @@
 # 编排协议：递归派发与逐级回传
 
-> 状态：设计稿（2026-12-06）。第 3/4/5/10 节的类型已落到 `src/runtime/contracts.ts`（2026-12-07），
-> 调度器与真实模型尚未接入；`mock` 适配器只跑单节点，用来验证事件流与取消语义。
+> 状态：设计稿（2026-12-06，2026-12-07 修订）。类型定义在 `shared/contracts.ts`，线协议在 `shared/protocol.ts`；
+> 调度器与真实模型尚未接入，`mock` 适配器只跑单节点，用来验证事件流与取消语义。
 > 适用范围：对话模式里"一次任务"的全自动执行、工作流画布的运行时、会议室收敛后的执行阶段。
 
 ## 0. 一句话
@@ -14,13 +14,15 @@
     └ 派发 A（拆解）
        └ 派发 B（执行组）
           └ 执行 · 子任务 1   ← 干完不直接返回用户
-          ↑ 返回 A：还有任务吗？
+          ↑ 返回 B：验收 → 还有任务吗？
           └ 执行 · 子任务 2
-          ↑ 返回 A：清单空了
-       ↑ 返回根：这一层的结果 + 证据
-    ↑ 根确认：全部完成
+          ↑ 返回 B：验收 → 清单空了
+       ↑ 返回 A：这一层的结果 + 证据（A 再验收一次）
+    ↑ 返回根：全部完成 + 汇总证据
 用户 ← 最终结论
 ```
+
+注意每一层的箭头都指向**直接派发者**，不是更上层。`B` 的子任务只回 `B`；`B` 收齐后才回 `A`。
 
 三条硬约束：
 
@@ -68,6 +70,23 @@ accepted ──(清单空 && 是根)──> 交付用户
 | `rejected` | 验收方判定不合规 | 回给执行者，附具体不达标项 |
 
 **关键**：`done` 的判定必须对着 `doneCriteria` 逐条核，不允许"看起来做完了"。
+
+### 2.1 运行终态（run 级，不是 task 级）
+
+一个 run 结束时只有四种终态，三处（`RunOutcome` / 根 `TaskStatus` / 界面）必须一一对应：
+
+| 终态 | 触发 | `RunOutcome` | 根 `TaskStatus` | 界面 |
+| --- | --- | --- | --- | --- |
+| 正常交付 | 根节点验收通过 | `success` | `done` | 「已完成 Xs」+ 结论 |
+| 等待回答 | 某层 `blocked`，问题已落盘 | `interrupt` | `blocked`（根只汇总，不重判） | 提问卡 |
+| 用户取消 | 用户点停止 | `cancelled` | `cancelled` | 「已停止」+ 已完成步骤 |
+| 运行故障 | 不可恢复（上游 5xx、进程崩溃） | `failed` | `failed` | 错误提示 + 重试 |
+
+三条规则：
+
+- **取消也要发终态事件**。客户端收到 `cancelled` 才停止渲染；服务端发完终态后不再为该 run 产生新事件。否则重新订阅的客户端永远等不到收尾。
+- **`interrupt` 不是失败**：它把「等人」变成可恢复的持久状态，恢复走新 run（见 5.5）。
+- **预算耗尽不算故障**，按 `partial` 交付（见 5）。
 
 ## 3. 返回包契约
 
@@ -146,35 +165,80 @@ type Criterion =
 | --- | --- | --- |
 | `maxDepth` | 4 | 拒绝再拆，强制把当前层当叶子执行 |
 | `maxChildren` | 8 / 每个派发节点 | 拒绝继续派发，按已有结果回传 |
-| `maxTotalDispatches` | 64 / 顶层任务 | 中止整棵树，按失败上报 |
-| `maxWallClock` | 30 min（可配） | 中止，回传已完成的 partial |
-| `maxTokens` | 按套餐 | 中止，回传 partial |
-| **无进展检测** | 连续 3 次子任务没有新增 artifact / diff | 判定原地打转，回传并建议上报 |
+| `maxTotalDispatches` | 64 / 顶层任务 | 中止整棵树，回传 `partial`（已完成产物保留） |
+| `maxWallClock` | 30 min（可配） | 中止，回传已完成的 `partial` |
+| `maxTokens` | 按套餐 | 中止，回传 `partial` |
+| **无进展检测** | 连续 3 次子任务没有新增 artifact / diff | 判定原地打转，回传 `partial` 并建议上报 |
 
 补充规则：
 
+- **预算是顶层的一份，不是每层一份**：重试、改派、恢复都从同一个顶层预算里扣，不允许因为「换了个子任务」就重置额度。
 - **子任务必须严格更小**：可度量（涉及文件数、用例数、字数、页面数）。拆完不比父任务小的，拒绝下发。
 - **重复任务检测**：`hash(goal + inputs)` 相同的任务 24h 内不重复派发，直接复用结果。
 - `maxDepth` 到了还拆不动的任务，标记为 `blocked`，交给用户，不要硬猜。
 
 ## 5.5 恢复与重跑纪律
 
-从 LangGraph 的 `interrupt()` 与 Temporal 的确定性重放里抄来的三条，必须写进调度器：
+### 三条纪律（重放正确性）
+
+从 LangGraph 的 `interrupt()` 与 Temporal 的确定性重放里抄来的：
 
 1. **编排逻辑必须确定性**：dispatcher 内部不许直接 `Date.now()`、取随机数、发网络请求。时间和随机数由调度器注入，否则重放路径不一致。
 2. **副作用幂等**：写文件、发请求这类动作，要么放在 interrupt 之后，要么带幂等键（`hash(taskId + 目标 + 内容)`）。
 3. **恢复会重跑**：从检查点恢复时，被中断的那一步会从头执行一遍，它之前的代码会再跑一次。所以「先写文件、再等人确认」这种顺序必须反过来 —— 否则用户点两次确认就写两次。
 
+### 中断前必须落盘的东西
+
+发出 `interrupt` 终态**之前**，这一层要写进检查点；缺一项就不许发：
+
+| 项 | 为什么必须存 |
+| --- | --- |
+| 问题本身（选项、是否允许自由输入） | 恢复时直接复用，不重新问模型 |
+| 待继续的步骤（第几项、第几轮） | 否则回来会从第一项重跑 |
+| 任务清单（`planChildren` 的产出） | 模型再生成一次可能给出不同清单，已做的工作就对不上了 |
+| 已验收的记录（`taskId → TaskResult`） | 避免重复验收，也避免重复计费 |
+| 剩余预算 | 否则恢复后预算被重置 |
+| 已产生的模型决策 | 恢复时读记录，不重新决策 |
+
+### 恢复契约
+
+- 新 run 必须显式引用被中断的 run：`RunRequest.resumeOf = <interruptedRunId>`。没有这个字段，服务端拒绝 `resume`。
+- 回答**原子消费**：`interruptId` 一次性有效，用掉即失效。用户重复提交同一个回答，只继续一次，第二次返回 409 或原结果，绝不产生第二个 run。
+- 恢复时先读检查点里的模型决策，**不重新调模型拆解**；只有决策缺失时才重新规划，并在事件流里标明「重新规划」。
+- 外部动作（写文件、发请求、提交）用**稳定操作 ID**：执行前写一条 intent 记录，执行后写 outcome。恢复时先按 ID 查结果：
+  - 查到成功 → 当作已完成，不重跑；
+  - 查到失败 → 按失败处理；
+  - **查不到（既没成功也没失败）→ 停下来问人**，不盲目重试。这是唯一能避免「重复扣款」的做法。
+
 ## 6. 并发与汇聚
+
+### 6.1 派发归属 ≠ 执行依赖
+
+这两个关系必须分开，否则多入边的节点会说不清「谁验收、跑几次、结果给谁」：
+
+| 关系 | 字段 | 语义 | 基数 |
+| --- | --- | --- | --- |
+| 派发归属 | `TaskSpec.parentId` | 谁派发它、谁验收它、结果交给谁 | **唯一** |
+| 执行依赖 | `TaskSpec.dependsOn` | 开工前需要哪些上游产物 | 可多条 |
+
+画布上一个节点有多条入边时：`dependsOn` 是那些入边，`parentId` 仍是**共同的派发者**。它只跑一次，产出一份结果，交给 `parentId`。
+
+**首版限制（写死，不让实现自己猜）**：
+
+- 只支持「同一父节点下的 `all` 汇聚」——所有入边来自同一个派发者，全成才算过。
+- `any` / `majority` 暂不做：它们会引入「部分子任务白跑」的成本问题，等有真实需求再开。
+- 跨父节点的汇聚直接判为非法结构，画布启动前就报错，不要跑到一半才发现。
+
+### 6.2 并发规则
 
 一个派发者可以同时派出多个子任务（画布上的多条出边）：
 
-- **join 语义**：默认 `all`（全成才算过），可选 `majority` / `any`。
-- **部分失败**：默认"失败即回传"，可选"其余跑完再一起回传"，避免一个子任务失败就丢掉其它已完成的工作。
+- **join 语义**：默认 `all`（全成才算过）。
+- **部分失败**：默认**等齐再回传**——一个子任务失败不立刻丢弃其它已完成的，由父节点统一决定重试还是降级；`fail-fast` 作为可选。
 - **取消传播**：父任务被取消 / 超预算时，向下递归取消所有 `running` 的子任务；已经在跑的外部副作用（提交、发布）不自动回滚，只标记 `needs-review`。
 - **写冲突**：多个子任务同时写同一个文件时，由黑板加乐观锁（`hash` 比对），冲突方重跑，不允许静默覆盖。
 
-汇聚节点（`汇聚`）在运行时就是 join 点：等齐入边 → 检查每条返回包的 `status` → 按 join 语义决定 `done` 还是 `partial`。
+汇聚节点（`汇聚`）在运行时就是 join 点：等齐入边 → 对每条返回包跑一遍 `judge`（**不是看 `status` 自述**）→ 按 join 语义决定 `done` 还是 `partial`。
 
 ## 7. 上下文与黑板
 
@@ -222,44 +286,76 @@ async function runTask(spec: TaskSpec, ctx: RunContext): Promise<TaskResult>
 
 // 派发节点：自己有一个清单，逐个派、逐个验
 async function runDispatcher(spec: TaskSpec, ctx: RunContext): Promise<TaskResult> {
-  const results: TaskResult[] = []
-  for (const child of await planChildren(spec, ctx)) {      // 拆解由模型产出，但受预算约束
-    const result = await runTask(child, ctx.child(child.id))
-    if (result.status === 'blocked') return { ...block(spec, result), artifacts: results.flatMap(r => r.artifacts) }
-    if (result.status !== 'done') {
-      const retry = await retryOrResplit(child, result, ctx) // 重试 / 缩小 / 改派
-      if (!retry) return mergeFailure(spec, results, result)
-      results.push(retry)
-    } else {
-      results.push(result)
+  const accepted: TaskResult[] = []
+
+  for (const child of await planChildren(spec, ctx)) {   // 拆解由模型产出，但受预算约束
+    let submitted = await runTask(child, ctx.child(child.id))
+
+    // 验收最多两轮：原始提交 + 一次重试/缩小/改派
+    for (let attempt = 0; ; attempt++) {
+      // 1) 结构校验 + 逐条核 doneCriteria + 检查 evidence
+      //    只看 criteria / evidence，不看 submitted.status 的自述
+      const verdict = judge(child, submitted)
+
+      if (verdict.kind === 'accept') break
+
+      // 2) 要人：先把问题与进度落盘，再返回中断终态
+      if (verdict.kind === 'blocked') {
+        await checkpoint(spec, accepted, { waitingOn: child.id, question: verdict.question })
+        return block(spec, verdict.question, accepted)
+      }
+
+      // 3) 不合格：重试一次；重试结果同样要过 judge，不能直接收录
+      if (attempt >= 1) return mergeFailure(spec, accepted, submitted, verdict)
+      submitted = await retryOrResplit(child, submitted, verdict, ctx)
     }
-    await checkpoint(spec, results)                          // 每完成一项就落盘，可断点续跑
+
+    accepted.push(submitted)
+    await checkpoint(spec, accepted)                     // 每验收通过一项就落盘
   }
-  return packUp(spec, results)                               // 清单空了 → 打包向上返回
+
+  return packUp(spec, accepted)                          // 清单空了 → 打包向上返回
 }
 ```
 
-事件流（推给界面的最小集）：
+四个关键点：
 
-```ts
-type RunEvent =
-  | { type: 'task.started'; taskId: string; depth: number; title: string }
-  | { type: 'tool.call'; taskId: string; tool: string; target?: string }
-  | { type: 'task.note'; taskId: string; text: string }        // 白字
-  | { type: 'task.returned'; taskId: string; result: TaskResult }
-  | { type: 'task.blocked'; taskId: string; question: Question }
-  | { type: 'run.finished'; root: TaskResult }
-```
+- `judge` 是必经关卡。`submitted.status === 'done'` **不构成通过理由**；没有 evidence 的 `done` 直接 `reject`。
+- 重试结果走同一套 `judge`，避免「重试后仍不合格却被收录」—— 这是原伪代码最严重的漏洞。
+- `blocked` 先 `checkpoint` 再返回，否则恢复时不知道卡在哪一项、预算还剩多少。
+- 只有 `accepted` 参与打包；`submitted` 原始提交另存一份，便于事后对比「执行者说的」和「父节点认的」。
+
+事件类型以 `shared/contracts.ts` 的 `RunEvent` 为准（信封、`tool.call` 与 `tool.result` 分离、`context.compacted`、`run.finished` 带 `RunOutcome`）。这里不再复制一份，避免两处漂移。
 
 ## 11. 验收清单（实现时逐条勾）
 
+### 核心场景（一个用例验完最有辨识度的行为）
+
+- [ ] 叶子提交 `done` 但证据不合格 → **直属父节点拒收** → 重试后叶子提出 `blocked` → 服务重启 → 用户重复提交同一回答，**只继续一次** → 合格结果由直属父节点验收后逐级回到根。
+
+这一条同时覆盖：父节点验收、拒收后重试、中断落盘、回答原子消费、逐级回传。**先写它，再写别的。**
+
+### 编排正确性
+
 - [ ] 任一任务树都能在 `maxTotalDispatches` 内终止（随机图 fuzz 测试）
 - [ ] 每个 `done` 都有 `criteria` 全覆盖 + 至少一条 evidence
-- [ ] 断点续跑：进程重启后能从最后一个 `checkpoint` 继续
-- [ ] 幂等：同一 `hash(task)` 重复派发只执行一次
-- [ ] 取消传播：根任务取消后 5s 内所有子任务进入 `cancelled`
+- [ ] 重试结果同样过 `judge`：重试后仍不合格的，不进 `accepted`
 - [ ] 返回包 schema 校验失败时打回，而不是当成功
 - [ ] 画布能把"返回上级"渲染成调用栈，而不是循环动画
+
+### 恢复
+
+- [ ] 中断前落盘六项齐全（问题 / 步骤 / 清单 / 已验收 / 剩余预算 / 模型决策）
+- [ ] 断点续跑：进程重启后能从最后一个 `checkpoint` 继续
+- [ ] 幂等：同一 `hash(task)` 重复派发只执行一次
+- [ ] 外部动作：intent 已写、outcome 未写时，恢复后停下来问人，而不是重试
+- [ ] 取消传播：根任务取消后 5s 内所有子任务进入 `cancelled`
+
+### 事件与界面
+
+- [ ] 四种终态在界面上可区分：已完成 / 等回答 / 已停止 / 失败
+- [ ] 取消后收到 `cancelled` 终态，且此后不再有新事件
+- [ ] 断线 30s 后用 `from=<seq>` 续订，不重不漏
 
 ## 12. 开放问题
 

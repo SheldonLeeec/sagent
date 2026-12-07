@@ -94,6 +94,10 @@ process.env.DEEPSEEK_API_KEY  >  config.json 里的 key  >  未配置
 
 - 密钥永不出现在：`/api/providers` 响应、SSE 事件、日志、错误信息、`dist/` 产物。
 - 所有出站错误在落日志前做一次 scrub：`sk-[A-Za-z0-9]{16,}` → `sk-***`（抄 OpenHands 的「持久化前擦除密钥」）。
+- **地址变更的信任边界**：既然 `PUT /api/providers/:id` 能改 `url`，服务端又拿着密钥去请求它，就必须有三道闸 ——
+  1. 只允许 `https`；
+  2. 解析后拒绝私网 / 回环 / 链路本地地址，禁止跨主机重定向；
+  3. **密钥与 host 绑定**：改了 host，旧密钥自动失效，必须重新填写。否则等于「改个地址就把密钥发到我控制的服务器」。
 - `PUT secret` 只接受来自 `127.0.0.1` 的请求；线上阶段由鉴权中间件接管。
 - 前端不把密钥写进 localStorage、不放进任何全局状态。
 
@@ -185,7 +189,10 @@ process.env.DEEPSEEK_API_KEY  >  config.json 里的 key  >  未配置
 
 ## 3. 阶段三：工作流
 
-- **画布 → 任务树**：`FlowBlock` 映射成 `TaskSpec`；往左的边就是 `parentId` 的返回关系。
+- **画布 → 任务树**：`FlowBlock` 映射成 `TaskSpec`，两种关系要分开（详见 `ORCHESTRATION.md` 6.1）：
+  - **派发归属** `parentId`（唯一）：往左的返回边指向谁，谁就是父；普通出边的父是当前节点。
+  - **执行依赖** `dependsOn`（可多条）：普通入边。多入边汇聚时 `parentId` 是共同的那个派发者，节点只跑一次。
+  - 首版只支持「同一父节点下的 `all` 汇聚」；跨父节点汇聚在 `validateFlow` 里直接判非法，启动前报错。
 - **结构校验**：补 `validateFlow`（环检测、孤立节点、缺起点、返回边不成对），启动前就报错，而不是跑到一半卡住。
 - **调度器** `runDispatcher`：按 `docs/ORCHESTRATION.md` 实现预算、join 语义、返回包校验、失败矩阵。
 - **调用栈 UI**：`主任务 › 拆解 › 执行组 · 第 2/4 项`，替代现在的「按波次点亮」。
@@ -241,6 +248,7 @@ export type RunRequest = {
   model: string
   goal: string
   history: { role: 'user' | 'assistant'; text: string }[]
+  resumeOf?: string                // 恢复：指向被中断的那个 run
   resume?: { interruptId: string; answer: string }[]   // 回答上一次的 interrupt
   attachments?: { id: string; name: string; kind: 'image' | 'file' }[]
   budget?: Partial<Budget>
@@ -266,13 +274,20 @@ export type SseFrame =
 export type RunOutcome =
   | { type: 'success'; result: TaskResult }
   | { type: 'interrupt'; interrupts: Question[] }
+  | { type: 'cancelled'; reason?: string }
+  | { type: 'failed'; code: ErrorCode; message: string }
 
 export type ErrorCode =
   | 'auth' | 'rate_limit' | 'context_overflow'
   | 'tool_denied' | 'timeout' | 'upstream' | 'cancelled'
 ```
 
-- `seq` 单调递增，同时支持标准 `Last-Event-ID` 请求头 —— 浏览器 `EventSource` 能自动重连补放，不用自己写重连。
+- `seq` 的作用域是**单个 run**：每个 run 一条流，`seq` 在该 run 内从 1 单调递增。不用 thread 级序号——分支和重新生成会让它失去意义。
+- SSE 必须把序号写进 `id: <seq>` 字段。只放在 JSON body 里，浏览器不会发 `Last-Event-ID`，补放就落空了。
+- **补放**：`GET /api/runs/:id/events?from=<seq>` 返回所有 `seq > cursor` 的事件，按序推送；客户端按 `seq` 去重（重复投递是正常的）。
+- **游标过期**：服务端只保留最近 N 条（或 T 分钟）。过期时返回 `409` + 快照的 `lastSeq`，客户端用 `GET /api/runs/:id` 拿快照重建界面，再从该 `lastSeq` 继续订阅。
+- **历史切实时**：先补放到 `lastSeq`，再切实时；切换点用 `seq` 去重，避免窗口期漏事件或重复。
+- **不要依赖 `EventSource`**：它不能带自定义请求头，线上要带 `Authorization` 就得用 `fetch` + `ReadableStream` 自己解析 SSE、自己写重连。本地开发可以先用它图省事，但别把它写进协议假设。
 - `parentRunId` 让「重新生成」「分支」「子任务」共用一条血缘链，可回溯、可对比。
 - `subagentRunId` 是工作流调用栈与会议发言归属的依据。
 - `cause` 让 `tool.result` 指回 `tool.call`，出问题能追「谁导致的」。
@@ -295,6 +310,8 @@ export type ErrorCode =
 | 风险 | 对策 |
 | --- | --- |
 | 工具路径逃逸 | `WorkspaceFS` 内做 resolve + 前缀校验，单测覆盖 `..`、绝对路径、软链 |
+| 子任务「自称完成」混进结果 | `judge` 只看 `criteria` + `evidence`，不看 `status`；重试结果同样过 `judge`；核心场景用例先写 |
+| 恢复后重复执行副作用 | 稳定操作 ID + intent/outcome 记录；查不到结果就停下问人，不盲目重试 |
 | token 估算不准 | 字符数近似 + 硬上限兜底，超限先丢工具结果 |
 | 刷新恢复做晚了要返工 | `seq` 与「起跑/订阅分离」在第一版就定死 |
 | 会议室并发发言混乱 | 先串行，可复现优先 |
@@ -305,13 +322,15 @@ export type ErrorCode =
 
 | # | 交付 | 对应 |
 | --- | --- | --- |
-| M1 | 本地服务 + 相对路径代理 + 密钥读写（含「测试连接」与状态显示） | 1.1 / 1.1.1 |
+| M1 | 本地服务 + 相对路径代理 + 密钥读写（含「测试连接」与状态显示）+ **四种终态与 `seq` 游标** | 1.1 / 1.1.1 |
 | M2 | `Store` 端口 + `LocalStore`，App 不再直接写 localStorage | 1.2 |
 | M3 | 单 agent 真流式（无工具），停止可中断 | 1.3 |
-| M4 | 只读工具 + 工具循环 + 路径监狱 | 1.4 |
-| M5 | 上下文裁剪 + 预算 + 错误态 + 刷新恢复 | 1.5 / 1.7 |
-| M6 | 会议室串行版 | 阶段二 |
-| M7 | 调度器 + 调用栈 UI | 阶段三 |
-| M8 | 断点续跑 + 失败矩阵 | 阶段三 |
+| M4 | 只读工具 + 工具循环 + 路径监狱 + `StuckDetector` | 1.4 |
+| M5 | 上下文地图 + 预算 + 错误态 + **同一 run 刷新补放** | 1.5 / 1.7 |
+| M6 | 会议室串行版 + **一次持久化问答恢复** | 阶段二 |
+| M7 | 调度器 + 调用栈 UI + **父节点拒收与逐级回传** | 阶段三 |
+| M8 | **整棵任务树的崩溃恢复** + 失败矩阵 | 阶段三 |
+
+恢复能力是逐步加码的：M1 只定终态和游标，M5 验同一 run 的补放，M6 验一次问答恢复，M7 验拒收与回传，M8 才扩到整棵树。**别把它全压到 M8**——越晚验，前面的假设越不可信。
 
 M1–M3 是「能不能用」的分水岭；M4 之后才叫 agent。
