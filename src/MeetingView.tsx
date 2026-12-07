@@ -4,8 +4,18 @@ import { RoleAvatar } from './RoleAvatar'
 import { roles as seedRoles } from './data'
 import type { Role } from './data'
 import type { MeetingState } from './runtime/meetingState'
+import { Markdown } from './MarkdownView'
+import type { MeetingKind } from '../shared/protocol'
 
 export type { MeetingLine, MeetingState } from './runtime/meetingState'
+
+const KIND_LABEL: Record<MeetingKind, string> = {
+  review: '评审',
+  debate: '辩论',
+  decision: '抉择',
+  brainstorm: '发散',
+  planning: '规划',
+}
 
 /**
  * 结论逐字出现：先按长度算每字间隔，短文本慢一点、长文本快一点，
@@ -138,9 +148,11 @@ export function MeetingView({ state, onChange, onStart, onAnswer, onStop, onRese
           })}
 
           <div className="table-center">
-            <span className="round-badge">{state.round === 0 ? '尚未开始' : `第 ${state.round} 轮`}</span>
+            <span className="round-badge">
+              {state.kind ? KIND_LABEL[state.kind] : state.round === 0 ? '尚未开始' : `第 ${state.round} 轮`}
+            </span>
             <strong>{statusText}</strong>
-            <small>{state.seats.length} 位与会 · 主持人自动参与</small>
+            <small>{state.round > 0 && state.kind ? `第 ${state.round} 轮 · ` : ''}{state.seats.length} 位与会 · 主持人自动参与</small>
           </div>
         </div>
 
@@ -178,22 +190,29 @@ export function MeetingView({ state, onChange, onStart, onAnswer, onStop, onRese
       {/* 发言流：会议的主要产出。圆桌是「谁在说」，这里是「说了什么」 */}
       {state.round > 0 && (
         <div className="meeting-stream" ref={streamRef}>
-          {/* 结论有专门的卡片，这里不重复；ask 也在提问卡里 */}
+          {/* 主区域只放要点，全文在右侧栏 —— 一屏能扫完谁说了什么 */}
           {state.log.filter((line) => line.kind !== 'ask' && line.kind !== 'result').map((line) => (
             <div key={line.id} className={`mline ${line.roleId === 'you' ? 'you' : ''} ${line.kind}`}>
               <span className="mline-who">
                 {line.name}
                 {line.independent && <em className="mline-tag">独立判断</em>}
+                <span className="mline-round">第 {line.round} 轮</span>
               </span>
-              <p>{line.text}</p>
+              <div className="mline-body">
+                <Markdown text={line.digest || line.text} />
+              </div>
             </div>
           ))}
           {state.streaming && (
             <div className="mline live">
               <span className="mline-who">
                 {roles.find((role) => role.id === state.streaming?.roleId)?.name ?? '发言中'}
+                <span className="mline-round">正在说</span>
               </span>
-              <p>{state.streaming.text}<i className="type-caret" aria-hidden /></p>
+              <div className="mline-body">
+                <Markdown text={state.streaming.text} />
+                <i className="type-caret" aria-hidden />
+              </div>
             </div>
           )}
           {state.hostThinking && !state.streaming && (
@@ -261,7 +280,10 @@ export function MeetingView({ state, onChange, onStart, onAnswer, onStop, onRese
             <h3>会议结论</h3>
             <small className="meta">{typed.typing ? '正在整理…' : '主持人整理'}</small>
           </div>
-          <p>{typed.text}{typed.typing && <i className="type-caret" aria-hidden />}</p>
+          <div className="assistant-body">
+            <Markdown text={typed.text} />
+            {typed.typing && <i className="type-caret" aria-hidden />}
+          </div>
         </div>
       )}
 
@@ -289,7 +311,7 @@ export function MeetingLog({ state, roles = seedRoles }: { state: MeetingState; 
   return (
     <div className="meeting-log">
       <div className="inspector-head">
-        <h2>会议记录</h2>
+        <h2>完整记录</h2>
         <span className="log-round">{state.round ? `第 ${state.round} 轮` : '未开始'}</span>
       </div>
       <div className="log-body" ref={box}>
@@ -301,7 +323,7 @@ export function MeetingLog({ state, roles = seedRoles }: { state: MeetingState; 
               <strong>{line.name}</strong>
               <span className="log-round-tag">第 {line.round} 轮</span>
             </div>
-            <p>{line.text}</p>
+            <div className="log-text"><Markdown text={line.text} /></div>
           </div>
         ))}
         {state.streaming && (
@@ -313,7 +335,7 @@ export function MeetingLog({ state, roles = seedRoles }: { state: MeetingState; 
               <strong>{roles.find((role) => role.id === state.streaming?.roleId)?.name ?? '发言中'}</strong>
               <span className="log-round-tag">正在说</span>
             </div>
-            <p>{state.streaming.text}<i className="type-caret" aria-hidden /></p>
+            <div className="log-text"><Markdown text={state.streaming.text} /><i className="type-caret" aria-hidden /></div>
           </div>
         )}
         {state.hostThinking && !state.streaming && (

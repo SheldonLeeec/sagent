@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { HostDecision } from '../../shared/protocol.ts'
+import type { HostDecision, MeetingKind } from '../../shared/protocol.ts'
 
 /**
  * 会议的提示词与解析：全是纯函数，可以离线断言，不碰网络也不碰状态。
@@ -8,6 +8,44 @@ import type { HostDecision } from '../../shared/protocol.ts'
  * 这里集中了会议「说什么」的部分。改话术、改解析规则、调温度常量都在这个文件，
  * 不会碰到状态机和存储。
  */
+
+export const KIND_LABEL: Record<MeetingKind, string> = {
+  review: '评审',
+  debate: '辩论',
+  decision: '抉择',
+  brainstorm: '发散',
+  planning: '规划',
+}
+
+/** 座位发言的要求，按会议类型切换 —— 辩论和评审该说的话完全不一样 */
+const KIND_SEAT: Record<MeetingKind, string> = {
+  review: '这是评审：指出具体问题、影响、以及怎么改。不要只说「有风险」而不说在哪一行、什么条件下会触发。',
+  debate: '这是辩论：明确你的立场，攻击对方论证里最弱的一环，给具体反例。不要两边都说好话——那是没立场。',
+  decision: '这是抉择：给出你推荐的选项、理由，以及「什么情况下你会改变推荐」。不要列完优缺点就不选。',
+  brainstorm: '这是发散：多给想法，先不评判对错，但每条要能落地。不要重复别人已经说过的。',
+  planning: '这是规划：给步骤、依赖关系、以及最容易卡住的地方。不要写「先做 A 再做 B」这种没有信息量的排序。',
+}
+
+/** 结论的结构，按会议类型切换 */
+const KIND_CONCLUDE: Record<MeetingKind, string> = {
+  review: '按「必须改 / 建议改 / 可以不改」三档分组，每条一句话。',
+  debate: '分三段：共识、未决分歧（写清双方各自的理由）、倾向性建议。不要假装一致。',
+  decision: '先给推荐选项和一句话理由，再列其他选项为什么不选，最后写「什么情况下应该重新考虑」。',
+  brainstorm: '按主题分组列想法，标注哪些现在就能做、哪些需要先验证。',
+  planning: '按执行顺序给步骤，标出依赖和风险点。',
+}
+
+const KIND_RULE = [
+  '先判断会议类型（第一次判断时必须给出 kind，之后可以省略）：',
+  '- review 评审：评价已有的方案 / 代码 / 文档，找风险与遗漏',
+  '- debate 辩论：有对立立场，需要正反论证',
+  '- decision 抉择：在几个选项里选一个',
+  '- brainstorm 发散：先要想法，不急着收敛',
+  '- planning 规划：拆步骤、排优先级',
+  '',
+  '议题不一定是项目相关的 —— 产品选型、日常决定、观点辩论都可能。按它实际的性质归类，',
+  '不要硬套成「评审」。辩论类还要在 stance 里给出下一个人的立场（支持方 / 反对方 / 中立）。',
+].join('\n')
 
 export type Seat = { id: string; name: string; brief?: string }
 
@@ -49,6 +87,14 @@ export function parseDecision(raw: string, seats: Seat[], fallbackNext: string |
     if (text) ask = { text, options }
   }
 
+  /* 类型只认白名单里的值：模型偶尔会自创一个（比如 "discussion"），
+     那不如当作没判，让它下一轮再给 */
+  const kindRaw = typeof parsed.kind === 'string' ? parsed.kind.trim() : ''
+  const kind = kindRaw in KIND_LABEL ? (kindRaw as MeetingKind) : undefined
+  const stance = typeof parsed.stance === 'string' && parsed.stance.trim()
+    ? parsed.stance.trim()
+    : undefined
+
   return {
     converged,
     next,
@@ -58,6 +104,8 @@ export function parseDecision(raw: string, seats: Seat[], fallbackNext: string |
       ? parsed.missing.filter((item): item is string => typeof item === 'string')
       : [],
     ask,
+    kind,
+    stance,
   }
 }
 
@@ -66,7 +114,7 @@ export function transcriptText(transcript: { name: string; text: string }[]): st
   return transcript.map((line, index) => `[${index + 1}] ${line.name}：${line.text}`).join('\n\n')
 }
 
-export function buildSeatSystem(seat: Seat, topic: string, brief?: string): string {
+export function buildSeatSystem(seat: Seat, topic: string, brief?: string, kind?: MeetingKind): string {
   return [
     `你是「${seat.name}」，正在参加一场多人圆桌会议。`,
     seat.brief ? `你的职责：${seat.brief}` : '',
@@ -75,11 +123,16 @@ export function buildSeatSystem(seat: Seat, topic: string, brief?: string): stri
     brief ? '' : '',
     `会议议题：${topic}`,
     '',
-    '发言规则：',
+    kind ? KIND_SEAT[kind] : '按议题性质给出你的判断。',
+    '',
+    '发言格式（必须遵守）：',
+    '第一段先写 **要点**，用 2–4 条短句概括你这一轮的核心结论，每条不超过 30 字；',
+    '然后再展开论证。要点会被抽出来放在会议主界面，展开部分在右侧看。',
+    '',
+    '其他规则：',
     '- 直接给判断和理由，不要客套，不要复述别人说过的话',
     '- 只谈你职责范围内的事，把别的领域留给别人',
     '- 有具体依据就说依据；没有就说「我不确定」，不要编',
-    '- 250 字以内，需要分点时用短列表',
     '',
     '关于分歧：',
     '- 不同意就直说不同意，并指出是哪一句、为什么。不要为了显得配合而改口。',
@@ -99,6 +152,8 @@ export function buildHostSystem(topic: string, seats: Seat[], brief?: string): s
     '与席：',
     roster,
     '',
+    KIND_RULE,
+    '',
     '每轮按这五个问题自问：',
     '1. 议题解决了吗？',
     '2. 最近的发言在原地打转吗（只是换个说法重复）？',
@@ -107,9 +162,9 @@ export function buildHostSystem(topic: string, seats: Seat[], brief?: string): s
     '5. 还缺什么？',
     '',
     '只输出一个 JSON 对象，不要任何解释文字、不要代码围栏：',
-    '{"converged":false,"next":"角色id","instruction":"给下一个人的具体指令",',
-    ' "reason":"为什么这么安排（一句话）","missing":["还缺的信息"],',
-    ' "ask":null}',
+    '{"kind":"review","converged":false,"next":"角色id","instruction":"给下一个人的具体指令",',
+    ' "stance":"辩论时的立场，其他类型可省略","reason":"为什么这么安排（一句话）",',
+    ' "missing":["还缺的信息"],"ask":null}',
     '',
     '规则：',
     `- next 必须是以下 id 之一：${seats.map((seat) => seat.id).join(', ')}`,
@@ -123,16 +178,61 @@ export function buildHostSystem(topic: string, seats: Seat[], brief?: string): s
   ].join('\n')
 }
 
-export function buildConcludePrompt(topic: string): string {
+export function buildConcludePrompt(topic: string, kind?: MeetingKind): string {
   return [
     `议题：${topic}`,
     '',
     '基于上面的讨论，写出会议结论。要求：',
-    '- 3–5 条可执行条目，每条一句话，按执行顺序排列',
+    kind ? KIND_CONCLUDE[kind] : '3–5 条可执行条目，按执行顺序排列。',
     '- 有分歧就写清分歧点和各自理由，不要假装一致',
     '- 不要复述讨论过程，不要客套',
     '- 直接给结论正文，不要加「结论：」这样的前缀',
   ].join('\n')
+}
+
+/**
+ * 从一段发言里抽出要点，给主界面用。
+ *
+ * 优先认模型自己写的「要点」段；模型不守格式时依次退到开头的列表、第一段。
+ * 降级很重要 —— 不能因为格式飘了，主界面就什么都不显示。
+ */
+export function extractDigest(text: string): string {
+  const lines = text.replace(/\r\n/g, '\n').split('\n')
+
+  const marker = lines.findIndex((line) => /^\s*(\*\*要点\*\*|##+\s*要点|【要点】|要点[:：])/.test(line))
+  if (marker >= 0) {
+    const picked: string[] = []
+    for (const line of lines.slice(marker + 1)) {
+      const trimmed = line.trim()
+      if (!trimmed) {
+        if (picked.length) break
+        continue
+      }
+      if (picked.length && /^(\*\*|##|【)/.test(trimmed)) break
+      picked.push(trimmed)
+      if (picked.length >= 5) break
+    }
+    if (picked.length) return picked.join('\n')
+  }
+
+  const bullets: string[] = []
+  for (const line of lines) {
+    const trimmed = line.trim()
+    if (!trimmed) {
+      if (bullets.length) break
+      continue
+    }
+    if (/^[-*+]\s+/.test(trimmed)) {
+      bullets.push(trimmed)
+      continue
+    }
+    if (bullets.length) break
+  }
+  if (bullets.length >= 2) return bullets.slice(0, 5).join('\n')
+
+  const first = text.split(/\n{2,}/)[0]?.replace(/\*\*/g, '').trim() ?? ''
+  if (!first) return ''
+  return first.length > 120 ? `${first.slice(0, 118)}…` : first
 }
 
 /**

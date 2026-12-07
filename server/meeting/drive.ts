@@ -10,6 +10,7 @@ import {
   buildHostSystem,
   buildSeatSystem,
   CONCLUDE_TEMPERATURE,
+  extractDigest,
   HOST_TEMPERATURE,
   parseDecision,
   readProjectBrief,
@@ -122,6 +123,13 @@ export async function driveMeeting(ctx: DriveContext): Promise<void> {
     spentTokens += opening.tokens
     let decision = opening.decision
 
+    /* 主持人第一次判断会给出会议类型：辩论和评审的发言要求、结论结构完全不同 */
+    let kind = decision.kind
+    if (kind) {
+      meeting.kind = kind
+      registry.emit(meetingId, { type: 'meeting.kind', kind })
+    }
+
     /* 主持人开场也算一次判断：如果它一上来就说「不用讨论」，直接收敛 */
     while (true) {
       if (signal.aborted) return
@@ -203,7 +211,7 @@ export async function driveMeeting(ctx: DriveContext): Promise<void> {
       const spoken = await collect(
         ctx,
         [
-          { role: 'system', content: buildSeatSystem(speaker, request.topic, brief) },
+          { role: 'system', content: buildSeatSystem(speaker, request.topic, brief, kind) },
           {
             role: 'user',
             content: seatPrompt(request.topic, decision.instruction, independent ? [] : meeting.transcript, independent),
@@ -221,7 +229,10 @@ export async function driveMeeting(ctx: DriveContext): Promise<void> {
       meeting.speaking = null
       meeting.turns += 1
       meeting.transcript.push({ roleId: speaker.id, name: speaker.name, text: said })
-      registry.pushLine(meetingId, { roleId: speaker.id, name: speaker.name, round, kind: 'talk', text: said, independent })
+      registry.pushLine(meetingId, {
+        roleId: speaker.id, name: speaker.name, round, kind: 'talk', text: said, independent,
+        digest: extractDigest(said),
+      })
       registry.emit(meetingId, {
         type: 'seat.spoke',
         roleId: speaker.id,
@@ -229,6 +240,7 @@ export async function driveMeeting(ctx: DriveContext): Promise<void> {
         text: said,
         round,
         independent,
+        digest: extractDigest(said),
         spend: { tokens: spoken.tokens, ms: spoken.ms },
       })
 
@@ -248,6 +260,11 @@ export async function driveMeeting(ctx: DriveContext): Promise<void> {
       const next = await askHost(ctx, seats, brief, signal)
       spentTokens += next.tokens
       decision = next.decision
+      if (!kind && decision.kind) {
+        kind = decision.kind
+        meeting.kind = kind
+        registry.emit(meetingId, { type: 'meeting.kind', kind })
+      }
       registry.emit(meetingId, { type: 'host.decided', decision })
     }
 
@@ -259,7 +276,7 @@ export async function driveMeeting(ctx: DriveContext): Promise<void> {
           role: 'system',
           content: buildSeatSystem({ id: HOST_ID, name: HOST_NAME, brief: '收敛议题、产出结论' }, request.topic, brief),
         },
-        { role: 'user', content: `${transcriptText(meeting.transcript)}\n\n${buildConcludePrompt(request.topic)}` },
+        { role: 'user', content: `${transcriptText(meeting.transcript)}\n\n${buildConcludePrompt(request.topic, kind)}` },
       ],
       signal,
       { temperature: CONCLUDE_TEMPERATURE },

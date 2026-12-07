@@ -36,7 +36,8 @@ npm run dev            # http://localhost:5178
 src/
   App.tsx          外壳与模式切换
   Rail.tsx         左栏
-  ChatView.tsx     对话线程（含极简 Markdown 渲染）
+  ChatView.tsx     对话线程
+  MarkdownView.tsx Markdown 渲染（对话与会议共用）
   MeetingView.tsx  会议室（圆桌、发言流、提问卡、结论、导出）
   FlowView.tsx     工作流画布（缩放、平移、连线、播放、撤销）
   flowEngine.ts    执行计划：等齐入边、并行、回环按轮次重复（纯函数）
@@ -87,7 +88,9 @@ src/
                                        生成结论
 ```
 
-- **主持人只判断不发言**：输出是结构化 `HostDecision`（`converged` / `next` / `instruction` / `reason` / `missing` / `ask`），对应 Magentic-One 的 progress ledger 五问。判断过程露在界面上，否则「为什么是他发言」永远是个谜。主持人用 0.2 的温度（判断题要稳），座位 0.7。
+- **主持人只判断不发言**：输出是结构化 `HostDecision`（`converged` / `next` / `instruction` / `reason` / `missing` / `ask` / `kind` / `stance`），对应 Magentic-One 的 progress ledger 五问。判断过程露在界面上，否则「为什么是他发言」永远是个谜。主持人用 0.2 的温度（判断题要稳），座位 0.7。
+- **会议类型自适应**：主持人开场先归类 —— 评审 / 辩论 / 抉择 / 发散 / 规划。不同类型下座位该说什么、结论长什么样都不一样：辩论要求「明确立场、攻击最弱一环」，抉择要求「给推荐 + 什么情况下会改」，评审要求「指出具体问题在哪一行」。议题不必与项目有关，产品选型、日常决定、观点辩论都走同一条链路。
+- **两层展示**：主区域每条发言只放 2–4 条要点（`extractDigest` 从发言里抽，模型不守格式就退到开头的列表、再退到第一段），全文在右侧「完整记录」里。两边都走 Markdown 渲染（标题、列表、表格、代码、粗体）。
 - **每个发言是一次独立模型调用**：只带「议题 + 此前发言 + 自己的任务」，不带工具 —— 第一版要的是观点质量。`seat.spoke` 事件带 token 与耗时。
 - **开场独立作答**：每个座位**第一次**发言看不到别人的话，界面标「独立判断」。研究里同质多 agent 自由讨论的谄媚收敛率高达 85.5%，准确率反而不如单 agent；先各自独立想一遍是唯一被证明有效的对冲。第二轮起才看得到前文。
 - **同一人不能连续发言**：主持人点到同一个人时自动改派（AutoGen 的 `allow_repeated_speaker` 默认也是禁止的）。

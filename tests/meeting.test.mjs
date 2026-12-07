@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { buildHostSystem, buildSeatSystem, parseDecision } from '../server/meeting/index.ts'
+import { buildConcludePrompt, buildHostSystem, buildSeatSystem, extractDigest, parseDecision } from '../server/meeting/index.ts'
 
 /**
  * 主持人的输出是模型自由生成的 JSON，格式一定会飘：
@@ -95,4 +95,79 @@ test('prompt：座位提示带职责与背景，且要求不复述别人', () =>
   assert.match(text, /只看风险与遗漏/)
   assert.match(text, /背景一段/)
   assert.match(text, /不要复述别人说过的话/)
+})
+
+/* ───────────── 要点提炼：主界面靠它，格式飘了也不能空白 ───────────── */
+
+test('extractDigest：认「**要点**」段', () => {
+  const text = `**要点**
+- 第一版要能跑完
+- 中止要能留住内容
+
+**展开**
+详细论证写在这里。`
+  const digest = extractDigest(text)
+  assert.match(digest, /第一版要能跑完/)
+  assert.match(digest, /中止要能留住内容/)
+  assert.equal(digest.includes('详细论证'), false)
+})
+
+test('extractDigest：认「## 要点」与「【要点】」', () => {
+  assert.match(extractDigest('## 要点\n- A\n- B\n\n正文'), /A/)
+  assert.match(extractDigest('【要点】\n- X\n\n正文'), /X/)
+})
+
+test('extractDigest：没有标记时退回开头的列表', () => {
+  const digest = extractDigest('- 支持：成本低\n- 反对：维护贵\n\n后面是论证。')
+  assert.match(digest, /支持：成本低/)
+  assert.match(digest, /反对：维护贵/)
+  assert.equal(digest.includes('后面是论证'), false)
+})
+
+test('extractDigest：纯段落时取第一段并截断', () => {
+  const long = '这是一段很长的结论。'.repeat(20)
+  const digest = extractDigest(long)
+  assert.ok(digest.length <= 121)
+  assert.match(digest, /…$/)
+})
+
+test('extractDigest：空输入返回空串，不抛错', () => {
+  assert.equal(extractDigest(''), '')
+  assert.equal(extractDigest('   \n\n  '), '')
+})
+
+/* ───────────── 会议类型：辩论和评审该说的话不一样 ───────────── */
+
+test('parseDecision：解析 kind 与 stance', () => {
+  const raw = JSON.stringify({ kind: 'debate', stance: '反对方', next: 'architect', instruction: '给出反驳' })
+  const decision = parseDecision(raw, seats, 'architect')
+  assert.equal(decision.kind, 'debate')
+  assert.equal(decision.stance, '反对方')
+})
+
+test('parseDecision：自创的 kind 当作没判，不污染类型', () => {
+  const raw = JSON.stringify({ kind: 'discussion', next: 'architect' })
+  assert.equal(parseDecision(raw, seats, 'architect').kind, undefined)
+})
+
+test('prompt：辩论类给立场要求，评审类给证据要求', () => {
+  const debate = buildSeatSystem({ id: 'a', name: 'A' }, '议题', '', 'debate')
+  assert.match(debate, /明确你的立场/)
+  assert.match(debate, /不要两边都说好话/)
+
+  const review = buildSeatSystem({ id: 'a', name: 'A' }, '议题', '', 'review')
+  assert.match(review, /指出具体问题/)
+  assert.equal(review.includes('明确你的立场'), false)
+})
+
+test('prompt：主持人被告知议题不一定与项目有关', () => {
+  const text = buildHostSystem('要不要换工作', seats)
+  assert.match(text, /不一定是项目相关的/)
+  assert.match(text, /辩论/)
+})
+
+test('prompt：结论结构按类型切换', () => {
+  assert.match(buildConcludePrompt('x', 'debate'), /未决分歧/)
+  assert.match(buildConcludePrompt('x', 'decision'), /什么情况下应该重新考虑/)
+  assert.match(buildConcludePrompt('x', 'review'), /必须改/)
 })

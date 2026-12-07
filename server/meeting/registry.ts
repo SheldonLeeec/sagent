@@ -1,5 +1,6 @@
 import type {
   MeetingEvent,
+  MeetingKind,
   MeetingLine,
   MeetingRequest,
   MeetingSnapshot,
@@ -28,6 +29,8 @@ export type Meeting = {
   id: string
   request: MeetingRequest
   status: MeetingStatus
+  /** 主持人判定的会议类型；还没判断时为 null */
+  kind: MeetingKind | null
   startedAt: number
   endedAt?: number
   lastSeq: number
@@ -57,6 +60,7 @@ export function createMeetingRegistry() {
       version: 1,
       request: meeting.request,
       status: meeting.status,
+      kind: meeting.kind,
       round: meeting.round,
       turns: meeting.turns,
       lines: meeting.lines,
@@ -91,6 +95,7 @@ export function createMeetingRegistry() {
       id: request.meetingId,
       request,
       status: 'pending',
+      kind: null,
       startedAt: Date.now(),
       lastSeq: 0,
       events: [],
@@ -168,6 +173,7 @@ export function createMeetingRegistry() {
       topic: meeting.request.topic,
       seats: meeting.request.seats,
       status: meeting.status,
+      kind: meeting.kind,
       round: meeting.round,
       turns: meeting.turns,
       speaking: meeting.speaking,
@@ -232,6 +238,7 @@ export function createMeetingRegistry() {
       id: record.request.meetingId,
       request: record.request,
       status: interrupted ? 'failed' : record.status,
+      kind: record.kind ?? null,
       startedAt: record.startedAt,
       endedAt: record.endedAt ?? Date.now(),
       lastSeq: 0,

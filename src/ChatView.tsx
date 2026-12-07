@@ -1,58 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Chevron, Copy, Pencil, Refresh, Clock, Folder, Spark, Cpu, Check } from './icons'
 import type { Conversation, Entry, TraceItem } from './data'
-import { parseBlocks } from './markdown'
-import type { Block } from './markdown'
-
-/** 极简 Markdown：标题、列表、表格、代码块、引用、**加粗**、`行内代码`。 */
-function renderBlock(block: Block, key: number) {
-  switch (block.kind) {
-    case 'heading': {
-      const Tag = (`h${Math.min(block.level + 2, 6)}`) as 'h3' | 'h4' | 'h5' | 'h6'
-      return <Tag key={key}>{inline(block.text)}</Tag>
-    }
-    case 'ul':
-      return <ul key={key}>{block.items.map((item, i) => <li key={i}>{inline(item)}</li>)}</ul>
-    case 'ol':
-      return <ol key={key}>{block.items.map((item, i) => <li key={i}>{inline(item)}</li>)}</ol>
-    case 'table':
-      return (
-        <div className="md-table-wrap" key={key}>
-          <table className="md-table">
-            <thead>
-              <tr>{block.header.map((cell, i) => <th key={i}>{inline(cell)}</th>)}</tr>
-            </thead>
-            <tbody>
-              {block.rows.map((row, i) => (
-                <tr key={i}>{row.map((cell, j) => <td key={j}>{inline(cell)}</td>)}</tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )
-    case 'code':
-      return <pre className="md-code" key={key}><code>{block.text}</code></pre>
-    case 'quote':
-      return <blockquote className="md-quote" key={key}>{inline(block.text)}</blockquote>
-    case 'hr':
-      return <hr className="md-hr" key={key} />
-    default:
-      return <p key={key}>{inline(block.text)}</p>
-  }
-}
-
-function Rich({ text }: { text: string }) {
-  return <>{parseBlocks(text).map(renderBlock)}</>
-}
-
-function inline(text: string) {
-  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g)
-  return parts.map((part, index) => {
-    if (part.startsWith('**') && part.endsWith('**')) return <strong key={index}>{part.slice(2, -2)}</strong>
-    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) return <code key={index}>{part.slice(1, -1)}</code>
-    return <span key={index}>{part}</span>
-  })
-}
+import { Markdown } from './MarkdownView'
 
 const fmtDuration = (ms?: number) => {
   if (!ms || ms < 0) return '0s'
@@ -175,7 +124,7 @@ function AssistantEntry({ entry, onRegenerate }: { entry: Entry; onRegenerate: (
           {entry.text
             ? (
               <div className="assistant-body streaming">
-                <Rich text={entry.text} />
+                <Markdown text={entry.text} />
                 <span className="type-caret" />
               </div>
             )
@@ -193,7 +142,7 @@ function AssistantEntry({ entry, onRegenerate }: { entry: Entry; onRegenerate: (
         </>
       )}
 
-      {!entry.running && entry.text && <div className="assistant-body"><Rich text={entry.text} /></div>}
+      {!entry.running && entry.text && <div className="assistant-body"><Markdown text={entry.text} /></div>}
 
       {!entry.running && (
         <div className="msg-actions">

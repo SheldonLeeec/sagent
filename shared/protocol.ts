@@ -77,6 +77,12 @@ export type JsonPatch = { op: 'add' | 'remove' | 'replace'; path: string; value?
 
 export type MeetingStatus = 'pending' | 'running' | 'waiting_input' | 'concluded' | 'cancelled' | 'failed'
 
+/**
+ * 会议类型。议题不一定是项目讨论 —— 也可能是辩论、产品选型、日常决定，
+ * 主持人开场先归类，之后每个座位的发言要求和结论结构都跟着变。
+ */
+export type MeetingKind = 'review' | 'debate' | 'decision' | 'brainstorm' | 'planning'
+
 /** 会议里的一条记录。talk 是发言，ask/answer 是提问与回答，result 是结论 */
 export type MeetingLine = {
   id: string
@@ -85,6 +91,8 @@ export type MeetingLine = {
   round: number
   kind: 'talk' | 'ask' | 'answer' | 'result'
   text: string
+  /** 提炼后的要点（Markdown）。主区域只显示它，全文留给右侧栏 */
+  digest?: string
   /** 开场独立判断：没看过别人的发言。要落进快照，否则刷新后这个信息就丢了 */
   independent?: boolean
 }
@@ -105,10 +113,16 @@ export type HostDecision = {
   missing: string[]
   /** 需要人拍板时非空 */
   ask: { text: string; options: string[] } | null
+  /** 会议类型。第一次判断时给出，之后可以省略 */
+  kind?: MeetingKind
+  /** 给下一个人的立场提示，辩论类必填（支持方 / 反对方 / 中立） */
+  stance?: string
 }
 
 export type MeetingEvent =
   | { type: 'meeting.started'; topic: string; seats: string[] }
+  /** 主持人判定会议类型。界面据此切换徽标与发言要求 */
+  | { type: 'meeting.kind'; kind: MeetingKind }
   | { type: 'meeting.round'; round: number }
   /** 主持人派活：谁、说什么。界面据此显示「思考中」 */
   | { type: 'seat.thinking'; roleId: string; instruction: string; round: number; independent?: boolean }
@@ -117,7 +131,7 @@ export type MeetingEvent =
    * 一次发言的产出。spend 让用户看到这场会花了多少，而不是月底看账单才知道。
    * independent 表示这是开场独立判断（没看过别人的发言）。
    */
-  | { type: 'seat.spoke'; roleId: string; name: string; text: string; round: number; independent?: boolean; spend?: { tokens: number; ms: number } }
+  | { type: 'seat.spoke'; roleId: string; name: string; text: string; round: number; independent?: boolean; digest?: string; spend?: { tokens: number; ms: number } }
   /** 主持人开始判断（界面显示「主持人在思考」） */
   | { type: 'host.thinking' }
   /** 主持人的判断。暴露出来，用户能看到「为什么让他发言」 */
@@ -146,6 +160,8 @@ export type MeetingSnapshot = {
   topic: string
   seats: { id: string; name: string; brief?: string }[]
   status: MeetingStatus
+  /** 主持人判定的会议类型；还没判断时为 null */
+  kind: MeetingKind | null
   round: number
   turns: number
   speaking: string | null

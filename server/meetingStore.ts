@@ -2,7 +2,7 @@ import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { dataRoot } from './config.ts'
 import type { Question } from '../shared/contracts.ts'
-import type { MeetingLine, MeetingRequest, MeetingStatus } from '../shared/protocol.ts'
+import type { MeetingKind, MeetingLine, MeetingRequest, MeetingStatus } from '../shared/protocol.ts'
 
 /**
  * 会议记录的落盘与恢复。
@@ -18,6 +18,8 @@ export type MeetingRecord = {
   version: 1
   request: MeetingRequest
   status: MeetingStatus
+  /** 会议类型，恢复后界面还要用它选徽标与发言要求 */
+  kind?: MeetingKind | null
   round: number
   turns: number
   lines: MeetingLine[]

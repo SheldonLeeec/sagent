@@ -6,6 +6,7 @@ export {
   buildConcludePrompt,
   buildHostSystem,
   buildSeatSystem,
+  extractDigest,
   parseDecision,
   readProjectBrief,
   seatPrompt,

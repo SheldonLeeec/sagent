@@ -1,4 +1,4 @@
-import type { MeetingEvent, MeetingSnapshot } from '../../shared/protocol'
+import type { MeetingEvent, MeetingKind, MeetingSnapshot } from '../../shared/protocol'
 
 /**
  * 会议界面状态与投影。
@@ -14,6 +14,8 @@ export type MeetingLine = {
   round: number
   text: string
   kind: 'talk' | 'ask' | 'answer' | 'result'
+  /** 提炼后的要点。主区域只显示它，全文留在右侧栏 */
+  digest?: string
   /** 开场独立判断：没看过别人的发言。界面标出来，用户才知道哪几条是各自想的 */
   independent?: boolean
 }
@@ -23,6 +25,8 @@ export type MeetingState = {
   meetingId: string | null
   topic: string
   seats: string[]
+  /** 主持人判定的会议类型；未判定时为 null */
+  kind: MeetingKind | null
   round: number
   speaking: string | null
   running: boolean
@@ -40,6 +44,7 @@ export const initialMeeting: MeetingState = {
   meetingId: null,
   topic: '',
   seats: ['host', 'architect', 'implementer', 'reviewer'],
+  kind: null,
   round: 0,
   speaking: null,
   running: false,
@@ -55,6 +60,9 @@ export function applyMeetingEvent(state: MeetingState, event: MeetingEvent): Mee
   switch (event.type) {
     case 'meeting.started':
       return { ...state, running: true, hostThinking: false, topic: event.topic }
+
+    case 'meeting.kind':
+      return { ...state, kind: event.kind }
 
     case 'host.thinking':
       /* 主持人的判断不流式，只给一个「在思考」的提示 */
@@ -83,6 +91,7 @@ export function applyMeetingEvent(state: MeetingState, event: MeetingEvent): Mee
         round: event.round,
         kind: 'talk',
         text: event.text,
+        digest: event.digest,
         independent: event.independent,
       }
       return {
@@ -159,6 +168,7 @@ export function fromMeetingSnapshot(snapshot: MeetingSnapshot): MeetingState {
     topic: snapshot.topic,
     /* 服务端的 seats 不含主持人，界面这边补上 */
     seats: ['host', ...snapshot.seats.map((seat) => seat.id)],
+    kind: snapshot.kind,
     round: snapshot.round,
     speaking: snapshot.speaking,
     running: snapshot.status === 'running' || snapshot.status === 'waiting_input' || snapshot.status === 'pending',
