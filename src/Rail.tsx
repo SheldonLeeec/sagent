@@ -256,9 +256,14 @@ export function Rail({
                       {workspace.pinned && <Pin size={11} className="pin-mark" />}
                     </button>
                   )}
+                  {/* 常显：展开工作区后鼠标落在下面的会话列表上，
+                     hover 已经离开这一行，按钮一淡出就找不到了。
+                     样式在这里内联写死，避免被 `.row-actions` 的默认隐藏盖掉 */}
                   <button className="icon-btn row-actions" title="新建会话" aria-label="新建会话"
+                    style={{ opacity: 1 }}
                     onClick={() => onNewConversation(workspace.id)}><ChatPlus size={14} /></button>
                   <button className="icon-btn row-actions" title="更多" aria-label="更多操作"
+                    style={{ opacity: 1 }}
                     onClick={(event) => openBeside(event.currentTarget, workspaceMenu(workspace))}><More size={14} /></button>
                 </div>
                 {open && (

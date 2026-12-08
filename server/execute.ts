@@ -51,8 +51,15 @@ async function rememberWork(
     text: `${goal} → 改了 ${files}${tail}${outcome === 'step-limit' ? '（撞到步数上限）' : ''}`,
   }).catch(() => {})
 }
-const DEFAULT_WALL_CLOCK = 5 * 60 * 1000
-const DEFAULT_TOKEN_BUDGET = 200_000
+const DEFAULT_WALL_CLOCK = 6 * 60 * 1000
+/**
+ * 单轮 run 的 token 预算。
+ *
+ * 为什么从 20 万提到 60 万：这里算的是**累计**（每轮请求的 input+output 都记），
+ * 不是上下文大小。读几个文档、跑十几轮工具，20 万很容易撞顶 ——
+ * 实测「对比项目文档和代码」62 秒就用了 21 万。
+ */
+const DEFAULT_TOKEN_BUDGET = 600_000
 const STUCK_THRESHOLD = 3
 
 function describeCall(name: string, args: Record<string, unknown>): string {
@@ -167,10 +174,24 @@ export async function executeRun(
     spentTokens > tokenBudget ||
     Math.ceil(spentChars / 2.5) > tokenBudget
 
+  /* 报错要说清是哪条超了、现在多少、上限多少。
+     之前把「62s / 212665 tokens」并排一放，看不出是时间还是用量超限。 */
+  const budgetReason = () => {
+    const seconds = Math.round(elapsed() / 1000)
+    if (elapsed() > wallClock) {
+      return `超出时间预算：已跑 ${seconds}s，上限 ${Math.round(wallClock / 1000)}s`
+    }
+    const used = Math.max(spentTokens, Math.ceil(spentChars / 2.5))
+    const hint = used > tokenBudget
+      ? '。读大文件、多轮工具调用都会累积，可以缩小任务范围或分几次做'
+      : ''
+    return `超出 token 预算：已用 ${used.toLocaleString('en-US')} / 上限 ${tokenBudget.toLocaleString('en-US')}${hint}`
+  }
+
   try {
     for (let step = 0; step < maxSteps; step++) {
       if (overBudget()) {
-        registry.fail(runId, 'timeout', `超出预算（${Math.round(elapsed() / 1000)}s / ${spentTokens} tokens），已中止`)
+        registry.fail(runId, 'timeout', `${budgetReason()}，已中止`)
         return
       }
 
@@ -283,7 +304,8 @@ export async function executeRun(
           writes.push(String(where).slice(0, 60))
         }
 
-        const payload = result.content.slice(0, 8000)
+        /* 工具返回进上下文前先截断：一轮任务会累积十几条，每条 8k 字符很快就烧掉预算 */
+        const payload = result.content.slice(0, 6000)
         spentChars += payload.length
         messages.push({ role: 'tool', toolCallId: call.id, content: payload })
       }

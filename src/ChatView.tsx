@@ -79,12 +79,42 @@ function TraceRow({ item, live }: { item: TraceItem; live?: boolean }) {
   )
 }
 
+/** 折叠只留前 5 条：跑长任务时一屏都被工具行占满，正文反而看不见 */
+const TRACE_FOLD_AT = 5
+
 function TraceList({ items, live }: { items: TraceItem[]; live?: boolean }) {
+  const [expanded, setExpanded] = useState(false)
+  const folding = items.length > TRACE_FOLD_AT
+
+  /* 不需要折叠，或已经展开：全量渲染，展开时给一个限高容器用滚轮看 */
+  if (!folding || expanded) {
+    return (
+      <div className={folding ? 'trace trace-scroll' : 'trace'}>
+        {items.map((item, index) => (
+          <TraceRow key={item.id} item={item} live={live && index === items.length - 1 && item.kind === 'progress'} />
+        ))}
+        {folding && (
+          <button className="trace-fold" onClick={() => setExpanded(false)}>
+            收起，只看前 {TRACE_FOLD_AT} 条
+          </button>
+        )}
+      </div>
+    )
+  }
+
+  const head = items.slice(0, TRACE_FOLD_AT)
+  const last = items[items.length - 1]
+  /* 正在跑的那条必须露出来，否则用户不知道现在卡在哪。
+     它通常不在前 5 条里，单独补一行。 */
+  const showLast = Boolean(live) && last.kind === 'progress' && !head.includes(last)
+
   return (
     <div className="trace">
-      {items.map((item, index) => (
-        <TraceRow key={item.id} item={item} live={live && index === items.length - 1 && item.kind === 'progress'} />
-      ))}
+      {head.map((item) => <TraceRow key={item.id} item={item} />)}
+      {showLast && <TraceRow key={last.id} item={last} live />}
+      <button className="trace-fold" onClick={() => setExpanded(true)}>
+        还有 {items.length - TRACE_FOLD_AT} 条 · 展开
+      </button>
     </div>
   )
 }
