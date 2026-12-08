@@ -1,4 +1,5 @@
 import { EgressError, openSecure, readAll } from './egress.ts'
+import { searchBing } from './imageSources/bing.ts'
 
 /**
  * 图片检索：给 agent 一双「能找图」的手。
@@ -403,4 +404,39 @@ export function titleMatchesQuery(title: string, query: string): boolean {
   }
 
   return true
+}
+
+/**
+ * 多源检索：360 + 必应。
+ *
+ * 单源是搜图质量差的主因之一：同一个词 360 只回 6 条时，必应往往还有十几条不同站点。
+ * 两个源都免费、都不需要 key；百度 acjson 直接反爬（antiFlag），搜狗返回空，
+ * Commons 在本机 12 秒超时 —— 这些都试过，不能用。
+ */
+export async function searchImagesAll(query: string, limit: number, signal?: AbortSignal): Promise<ImageHit[]> {
+  const [cn, bing] = await Promise.allSettled([
+    searchImages(query, Math.max(limit, 12), signal),
+    searchBing(query, Math.max(limit, 10), signal),
+  ])
+
+  const a = cn.status === 'fulfilled' ? cn.value : []
+  const b = bing.status === 'fulfilled' ? bing.value : []
+
+  const seen = new Set<string>()
+  const out: ImageHit[] = []
+  const push = (hit: ImageHit) => {
+    const key = (hit.original ?? hit.thumb ?? '').split('?')[0].toLowerCase()
+    if (!key || seen.has(key)) return
+    seen.add(key)
+    out.push(hit)
+  }
+
+  /* 交替合并：每两条 360 插一条必应。两边顺序都保留，去重靠原图地址 */
+  for (let index = 0; index < Math.max(a.length, b.length); index += 1) {
+    if (a[index]) push(a[index])
+    if (index % 2 === 1 && b[Math.floor(index / 2)]) push(b[Math.floor(index / 2)])
+  }
+  for (const hit of b) push(hit)
+
+  return out.slice(0, limit)
 }

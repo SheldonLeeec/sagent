@@ -50,3 +50,20 @@ test('标题筛选：没写型号的查询不做无谓淘汰', () => {
   assert.equal(queryHasModel('腾龙 28-200mm'), true)
   assert.equal(queryHasModel('北京 照片'), false)
 })
+
+test('必应解析：iusc 里的 JSON 能还原出原图、来源页和标题', async () => {
+  const { parseBing } = await import('../server/imageSources/bing.ts')
+  const html = [
+    '<a class="iusc" m="{&quot;murl&quot;:&quot;https://img.example.com/1.jpg&quot;,',
+    '&quot;turl&quot;:&quot;https://img.example.com/1t.jpg&quot;,',
+    '&quot;purl&quot;:&quot;https://post.smzdm.com/p/123&quot;,',
+    '&quot;t&quot;:&quot;腾龙 28-200mm 评测&quot;}"></a>',
+    '<a class="iusc" m="{坏掉的 JSON"></a>',
+  ].join('')
+
+  const hits = parseBing(html, 5)
+  assert.equal(hits.length, 1)
+  assert.equal(hits[0].original, 'https://img.example.com/1.jpg')
+  assert.equal(hits[0].site, 'post.smzdm.com')
+  assert.equal(hits[0].title, '腾龙 28-200mm 评测')
+})
