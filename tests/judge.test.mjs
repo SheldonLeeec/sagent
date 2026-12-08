@@ -49,3 +49,30 @@ test('验收提示里带产出原文与标记，便于模型引用', () => {
   assert.match(messages[0].content, /evidence/)
   assert.match(messages[1].content, /把 runStore 的 checkpoints/)
 })
+
+test('有工具记录时，验收提示里要出现「事实来源」与逐条记录', () => {
+  const messages = buildJudgeMessages({
+    label: '实现',
+    kind: 'agent',
+    goal: '把合并逻辑写出来',
+    text: '测试通过，全部绿灯。',
+    evidence: [
+      { name: 'run_command', ok: false, summary: 'npm test' },
+      { name: 'write_file', ok: true, summary: 'write_file src/merge.ts' },
+    ],
+  })
+  const joined = messages.map((message) => message.content).join('\n')
+  assert.match(joined, /事实来源/)
+  assert.match(joined, /npm test — 失败/)
+  assert.match(joined, /write_file src\/merge\.ts — 成功/)
+  /* 关键：要明确告诉验收员「声称测试通过但记录失败」该判什么 */
+  assert.match(joined, /测试通过/)
+})
+
+test('没有工具记录时不加这段，避免凭空要求证据', () => {
+  const messages = buildJudgeMessages({
+    label: '输入', kind: 'input', goal: '拆要点', text: '要点一：先定冲突语义。',
+  })
+  const joined = messages.map((message) => message.content).join('\n')
+  assert.ok(!joined.includes('事实来源'))
+})

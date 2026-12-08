@@ -43,6 +43,13 @@ export function buildJudgeMessages(input: {
   kind: string
   goal: string
   text: string
+  /**
+   * 节点执行期间的工具调用记录。
+   *
+   * 这是「事实来源」：交付里的自述可能夸大，工具记录不会 ——
+   * 说测试通过但退出码是 1，这里能一眼看出来。
+   */
+  evidence?: { name: string; ok: boolean; summary: string }[]
 }): { role: 'system' | 'user'; content: string }[] {
   const clipped = input.text.length > 6000 ? `${input.text.slice(0, 6000)}\n…（后有截断）` : input.text
 
@@ -55,6 +62,16 @@ export function buildJudgeMessages(input: {
         '判定标准：',
         `- ${criteriaFor(input.kind)}`,
         '- 有具体依据才判通过；只有结论、没有依据的，判拒收',
+        '',
+        ...(input.evidence?.length
+          ? [
+            '- 下面会给出这个节点执行期间的工具调用记录，**它是事实来源**；',
+            '  交付里的事实性声称（测过、读过、改过）必须和它对得上，对不上就判拒收并指出矛盾；',
+            '- 交付说「测试通过」但记录里有失败的命令 → 拒收；',
+            '- 交付说「读过/改过某文件」但记录里没有对应调用 → 证据不足，拒收；',
+            '- 记录里有的、交付没提，不算问题（那只是过程）。',
+          ]
+          : []),
         '',
         '只输出一个 JSON 对象，不要解释文字、不要代码围栏：',
         '{"accepted":true,"reason":"一句话","evidence":["产出里的原句1","原句2"],"missing":""}',
@@ -71,6 +88,13 @@ export function buildJudgeMessages(input: {
         `整条流水线的目标：${input.goal}`,
         `这一步：${input.label}（类型 ${input.kind}）`,
         '',
+        ...(input.evidence?.length
+          ? [
+            '这个节点执行期间的工具调用（事实来源）：',
+            ...input.evidence.map((item) => `- ${item.summary} — ${item.ok ? '成功' : '失败'}`),
+            '',
+          ]
+          : []),
         '执行者交上来的产出：',
         '---',
         clipped,
@@ -123,7 +147,7 @@ export async function judgeDelivery(
   provider: ProviderRecord,
   apiKey: string,
   model: string,
-  input: { label: string; kind: string; goal: string; text: string },
+  input: { label: string; kind: string; goal: string; text: string; evidence?: { name: string; ok: boolean; summary: string }[] },
   signal: AbortSignal,
 ): Promise<Verdict> {
   let raw = ''

@@ -412,7 +412,14 @@ async function runNode(
       ctx.provider,
       ctx.apiKey,
       ctx.request.model,
-      { label: block.label, kind: block.kind, goal: ctx.request.goal, text: summaryText },
+      {
+        label: block.label,
+        kind: block.kind,
+        goal: ctx.request.goal,
+        text: summaryText,
+        /* 把工具记录交给验收员：它才能发现「说测试通过、实际退出码 1」 */
+        evidence: toolRuns,
+      },
       ctx.signal,
     )
     ctx.spent.tokens += 0 /* 验收的 token 不计入预算：它不属于交付成本 */
