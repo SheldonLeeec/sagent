@@ -244,3 +244,67 @@ test('预算把验收和失败的调用也算进去', async () => {
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('预算用尽也要落盘，续跑时重新计一轮预算', async () => {
+  const dir = await temp()
+  const store = createCheckpointStore(dir)
+  const registry = createRunRegistry()
+  try {
+    /* 预算下限是 10000（防止被设成 1），所以每轮报 3000+3000：
+       a、b 跑完累计 12000 超过上限，c 该被拦在半路 */
+    const cli = {
+      async *stream(req) {
+        const isJudge = (req.messages[0]?.content ?? '').includes('验收员')
+        yield { type: 'usage', inputTokens: 1800, outputTokens: 1200 }
+        if (isJudge) {
+          const body = (req.messages[1]?.content ?? '').split('---')[1]?.trim() ?? ''
+          yield { type: 'text', text: JSON.stringify({ accepted: true, reason: 'ok', evidence: [body.slice(0, 20)] }) }
+        } else {
+          yield { type: 'text', text: '这是节点的实质产出与依据。'.repeat(4) }
+        }
+        yield { type: 'done', reason: 'stop' }
+      },
+    }
+
+    const req = {
+      ...request,
+      budget: { maxTokens: 10_000 },
+      blocks: [block('a', 'input', '需求'), block('b', 'agent', '实现'), block('c', 'output', '交付')],
+      edges: [{ from: 'a', to: 'b' }, { from: 'b', to: 'c' }],
+    }
+
+    const snapshot = await drive(registry, 'wf-budget-stop', req, cli, store)
+    assert.equal(snapshot.status, 'failed')
+
+    const saved = await store.load('wf-x')
+    assert.ok(saved, '预算用尽时必须落盘 —— 否则用户不知道从哪儿继续')
+    assert.equal(saved.status, 'interrupted')
+    assert.ok(saved.outputs['a@1'], '已完成的节点产出要在')
+    assert.ok(saved.outputs['b@1'], 'b 在超限之前已经跑完，也该留档')
+    assert.ok(!saved.outputs['c@1'], 'c 被预算拦下，不该有产出')
+
+    /* 续跑不带新额度：沿用旧额度 + 旧用量，会立刻再次中止（刻意的，见 ORCHESTRATION §5）。
+       路由层就是这么传的：request.budget 取检查点里的那份 */
+    const registry2 = createRunRegistry()
+    const stillStuck = await drive(
+      registry2, 'wf-budget-stuck',
+      { ...req, budget: saved.request.budget },
+      cli, store, { resume: saved },
+    )
+    assert.equal(stillStuck.status, 'failed', '没给新额度就不该偷偷重置')
+
+    /* 续跑带新额度：这是重新授权，预算从 0 起算（路由层会把 freshBudget 置为 true） */
+    const registry3 = createRunRegistry()
+    const resumed = await drive(
+      registry3, 'wf-budget-resume',
+      { ...req, budget: { maxTokens: 30_000 } },
+      cli, store, { resume: saved, freshBudget: true },
+    )
+    assert.equal(resumed.status, 'done', '给了新额度就该能接着跑完')
+    /* 剩下两个节点跑完了 */
+    const final = await store.load('wf-x')
+    assert.ok(final?.outputs['b@1'] && final?.outputs['c@1'], 'b、c 都该有产出')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

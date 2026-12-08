@@ -400,7 +400,8 @@ export function App() {
   const workflowAbort = useRef<AbortController | null>(null)
   const workflowRunId = useRef('')
   /* 上一次跑挂了但有检查点：界面显示「继续」，从最后一个完成节点接着跑 */
-  const [resumable, setResumable] = useState<{ id: string; done: number } | null>(null)
+  /* budget / tokens：续跑时用来判断「是不是预算把它挡住的」 */
+  const [resumable, setResumable] = useState<{ id: string; done: number; budget?: number; tokens?: number } | null>(null)
   useEffect(() => () => workflowAbort.current?.abort(), [])
 
   /**
@@ -614,7 +615,7 @@ export function App() {
       if (!finished) return
       const checkpoint = await workflowClient.checkpoint(runId).catch(() => null)
       if (checkpoint && checkpoint.status !== 'done') {
-        setResumable({ id: runId, done: checkpoint.done })
+        setResumable({ id: runId, done: checkpoint.done, budget: checkpoint.budget, tokens: checkpoint.tokens })
       }
     })()
   }
@@ -622,14 +623,25 @@ export function App() {
   /** 从检查点继续：只跑剩下的节点，已完成的不再花钱 */
   const resumeWorkflow = () => {
     if (!resumable || flow.running) return
+
+    /* 上次是因为预算被挡住的？续跑就再给一份同等额度 ——
+       不给的话服务端会沿用旧用量，一上来又中止，用户会以为「继续」坏了。
+       没超预算就原样传 undefined，不额外授权。 */
+    const used = resumable.tokens ?? 0
+    const cap = resumable.budget
+    const topped = cap && used >= cap ? cap * 2 : undefined
     updateFlow((current) => ({ ...current, running: true, activeIds: [], log: [], progress: '从检查点继续' }))
     void workflowClient
-      .resume(resumable.id)
+      .resume(resumable.id, topped)
       .then(({ runId, done }) => {
         setResumable(null)
         updateFlow((current) => ({
           ...current,
-          log: [...current.log, { key: `resume-${Date.now()}`, text: `沿用 ${done} 个已完成节点，只跑剩下的`, kind: 'input' }],
+          log: [...current.log, {
+            key: `resume-${Date.now()}`,
+            text: `沿用 ${done} 个已完成节点，只跑剩下的${topped ? `（上次预算用尽，本次额度追加到 ${topped.toLocaleString('en-US')}）` : ''}`,
+            kind: 'input' as const,
+          }],
         }))
         attachWorkflow(runId)
       })

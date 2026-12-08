@@ -506,11 +506,28 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
 
     const runId = `${checkpoint.runId}-r${Date.now().toString(36).slice(-4)}`
     registry.create(runId)
-    const request = { ...checkpoint.request, runId, providerId, model }
+
+    /* 新额度：显式传了才算「重新授权」，预算从 0 起算（见 ORCHESTRATION §5）。
+       不传就沿用上次用量 —— 预算用尽过的流水线会立刻再次中止，这是刻意的：
+       无限续跑等于没有预算。 */
+    const asked = body.budget
+    const maxTokens = asked && typeof asked === 'object' && typeof (asked as { maxTokens?: unknown }).maxTokens === 'number'
+      ? Math.max(10_000, (asked as { maxTokens: number }).maxTokens)
+      : undefined
+    const request = {
+      ...checkpoint.request,
+      runId,
+      providerId,
+      model,
+      /* 没给新额度就沿用检查点里的旧额度；重置与否由 freshBudget 单独表达 */
+      budget: maxTokens ? { ...checkpoint.request.budget, maxTokens } : checkpoint.request.budget,
+    }
     /* 锁的释放在这条 run 真正结束时 —— 不是在这里发出去就算结束 */
     void executeWorkflow(registry, runId, request, provider, apiKey, openAICompatClient, {
       resume: checkpoint,
       runId: checkpoint.runId,
+      /* 显式给了新额度才算重新授权（预算从 0 起算），不传就沿用上次用量 */
+      freshBudget: Boolean(maxTokens),
     }).finally(() => localCheckpoints.release(checkpoint.runId))
     send(res, 202, { runId, resumedFrom: checkpoint.runId, done: Object.keys(checkpoint.outputs).length } as unknown as Json)
     return
@@ -530,6 +547,9 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       done: Object.keys(checkpoint.outputs).length,
       at: checkpoint.at,
       goal: checkpoint.request.goal,
+      /* 前端据此判断「是不是预算把它挡住的」，续跑时给一个更大的额度 */
+      tokens: checkpoint.tokens,
+      budget: checkpoint.request.budget?.maxTokens,
     } as unknown as Json)
     return
   }

@@ -52,7 +52,7 @@ type NodeContext = {
   /** 已完成的节点产出，按 `id@round` 存 */
   outputs: Map<string, string>
   roles: Map<string, WorkflowSeat>
-  spent: { tokens: number }
+  spent: { tokens: number; judgeTokens: number }
   /**
    * 某个节点刚跑完就落一次盘。
    *
@@ -70,7 +70,7 @@ export async function executeWorkflow(
   apiKey: string,
   client: ModelClient,
   /* 恢复与落盘：不传就按默认目录存，测试可注入 */
-  options: { resume?: WorkflowCheckpoint; store?: CheckpointStore; runId?: string } = {},
+  options: { resume?: WorkflowCheckpoint; store?: CheckpointStore; runId?: string; freshBudget?: boolean } = {},
 ): Promise<void> {
   const store = options.store ?? localCheckpoints
   const resumed = options.resume
@@ -103,19 +103,33 @@ export async function executeWorkflow(
     registry, runId, request, provider, apiKey, client, signal,
     outputs: new Map(),
     roles,
-    spent: { tokens: 0 },
+    spent: { tokens: 0, judgeTokens: 0 },
   }
 
+  /* 历史累计：续跑时要把上次花掉的算进总量（只看不用）。
+   *
+   * 预算语义（见 ORCHESTRATION §5）：**恢复不自动重置额度**，否则反复点「继续」
+   * 就成了无限预算。但也不能让用尽过的流水线彻底续不动 —— 所以规则是
+   * 「显式带新额度才重置」：请求里给了 budget.maxTokens，就是一次重新授权，
+   * 本轮从 0 开始计；没给就沿用上次的用量，可能立刻再次中止（报错会说明原因）。 */
+  let spentBefore = 0
+  /* 「重置」由调用方显式声明，不看 request.budget 有没有值 ——
+     续跑沿用检查点里的旧额度时，那个值也是有的 */
+  const freshBudget = Boolean(options.freshBudget)
   const outcomes: NodeOutcome[] = resumed?.outcomes ? [...resumed.outcomes] : []
 
   /* 恢复：把上次已完成的产出灌回去，这几步不会再跑，也就不会再花钱 */
   if (resumed) {
     for (const [taskId, text] of Object.entries(resumed.outputs)) ctx.outputs.set(taskId, text)
-    ctx.spent.tokens = resumed.tokens
+    spentBefore = resumed.tokens
+    ctx.spent.tokens = freshBudget ? 0 : resumed.tokens
     registry.emit(runId, {
       type: 'task.note',
       taskId: runId,
-      text: `从检查点继续：已完成 ${Object.keys(resumed.outputs).length} 个节点，只跑剩下的`,
+      text: `从检查点继续：已完成 ${Object.keys(resumed.outputs).length} 个节点，只跑剩下的`
+        + (spentBefore
+          ? `（上次花掉 ${spentBefore.toLocaleString('en-US')} token，${freshBudget ? '本次按新额度重新计' : '沿用原额度'}）`
+          : ''),
     })
   }
 
@@ -136,7 +150,7 @@ export async function executeWorkflow(
         outputs: Object.fromEntries(ctx.outputs),
         outcomes,
         wavesDone: currentWave,
-        tokens: ctx.spent.tokens,
+        tokens: spentBefore + ctx.spent.tokens,
       }))
       .catch(() => {})
     return saving
@@ -160,7 +174,14 @@ export async function executeWorkflow(
         return
       }
       if (ctx.spent.tokens >= tokenBudget) {
-        registry.fail(runId, 'internal', `token 预算用尽（${ctx.spent.tokens}），已中止`)
+        /* 和超时一样先落盘：不落的话检查点还停在上一次的状态，
+           用户想「继续」都不知道从哪儿继续 */
+        await persist('interrupted', index)
+        const judge = ctx.spent.judgeTokens
+        const detail = judge
+          ? `，其中验收 ${judge.toLocaleString('en-US')}（${Math.round(judge / ctx.spent.tokens * 100)}%）`
+          : ''
+        registry.fail(runId, 'internal', `token 预算用尽：已用 ${ctx.spent.tokens.toLocaleString('en-US')} / 上限 ${tokenBudget.toLocaleString('en-US')}${detail}。进度已保存 —— 继续时给一个新的额度才能接着跑`)
         return
       }
 
@@ -241,7 +262,8 @@ export async function executeWorkflow(
         evidence: [],
         criteria: [{ id: 'nodes', met: outcomes.every((outcome) => outcome.status === 'done') }],
         risks: [],
-        spend: { tokens: ctx.spent.tokens, ms: Date.now() - startedAt },
+        /* 报给用户的是总量（含续跑前的历史），不是本轮 */
+        spend: { tokens: spentBefore + ctx.spent.tokens, ms: Date.now() - startedAt },
       },
     })
   } catch (error) {
@@ -429,7 +451,7 @@ async function runNode(
         })
         return runNode(ctx, step, byId, attempt + 1, `${verdict.reason}。${verdict.missing}`)
       }
-      return rejectNode(ctx, step, block, taskId, verdict, startedAt, 0)
+      return rejectNode(ctx, step, block, taskId, verdict, startedAt, tokens)
     }
 
     const judged = await judgeDelivery(
@@ -449,8 +471,12 @@ async function runNode(
     )
     /* 验收本身也是一次模型调用：它花掉的 token 一样算进预算。
        以前这里写的是 += 0，注释说「不属于交付成本」—— 但预算是「这次运行总共花多少」，
-       不记它就会在超出预算时才知道，诊断时又找不到钱花在哪。 */
-    ctx.spent.tokens += judged.tokens ?? 0
+       不记它就会在超出预算时才知道，诊断时又找不到钱花在哪。
+       单独记 judgeTokens：实测验收能占到总用量三分之一，出问题时要能一眼看出来。 */
+    if (judged.tokens) {
+      ctx.spent.tokens += judged.tokens
+      ctx.spent.judgeTokens += judged.tokens
+    }
 
     if (!judged.accepted && attempt < 2) {
       ctx.registry.emit(ctx.runId, {
@@ -463,7 +489,7 @@ async function runNode(
     }
 
     if (!judged.accepted) {
-      return rejectNode(ctx, step, block, taskId, judged, startedAt, 0)
+      return rejectNode(ctx, step, block, taskId, judged, startedAt, tokens)
     }
 
     ctx.outputs.set(taskId, summaryText)

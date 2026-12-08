@@ -10,9 +10,9 @@ export type WorkflowClient = {
   events(runId: string, from: number, signal: AbortSignal): AsyncIterable<SseFrame>
   cancel(runId: string): Promise<void>
   /** 检查点状态：status 不是 done 就能续跑 */
-  checkpoint(workflowId: string): Promise<{ runId: string; status: string; done: number }>
+  checkpoint(workflowId: string): Promise<{ runId: string; status: string; done: number; tokens?: number; budget?: number }>
   /** 从检查点继续：新开一条 run，只跑剩下的节点 */
-  resume(workflowId: string): Promise<{ runId: string; resumedFrom: string; done: number }>
+  resume(workflowId: string, maxTokens?: number): Promise<{ runId: string; resumedFrom: string; done: number }>
 }
 
 const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
@@ -84,11 +84,12 @@ export function createWorkflowClient(base = ''): WorkflowClient {
       }
     },
 
-    async resume(workflowId) {
+    async resume(workflowId, maxTokens) {
       const response = await fetch(`${base}/api/workflows/${encodeURIComponent(workflowId)}/resume`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({}),
+        /* 传了额度就是「再给一份」，服务端据此重置本轮用量（见 ORCHESTRATION §5） */
+        body: JSON.stringify(maxTokens ? { budget: { maxTokens } } : {}),
       })
       const body = (await response.json().catch(() => ({}))) as Record<string, unknown>
       if (!response.ok) throw new Error(typeof body.error === 'string' ? body.error : `HTTP ${response.status}`)
