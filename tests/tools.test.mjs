@@ -127,3 +127,29 @@ test('工作区目录还没建时，. 不算越界，但要说清「目录不存
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('run_command：带引号的命令必须真拿到输出（Windows 上曾被静默吞掉）', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sagent-cmd-'))
+  try {
+    const exec = tool('run_command')
+    const result = await exec.run({ command: 'node -e "console.log(1+1)"' }, ctx(dir, true))
+    assert.equal(result.ok, true, '退出码应该是 0')
+    /* 关键：不是「退出码 0 但没有输出」——那种静默失败比报错更糟，
+       模型会以为命令成功了，然后基于「没有输出」做判断 */
+    assert.match(result.content, /2/, `应该拿到 2，实际：${result.content.slice(0, 120)}`)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('run_command：&& 与管道不被引号修复弄坏', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sagent-cmd-'))
+  try {
+    const exec = tool('run_command')
+    const chained = await exec.run({ command: 'echo one && echo two' }, ctx(dir, true))
+    assert.match(chained.content, /one/)
+    assert.match(chained.content, /two/)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

@@ -109,6 +109,25 @@ export function trimHistory(history: Turn[], maxChars = 24_000): TrimResult {
 }
 
 /** 系统提示：角色、工作区、地图、行为约束。分块拼，不写成一坨模板 */
+/**
+ * 当前时间，写进系统提示词。
+ *
+ * 不注入的话，模型想知道「今天几号」只能去跑命令 —— 实测它为这一件事跑了
+ * 三次：两次 `node -e "console.log(new Date())"` 在 Windows 上因为引号被
+ * shell 吃掉而失败（exit 1），第三次 `echo %date%` 才成。三次工具调用、
+ * 三轮上下文重发，只为了一个本来就在进程里的事实。
+ *
+ * 固定用 GMT+8：这是给中文用户的本地面板，显示的日期要和他的日历一致。
+ */
+export function nowText(at = Date.now()): string {
+  const date = new Date(at)
+  /* 按 UTC+8 手工换算，不依赖运行机器的时区设置 */
+  const local = new Date(date.getTime() + 8 * 3600 * 1000)
+  const pad = (value: number) => String(value).padStart(2, '0')
+  const week = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][local.getUTCDay()]
+  return `${local.getUTCFullYear()}-${pad(local.getUTCMonth() + 1)}-${pad(local.getUTCDate())}（${week}）${pad(local.getUTCHours())}:${pad(local.getUTCMinutes())}`
+}
+
 export function buildSystemPrompt(input: {
   roleId: string
   roleName?: string
@@ -126,6 +145,7 @@ export function buildSystemPrompt(input: {
     input.roleName
       ? `本次任务以「${input.roleName}」的身份执行${input.roleBrief ? `。这个角色的职责：${input.roleBrief}` : ''}。`
       : `本次任务以角色「${input.roleId}」的身份执行。`,
+    `现在：${nowText()}（GMT+8）。涉及「今天/本周/最近」时以这个为准，不要跑命令去查，也不要猜。`,
     `工作区：${input.workspaceDir}`,
     input.fullAccess
       ? '权限：完全访问（可以写文件、建目录、执行命令）。'
@@ -140,6 +160,9 @@ export function buildSystemPrompt(input: {
     [
       '规则：',
       '1. 先看再改：改文件前用 read_file 确认原文，不要凭猜测编辑。',
+      '   但**先判断该不该看**：用户问的是通用设计、概念、选型时，直接用你已有的知识回答；',
+      '   只有问题明确涉及这个仓库（「这里的 X 怎么实现」「改这个函数」）才需要读代码。',
+      '   为了显得严谨而把仓库翻一遍，代价是几十秒和几万 token —— 用户感觉是「慢」，不是「认真」。',
       '2. 引用代码时给文件名和行号。',
       '3. 找不到就说找不到，不要编造路径。',
       '4. 结论写在最前面，过程可以简短。',

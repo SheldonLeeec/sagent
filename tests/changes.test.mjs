@@ -80,7 +80,9 @@ test('同一文件改两次：倒序撤销，先回到中间版本再回到原�
     await writeFile(join(box.ws, 'd.txt'), 'v2', 'utf8')
 
     const result = await undoChanges({ runId: 'r4', workspaceDir: box.ws, root: box.data })
-    assert.equal(result.done.length, 2)
+    /* 两次修改算一个文件：界面说「已恢复 2 个文件」会让人以为动了两份 */
+    assert.deepEqual(result.done, ['d.txt'])
+    /* 但内容要一档一档退回去：v2 → v1 → v0 */
     assert.equal(await readFile(join(box.ws, 'd.txt'), 'utf8'), 'v0')
   } finally {
     await box.cleanup()
@@ -167,5 +169,25 @@ test('运行账本与工作流检查点不能共用目录（会互相覆盖）',
     assert.equal(log?.summary, '跑完了')
   } finally {
     await rm(data, { recursive: true, force: true })
+  }
+})
+
+test('撤销结果按文件去重：同一文件改两次只报一次', async () => {
+  const { recordChange, undoChanges } = await import('../server/changes.ts')
+  const data = await mkdtemp(join(tmpdir(), 'sagent-undo-'))
+  const workspace = await mkdtemp(join(tmpdir(), 'sagent-ws-'))
+  try {
+    await writeFile(join(workspace, 'a.txt'), 'v2', 'utf8')
+    await recordChange({ runId: 'r1', rel: 'a.txt', before: null, after: 'v1', root: data })
+    await recordChange({ runId: 'r1', rel: 'a.txt', before: 'v1', after: 'v2', root: data })
+
+    const result = await undoChanges({ runId: 'r1', workspaceDir: workspace, root: data })
+    assert.deepEqual(result.done, ['a.txt'], '一个文件只该报一次')
+    assert.equal(result.conflicts.length, 0)
+    /* 倒序撤到底：先回到 v1，再删掉（因为最开始不存在） */
+    await assert.rejects(readFile(join(workspace, 'a.txt'), 'utf8'))
+  } finally {
+    await rm(data, { recursive: true, force: true })
+    await rm(workspace, { recursive: true, force: true })
   }
 })

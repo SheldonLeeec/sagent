@@ -457,6 +457,10 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       fail(res, 400, 'goal 不能为空')
       return
     }
+    if (body.goal.length > MAX_GOAL_CHARS) {
+      fail(res, 400, `goal 太长（${Math.round(body.goal.length / 1024)}KB，上限 ${MAX_GOAL_CHARS / 1024}KB）—— 请把它拆成几条，或者存成文件后让我读`)
+      return
+    }
 
     const provider = getProvider(body.providerId)
     if (!provider) {
@@ -474,6 +478,13 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     }
 
     const runId = body.runId || randomUUID()
+    /* 同一个 runId 重复提交时不能悄悄覆盖：正在跑的那条会变成孤儿 ——
+       SSE 连接还挂着，但 registry 里已经换成新的对象，它的终态永远发不出去，
+       而它的模型调用还在继续花钱 */
+    if (registry.get(runId)?.status === 'running') {
+      fail(res, 409, '这个 runId 已经在跑了，换一个或等它结束')
+      return
+    }
     registry.create(runId)
     void executeRun(registry, runId, body, provider, apiKey).finally(() => registry.prune())
     send(res, 202, { runId })
@@ -572,6 +583,10 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       fail(res, 400, 'goal 不能为空')
       return
     }
+    if (body.goal.length > MAX_GOAL_CHARS) {
+      fail(res, 400, `goal 太长（${Math.round(body.goal.length / 1024)}KB，上限 ${MAX_GOAL_CHARS / 1024}KB）—— 请把它拆成几条，或者存成文件后让我读`)
+      return
+    }
     if (!Array.isArray(body.blocks) || !body.blocks.length) {
       fail(res, 400, '画布是空的')
       return
@@ -593,6 +608,13 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     }
 
     const runId = body.runId || randomUUID()
+    /* 同一个 runId 重复提交时不能悄悄覆盖：正在跑的那条会变成孤儿 ——
+       SSE 连接还挂着，但 registry 里已经换成新的对象，它的终态永远发不出去，
+       而它的模型调用还在继续花钱 */
+    if (registry.get(runId)?.status === 'running') {
+      fail(res, 409, '这个 runId 已经在跑了，换一个或等它结束')
+      return
+    }
     registry.create(runId)
     void executeWorkflow(registry, runId, body, provider, apiKey, openAICompatClient)
       .finally(() => registry.prune())
@@ -775,6 +797,19 @@ export function startMcp(path?: string) {
 }
 
 /* 测试里 import 这个模块拿 app，不会自动监听端口 */
+/**
+ * 单条 goal 的上限。
+ *
+ * 4MB 的 body 上限是给长对话历史留的，不是给一条指令留的。
+ * 实测 300KB 的 goal 会被照收然后整段发给模型 —— 一次就把预算烧穿，
+ * 用户的观感是「点了发送之后卡住、然后报超出预算」。
+ * 32KB 约合一万 token，够放一篇长文了。
+ */
+const MAX_GOAL_CHARS = 32 * 1024
+
+/** 给测试用：直接操作运行注册表（建一个占位的 run 验「重名被挡」） */
+export const runRegistry = registry
+
 export const app = server
 
 const isMain = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]).href

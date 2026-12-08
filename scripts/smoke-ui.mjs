@@ -50,6 +50,7 @@ class Cdp {
     this.socket = socket
     this.nextId = 1
     this.pending = new Map()
+    this.listeners = new Map()
     socket.addEventListener('message', (event) => {
       let message
       try {
@@ -57,13 +58,22 @@ class Cdp {
       } catch {
         return
       }
-      if (typeof message.id !== 'number') return
+      /* 没有 id 的是事件（异常、控制台日志），分发给订阅者 */
+      if (typeof message.id !== 'number') {
+        const handler = this.listeners.get(message.method)
+        if (handler) handler(message.params)
+        return
+      }
       const pending = this.pending.get(message.id)
       if (!pending) return
       this.pending.delete(message.id)
       if (message.error) pending.reject(new Error(message.error.message ?? 'CDP 调用失败'))
       else pending.resolve(message.result)
     })
+  }
+
+  on(method, handler) {
+    this.listeners.set(method, handler)
   }
 
   send(method, params = {}, sessionId) {
@@ -133,6 +143,18 @@ async function main() {
     })
 
     const cdp = new Cdp(socket)
+    /* 真的把页面里的异常接住 —— 之前那版查的是 window.__smokeErrors，
+       而那个变量从来没被赋值过，这一项等于永远通过 */
+    const pageErrors = []
+    cdp.on('Runtime.exceptionThrown', (params) => {
+      const detail = params?.exceptionDetails
+      pageErrors.push(detail?.exception?.description ?? detail?.text ?? '未知异常')
+    })
+    cdp.on('Runtime.consoleAPICalled', (params) => {
+      if (params?.type !== 'error') return
+      pageErrors.push((params.args ?? []).map((item) => item.value ?? item.description ?? '').join(' '))
+    })
+
     await cdp.send('Page.enable')
     await cdp.send('Runtime.enable')
 
@@ -189,16 +211,29 @@ async function main() {
       check('连接器面板渲染', openedConnectors && hasPanel)
     }
 
-    /* 5. 截图存档：出问题时有东西可看 */
+    /* 5. 刷新之后还能用（会话是从本地存储恢复的） */
+    await cdp.send('Page.reload')
+    await sleep(3000)
+    const afterReload = await evaluate(`(() => {
+      const composer = document.querySelector('textarea')
+      return {
+        composer: Boolean(composer),
+        /* 卡在「正在运行」是最常见的刷新后遗症：本地记着 running，但服务端早跑完了 */
+        stuck: document.body.innerText.includes('正在思考') || document.body.innerText.includes('运行中'),
+      }
+    })()`)
+    check('刷新后仍可用', afterReload.composer)
+    check('刷新后没有卡在运行中', !afterReload.stuck)
+
+    /* 6. 截图存档：出问题时有东西可看 */
     await sleep(400)
     const shot = await cdp.send('Page.captureScreenshot', { format: 'png' })
     const shotPath = join(shotDir, `smoke-${Date.now()}.png`)
     writeFileSync(shotPath, Buffer.from(shot.data, 'base64'))
     console.log(`[smoke] 截图：${shotPath}`)
 
-    /* 6. 控制台不能有未捕获错误 */
-    const errors = await evaluate('window.__smokeErrors || []')
-    check('页面没有未捕获异常', !errors.length, errors.join('; '))
+    /* 7. 控制台不能有未捕获错误 */
+    check('页面没有未捕获异常', !pageErrors.length, pageErrors.slice(0, 2).join(' | '))
   } finally {
     try { socket?.close() } catch { /* 已经关了 */ }
     child.kill()

@@ -206,7 +206,9 @@ export async function undoChanges(input: {
 
   /* 撤掉的从台账里移除，冲突的留着 —— 用户处理完还能再撤一次 */
   await writeLedger(input.runId, remained, root).catch(() => {})
-  return { done, conflicts }
+  /* 同一个文件改过两次会进 done 两次：界面说「已恢复 2 个文件」会让人
+     以为动了两份，按路径去重 */
+  return { done: [...new Set(done)], conflicts }
 }
 
 /** 清理：只留最近 50 个 run 的台账，避免磁盘无限长 */

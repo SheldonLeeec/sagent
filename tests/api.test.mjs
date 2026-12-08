@@ -12,7 +12,7 @@ import { join } from 'node:path'
 const dataDir = await mkdtemp(join(tmpdir(), 'sagent-api-'))
 process.env.SAGENT_DATA_DIR = dataDir
 
-const { app } = await import('../server/index.ts')
+const { app, runRegistry } = await import('../server/index.ts')
 
 await new Promise((resolve) => app.listen(0, '127.0.0.1', resolve))
 const base = `http://127.0.0.1:${app.address().port}`
@@ -158,6 +158,44 @@ test('图片服务：回真图与正确 Content-Type，坏 id 404', async () => 
   /* 形状不对的 id 不进入读盘逻辑 */
   const bad = await fetch(`${base}/api/file/..%2F..%2Fetc%2Fpasswd`)
   assert.equal(bad.status, 404)
+})
+
+test('goal 太长直接拒：4MB 的 body 上限是给历史留的，不是给一条指令', async () => {
+  const long = 'x'.repeat(40 * 1024)
+  const { status, body } = await json('/api/runs', {
+    method: 'POST',
+    body: JSON.stringify({
+      protocol: 1, runId: 'too-long', goal: long,
+      providerId: 'deepseek', model: 'deepseek-chat',
+      workspaceDir: dataDir, history: [],
+    }),
+  })
+  assert.equal(status, 400)
+  assert.match(body.error, /太长/)
+})
+
+test('同一个 runId 不能重复提交：会把正在跑的那条变成孤儿', async () => {
+  /* 不真的跑模型：只验证「已存在且 running」这道闸。
+     起一个永远跑不完的 run 不现实，所以直接占用 id 再打一次 */
+  /* 先写一个假密钥过掉 provider 校验（不会真的调模型：下面这个 runId 我们
+     自己先占住，请求在 create 之前就被挡回去了） */
+  await json('/api/providers/deepseek/secret', {
+    method: 'PUT',
+    body: JSON.stringify({ key: 'sk-fake-for-test' }),
+  })
+  runRegistry.create('dup-test')
+
+  const second = await json('/api/runs', {
+    method: 'POST',
+    body: JSON.stringify({
+      protocol: 1, runId: 'dup-test', goal: '再发一次',
+      providerId: 'deepseek', model: 'deepseek-chat',
+      workspaceDir: dataDir, history: [],
+    }),
+  })
+  assert.equal(second.status, 409, '重复的 runId 必须被挡住')
+  assert.match(second.body.error, /已经在跑/)
+  runRegistry.cancel('dup-test')
 })
 
 test('收尾：关服务并清临时目录', async () => {

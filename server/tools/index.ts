@@ -343,13 +343,27 @@ export const builtinTools: Tool[] = [
         await mkdir(cwd, { recursive: true }).catch(() => {})
 
         return await new Promise<ToolResult>((resolvePromise) => {
-          const child = spawn(isWindows ? 'cmd' : 'bash', isWindows ? ['/c', command] : ['-lc', command], {
+          /**
+           * Windows 上的引号：`spawn('cmd', ['/c', command])` 会让 Node 给参数
+           * 再加一层引号并把内部的双引号转义成 `\"`，而 cmd 不认这种转义 ——
+           * 命令里带引号时会被悄悄吃掉一部分。
+           *
+           * 实测 `node -e "console.log(1+1)"` 经这条路走：exit 0、**零输出**。
+           * 静默失败比报错更糟：模型以为成功了，然后基于「没有输出」做判断。
+           * 修法和 MCP 那边一样：整条命令外面再包一层引号 + windowsVerbatimArguments，
+           * 让 Node 原样传给 cmd，由 cmd 自己按规则剥。
+           */
+          const shellArgs = isWindows
+            ? ['/d', '/s', '/c', `"${command}"`]
+            : ['-lc', command]
+          const child = spawn(isWindows ? (process.env.comspec || 'cmd.exe') : 'bash', shellArgs, {
             cwd,
             windowsHide: true,
             /* 不继承全量环境：那里面有模型密钥，一条 env 就抄走了 */
             env: sandboxEnv(),
             /* POSIX 上开新进程组，超时才能按组杀干净 */
             detached: !isWindows,
+            windowsVerbatimArguments: isWindows,
           })
 
           let output = ''
