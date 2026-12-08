@@ -73,17 +73,25 @@ export function useMeeting({ workspaceId, workspaceDir, roles, provider, fallbac
   /**
    * 开一场会。
    *
-   * `seatIds` 是可选的角色名单：对话里「提议开会」时，模型会给一版建议名单，
+   * `seatList` 是可选座位：对话里「提议开会」时模型会给一版建议名单，
    * 用户点确认后要按这份名单开，而不是按上一次会议留下的座位。
-   * 不传就沿用当前座位。
+   * 也接受直接传角色对象 —— 刚补进来的角色还没进 roles props，按 id 查不到人。
    */
-  const start = (topic: string, seatIds?: string[]) => {
+  const start = (topic: string, seatList?: (string | { id: string; name: string; brief?: string })[]) => {
     const meetingId = `mtg-${Date.now().toString(36)}-${Math.floor(Math.random() * 1000)}`
-    const chosen = (seatIds?.length ? seatIds : meeting.seats).filter((id) => id !== 'host')
-    const seats = chosen.map((id) => {
-      const item = roles.find((roleItem) => roleItem.id === id)
-      return { id, name: item?.name ?? id, brief: item?.description }
-    })
+
+    const resolved = (seatList?.length ? seatList : meeting.seats)
+      .map((seat) => {
+        if (typeof seat === 'string') {
+          const item = roles.find((roleItem) => roleItem.id === seat)
+          return { id: seat, name: item?.name ?? seat, brief: item?.description }
+        }
+        return seat
+      })
+      .filter((seat) => seat.id !== 'host')
+
+    const seats = resolved
+    const chosen = resolved.map((seat) => seat.id)
 
     setMeeting({ ...initialMeeting, meetingId, topic, seats: ['host', ...chosen], running: true, round: 1 })
 

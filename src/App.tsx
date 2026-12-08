@@ -435,14 +435,47 @@ export function App() {
     const proposal = conversation.entries.find((entry) => entry.id === entryId)?.proposal
     if (!proposal) return
 
-    const chosen = proposal.roleIds.length
-      ? proposal.roleIds.slice(0, 4)
-      : roleList.filter((role) => role.id !== 'host').slice(0, 3).map((role) => role.id)
+    /* 按缺口补人：该分类已有角色就用现成的，没有就从种子模板复制一个。
+       补出来的角色直接塞进座位，不等 setRoleList 生效 —— 否则名字会显示成 id。 */
+    const additions: Role[] = []
+    const picked: { id: string; name: string; brief?: string }[] = []
+    const pick = (id: string) => {
+      if (!id || picked.some((seat) => seat.id === id)) return
+      const role = roleList.find((item) => item.id === id) ?? additions.find((item) => item.id === id)
+      picked.push({ id, name: role?.name ?? id, brief: role?.description })
+    }
+
+    proposal.roleIds.slice(0, 4).forEach(pick)
+
+    for (const gap of proposal.gaps) {
+      /* 分类名做宽松匹配：模型可能写「工程」，也可能写「工程组」「后端」 */
+      const group = roleGroups.find((item) =>
+        item.name === gap.group || item.id === gap.group
+        || gap.group.includes(item.name) || item.name.includes(gap.group))
+      if (!group) continue
+      const existing = [...roleList, ...additions].find((item) => (item.groupId ?? groupOfRole[item.id]) === group.id)
+      if (existing) {
+        pick(existing.id)
+        continue
+      }
+      const template = seedRoles.find((item) => (item.groupId ?? groupOfRole[item.id]) === group.id)
+      if (!template) continue
+      const created: Role = { ...template, id: `${template.id}-${Math.random().toString(36).slice(2, 5)}` }
+      additions.push(created)
+      picked.push({ id: created.id, name: created.name, brief: created.description })
+    }
+
+    if (!picked.length) {
+      roleList.filter((role) => role.id !== 'host').slice(0, 3).forEach((role) => pick(role.id))
+    }
+    if (additions.length) setRoleList((current) => [...current, ...additions])
+
     markProposal(entryId)
+    const chosen = picked.map((seat) => seat.id)
 
     if (proposal.kind === 'meeting') {
       setMode('meeting')
-      startMeeting(proposal.topic, chosen)
+      startMeeting(proposal.topic, picked)
       return
     }
 

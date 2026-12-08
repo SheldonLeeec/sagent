@@ -136,6 +136,12 @@ export function ProposalCard({ entry, onAccept, onDismiss, onEditRoles }: {
   if (!proposal || proposal.dismissed) return null
 
   const isMeeting = proposal.kind === 'meeting'
+  const gaps = proposal.gaps.length
+  /* 有缺口时把「补人」写进主按钮，别让用户以为点了会有人缺席 */
+  const goLabel = gaps
+    ? `加 ${gaps} 个角色并${isMeeting ? '开会' : '开工'}`
+    : (isMeeting ? '开会' : '开工')
+
   return (
     <section className="proposal" aria-label={isMeeting ? '建议开会议' : '建议跑工作流'}>
       <header className="proposal-head">
@@ -153,7 +159,7 @@ export function ProposalCard({ entry, onAccept, onDismiss, onEditRoles }: {
       <footer className="proposal-foot">
         {proposal.estimate && <span className="proposal-estimate">{proposal.estimate}</span>}
         <div className="proposal-actions">
-          <button className="proposal-go" onClick={() => onAccept(entry.id)}>{isMeeting ? '开会' : '开工'}</button>
+          <button className="proposal-go" onClick={() => onAccept(entry.id)}>{goLabel}</button>
           <button onClick={() => onDismiss(entry.id)}>直接答</button>
           {proposal.gaps.length > 0 && <button onClick={onEditRoles}>改角色</button>}
         </div>
