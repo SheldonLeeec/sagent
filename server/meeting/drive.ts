@@ -20,6 +20,7 @@ import {
 } from './prompts.ts'
 import type { Seat } from './prompts.ts'
 import { writeMinutes } from './minutes.ts'
+import { collectWithTools } from './seatTools.ts'
 
 /**
  * 会议状态机：主持人判断 → 派活 → 座位发言 → 再判断。
@@ -179,7 +180,7 @@ export async function driveMeeting(ctx: DriveContext): Promise<void> {
 
         registry.pushLine(meetingId, { roleId: 'you', name: '你', round: meeting.round, kind: 'answer', text: answer })
         meeting.transcript.push({ roleId: 'you', name: '你', text: answer })
-        const next = await askHost(ctx, seats, brief, signal)
+        const next = await askHost(ctx, seats, brief, signal, request.userAsk)
         spentTokens += next.tokens
         decision = next.decision
         registry.emit(meetingId, { type: 'host.decided', decision })
@@ -209,21 +210,26 @@ export async function driveMeeting(ctx: DriveContext): Promise<void> {
         independent,
       })
 
-      const spoken = await collect(
-        ctx,
-        [
+      /* 座位可以用只读工具查证：读工作区、抓网页。查过什么会记进 evidence，
+         界面据此标「已查证 / 未查证」—— 不再让凭记忆的判断看起来像核实过。 */
+      const spoken = await collectWithTools({
+        client: ctx.client,
+        provider: ctx.provider,
+        apiKey: ctx.apiKey,
+        model: request.model,
+        messages: [
           { role: 'system', content: buildSeatSystem(speaker, request.topic, brief, kind) },
           {
             role: 'user',
             content: seatPrompt(request.topic, decision.instruction, independent ? [] : meeting.transcript, independent),
           },
         ],
+        workspaceDir: request.workspaceDir,
+        meetingId,
         signal,
-        {
-          temperature: SEAT_TEMPERATURE,
-          onDelta: (delta) => registry.emit(meetingId, { type: 'seat.delta', roleId: speaker.id, text: delta }),
-        },
-      )
+        temperature: SEAT_TEMPERATURE,
+        onDelta: (delta) => registry.emit(meetingId, { type: 'seat.delta', roleId: speaker.id, text: delta }),
+      })
       spentTokens += spoken.tokens
 
       const said = spoken.text || '（没有说出内容）'
@@ -233,6 +239,7 @@ export async function driveMeeting(ctx: DriveContext): Promise<void> {
       registry.pushLine(meetingId, {
         roleId: speaker.id, name: speaker.name, round, kind: 'talk', text: said, independent,
         digest: extractDigest(said),
+        evidence: spoken.evidence.map((item) => ({ tool: item.tool, ok: item.ok })),
       })
       registry.emit(meetingId, {
         type: 'seat.spoke',
@@ -243,6 +250,7 @@ export async function driveMeeting(ctx: DriveContext): Promise<void> {
         independent,
         digest: extractDigest(said),
         spend: { tokens: spoken.tokens, ms: spoken.ms },
+        evidence: spoken.evidence.map((item) => ({ tool: item.tool, ok: item.ok })),
       })
 
       /* 转写太长会挤爆上下文：只保留最近的部分，早期内容靠结论承载 */
@@ -258,7 +266,7 @@ export async function driveMeeting(ctx: DriveContext): Promise<void> {
         break
       }
 
-      const next = await askHost(ctx, seats, brief, signal)
+      const next = await askHost(ctx, seats, brief, signal, request.userAsk)
       spentTokens += next.tokens
       decision = next.decision
       if (!kind && decision.kind) {
@@ -277,7 +285,7 @@ export async function driveMeeting(ctx: DriveContext): Promise<void> {
           role: 'system',
           content: buildSeatSystem({ id: HOST_ID, name: HOST_NAME, brief: '收敛议题、产出结论' }, request.topic, brief),
         },
-        { role: 'user', content: `${transcriptText(meeting.transcript)}\n\n${buildConcludePrompt(request.topic, kind)}` },
+        { role: 'user', content: `${transcriptText(meeting.transcript)}\n\n${buildConcludePrompt(request.topic, kind, request.userAsk)}` },
       ],
       signal,
       { temperature: CONCLUDE_TEMPERATURE },
@@ -321,10 +329,15 @@ async function askHost(
   seats: Seat[],
   brief: string,
   signal: AbortSignal,
+  userAsk?: string,
 ): Promise<{ decision: HostDecision; tokens: number }> {
   const meeting = ctx.registry.get(ctx.meetingId)!
   const spoken = new Set(meeting.transcript.filter((line) => line.roleId !== 'you').map((line) => line.roleId))
-  const fallback = seats.find((seat) => !spoken.has(seat.id))?.id ?? seats[0]?.id ?? null
+  /* 第一轮没人发过言时，优先信息型角色：先摆事实再谈方案，能少返工一轮 */
+  const isInfo = (seat: Seat) => /调研|研究|分析|架构/.test(seat.name)
+  const fallback = spoken.size === 0
+    ? (seats.find(isInfo) ?? seats[0])?.id ?? null
+    : (seats.find((seat) => !spoken.has(seat.id))?.id ?? seats[0]?.id ?? null)
 
   /* 主持人判断要几秒且不流式，先告诉界面「在思考」，否则看起来像卡住 */
   ctx.registry.emit(ctx.meetingId, { type: 'host.thinking' })
@@ -332,7 +345,7 @@ async function askHost(
   const raw = await collect(
     ctx,
     [
-      { role: 'system', content: buildHostSystem(meeting.request.topic, seats, brief) },
+      { role: 'system', content: buildHostSystem(meeting.request.topic, seats, brief, userAsk) },
       { role: 'user', content: `${transcriptText(meeting.transcript)}\n\n现在给出你的判断（只输出 JSON）。` },
     ],
     signal,

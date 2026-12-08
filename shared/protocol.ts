@@ -137,6 +137,8 @@ export type MeetingLine = {
   text: string
   /** 提炼后的要点（Markdown）。主区域只显示它，全文留给右侧栏 */
   digest?: string
+  /** 这一轮查证过什么；空数组表示没查，界面标「未查证」 */
+  evidence?: { tool: string; ok: boolean }[]
   /** 开场独立判断：没看过别人的发言。要落进快照，否则刷新后这个信息就丢了 */
   independent?: boolean
 }
@@ -175,7 +177,7 @@ export type MeetingEvent =
    * 一次发言的产出。spend 让用户看到这场会花了多少，而不是月底看账单才知道。
    * independent 表示这是开场独立判断（没看过别人的发言）。
    */
-  | { type: 'seat.spoke'; roleId: string; name: string; text: string; round: number; independent?: boolean; digest?: string; spend?: { tokens: number; ms: number } }
+  | { type: 'seat.spoke'; roleId: string; name: string; text: string; round: number; independent?: boolean; digest?: string; spend?: { tokens: number; ms: number }; evidence?: { tool: string; ok: boolean }[] }
   /** 主持人开始判断（界面显示「主持人在思考」） */
   | { type: 'host.thinking' }
   /** 主持人的判断。暴露出来，用户能看到「为什么让他发言」 */
@@ -202,6 +204,8 @@ export type MeetingRequest = {
   origin?: { conversationId: string; entryId?: string }
   /** 完全访问时才把纪要写进工作区 docs/；只读工作区写到内部目录 */
   fullAccess?: boolean
+  /** 用户原话：主持人据此判断「这个结论有没有砍掉用户明确要的东西」 */
+  userAsk?: string
   /** 发言总次数上限，默认 8。到顶强制收敛，不无限开下去 */
   maxTurns?: number
   budget?: { maxWallClockMs?: number; maxTokens?: number }

@@ -115,6 +115,7 @@ export function useMeeting({ workspaceId, workspaceDir, roles, provider, fallbac
     topic: string,
     seatList?: (string | { id: string; name: string; brief?: string })[],
     origin?: { conversationId: string; entryId?: string },
+    userAsk?: string,
   ) => {
     const meetingId = `mtg-${Date.now().toString(36)}-${Math.floor(Math.random() * 1000)}`
 
@@ -145,6 +146,7 @@ export function useMeeting({ workspaceId, workspaceDir, roles, provider, fallbac
         workspaceDir,
         origin,
         fullAccess,
+        userAsk,
       })
       .then(() => follow(meetingId, 0))
       .catch((error: unknown) => {

@@ -18,6 +18,8 @@ export type MeetingLine = {
   digest?: string
   /** 开场独立判断：没看过别人的发言。界面标出来，用户才知道哪几条是各自想的 */
   independent?: boolean
+  /** 这一轮查证过什么；空表示没查，界面标「未查证」 */
+  evidence?: { tool: string; ok: boolean }[]
 }
 
 export type MeetingState = {
@@ -97,6 +99,7 @@ export function applyMeetingEvent(state: MeetingState, event: MeetingEvent): Mee
         text: event.text,
         digest: event.digest,
         independent: event.independent,
+        evidence: event.evidence,
       }
       return {
         ...state,

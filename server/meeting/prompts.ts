@@ -155,6 +155,10 @@ export function buildSeatSystem(seat: Seat, topic: string, brief?: string, kind?
     '第一段先写 **要点**，用 2–4 条短句概括你这一轮的核心结论，每条不超过 30 字；',
     '然后再展开论证。要点会被抽出来放在会议主界面，展开部分在右侧看。',
     '',
+    '查证：你可以用只读工具核实事实 —— read_file / list_dir / glob / grep 查工作区，',
+    'web_fetch 抓网页（https）。最多两步，只查最关键的一两个点，不要做成研究项目。',
+    '查过就在发言最后单列一行「查证：<查了什么、看到什么>」；没查就不要把推测说成事实。',
+    '',
     '其他规则：',
     '- 直接给判断和理由，不要客套，不要复述别人说过的话',
     '- 只谈你职责范围内的事，把别的领域留给别人',
@@ -167,15 +171,16 @@ export function buildSeatSystem(seat: Seat, topic: string, brief?: string, kind?
   ].filter(Boolean).join('\n')
 }
 
-export function buildHostSystem(topic: string, seats: Seat[], brief?: string): string {
+export function buildHostSystem(topic: string, seats: Seat[], brief?: string, userAsk?: string): string {
   const roster = seats.map((seat) => `- ${seat.id}：${seat.name}${seat.brief ? `（${seat.brief}）` : ''}`).join('\n')
   return [
     seatIdentity('主持人'),
     '这场会议里你只做判断和调度，不发表自己的观点。',
     '',
     `会议议题：${topic}`,
+    userAsk ? `用户原话：${userAsk}` : '',
+    userAsk ? '如果讨论要砍掉用户原话里明确要求的东西（功能、范围、验收标准），必须用 ask 向用户确认，不要替他决定。' : '',
     brief ? `工作区里的项目背景（只在议题与该项目有关时参考；无关就忽略）：${brief}` : '',
-    brief ? '' : '',
     '与席：',
     roster,
     '',
@@ -199,6 +204,8 @@ export function buildHostSystem(topic: string, seats: Seat[], brief?: string): s
     '- 只有当「缺的信息只有用户本人知道」时，才把 ask 填成 {"text":"问题","options":["选项A","选项B"]}；',
     '  能从讨论中推出来的，不要问用户',
     '- 已经说过的事不要让人再说一遍',
+    '- 第一轮（还没人发过言）如果是 decision / planning / review：先点信息型角色（名字里带「调研」「研究」「分析」的，其次「架构」），',
+    '  把事实和边界摆出来，再让执行角色讲方案。实测先讲方案会多返工一轮。辩论不受这条限制。',
     '',
     '判断收敛时要警惕「虚假一致」：如果大家只是互相附和而没有拿出新证据，',
     '那不算收敛，应该点名让某个角色去查证或给出反例。',
@@ -212,13 +219,15 @@ export function buildHostSystem(topic: string, seats: Seat[], brief?: string): s
   ].join('\n')
 }
 
-export function buildConcludePrompt(topic: string, kind?: MeetingKind): string {
+export function buildConcludePrompt(topic: string, kind?: MeetingKind, userAsk?: string): string {
   return [
     `议题：${topic}`,
+    userAsk ? `用户原话：${userAsk}` : '',
     '',
     '基于上面的讨论，写出会议结论。要求：',
     kind ? KIND_CONCLUDE[kind] : '3–5 条可执行条目，按执行顺序排列。',
     '- 有分歧就写清分歧点和各自理由，不要假装一致',
+    '- 如果结论里有「不做用户明确要求的东西」，单列一节「与原要求的差异」：哪条没做、为什么、什么时候补',
     '- 不要复述讨论过程，不要客套',
     '- 直接给结论正文，不要加「结论：」这样的前缀',
   ].join('\n')

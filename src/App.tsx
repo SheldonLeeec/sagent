@@ -604,7 +604,10 @@ export function App() {
     if (proposal.kind === 'meeting') {
       setMode('meeting')
       meetingOrigin.current = { conversationId: conversation.id, entryId }
-      startMeeting(proposal.topic, picked, { conversationId: conversation.id, entryId })
+      /* 用户原话要带进会里：结论如果砍掉他点名要的东西，主持人得先问，
+         收尾也要单列「与原要求的差异」，而不是替他决定 */
+      const userAsk = [...conversation.entries].reverse().find((item) => item.kind === 'user')?.text
+      startMeeting(proposal.topic, picked, { conversationId: conversation.id, entryId }, userAsk)
       return
     }
 

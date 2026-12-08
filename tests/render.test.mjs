@@ -243,3 +243,37 @@ test('新建工作区：有「浏览…」，目录没选时不给创建', async
   const create = out.match(/<button[^>]*class="primary"[^>]*>/)?.[0] ?? ''
   assert.match(create, /disabled/)
 })
+
+test('会议记录：查过的标「已查证」，没查的标「未查证」', async () => {
+  const { MeetingView } = await server.ssrLoadModule('/src/MeetingView.tsx')
+  const state = {
+    meetingId: 'm1',
+    topic: '接口能拿到哪些字段',
+    seats: ['host', 'analyst', 'architect'],
+    kind: 'decision',
+    round: 1,
+    speaking: null,
+    running: false,
+    hostThinking: false,
+    log: [
+      { id: 'l1', roleId: 'analyst', name: '调研员', round: 1, kind: 'talk', text: '查到了 itemId', evidence: [{ tool: 'web_fetch', ok: true }] },
+      { id: 'l2', roleId: 'architect', name: '架构师', round: 1, kind: 'talk', text: '我认为该拆', evidence: [] },
+    ],
+    asking: null,
+    result: null,
+    streaming: null,
+    error: null,
+  }
+
+  const out = renderToStaticMarkup(React.createElement(MeetingView, {
+    state,
+    onChange() {},
+    onStart() {},
+    onAnswer() {},
+    onStop() {},
+    onReset() {},
+  }))
+
+  assert.match(out, /已查证 1/)
+  assert.match(out, /未查证/)
+})

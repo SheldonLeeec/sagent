@@ -200,6 +200,9 @@ export function MeetingView({ state, onChange, onStart, onAnswer, onStop, onRese
               <span className="mline-who">
                 {line.name}
                 {line.independent && <em className="mline-tag">独立判断</em>}
+                {line.kind === 'talk' && (line.evidence?.length
+                  ? <em className="mline-tag verified" title={line.evidence.map((item) => `${item.tool}${item.ok ? '' : '（失败）'}`).join('、')}>已查证 {line.evidence.length}</em>
+                  : <em className="mline-tag unverified">未查证</em>)}
                 <span className="mline-round">第 {line.round} 轮</span>
               </span>
               <div className="mline-body">
