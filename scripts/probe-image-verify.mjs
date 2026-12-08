@@ -6,12 +6,12 @@
  * 用法：node scripts/probe-image-verify.mjs "腾龙 28-200mm F2.8-5.6 Di III RXD"
  */
 
-import { queryHasModel, searchImages, titleMatchesQuery } from '../server/imageSearch.ts'
+import { queryHasModel, searchImagesAll, titleMatchesQuery } from '../server/imageSearch.ts'
 import { fetchAndSaveImage } from '../server/images.ts'
 import { verifyImage } from '../server/imageVerify.ts'
 
 const query = process.argv[2] ?? '腾龙 28-200mm F2.8-5.6 Di III RXD'
-const hits = await searchImages(query, 16)
+const hits = await searchImagesAll(query, 18)
 console.log(`检索命中 ${hits.length} 条，取前 6 张核对\n`)
 
 const titled = hits.filter((hit) => titleMatchesQuery(hit.title, query))
