@@ -252,6 +252,8 @@ async function streamNode(
     workspaceDir: ctx.request.workspaceDir,
     fullAccess: Boolean(ctx.request.fullAccess),
     signal: ctx.signal,
+    /* 整条工作流共用一个台账：节点写的东西能一起撤，不用逐个节点找 */
+    taskId: ctx.runId,
   }
 
   let seen = ''

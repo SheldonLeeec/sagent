@@ -5,6 +5,7 @@ import { openSecure, readAll } from '../egress.ts'
 import { globToRegExp, PathDenied, realPathInRoot, relPath, resolveInRoot, walk } from './paths.ts'
 import { captionOf, fetchAndSaveImage, pruneImages } from '../images.ts'
 import { appendAudit, assessCommand, killTree, sandboxEnv } from '../sandbox.ts'
+import { recordChange } from '../changes.ts'
 import type { SessionProposal } from '../../shared/contracts.ts'
 import { searchImages } from '../imageSearch.ts'
 
@@ -230,9 +231,20 @@ export const builtinTools: Tool[] = [
       if (!ctx.fullAccess) return denied()
       return guard(async () => {
         const target = await realPathInRoot(ctx.workspaceDir, str(args.path))
+        const content = str(args.content)
+
+        /* 先留底：能确定原内容才记台账。存在但读不出来的（二进制/权限）
+           一律不记 —— 撤销时把「读不到」当「原本不存在」会误删文件。 */
+        const exists = await stat(target).then(() => true).catch(() => false)
+        const before = exists ? await readFile(target, 'utf8').catch(() => undefined) : null
+
         await mkdir(dirname(target), { recursive: true })
-        await writeFile(target, str(args.content), 'utf8')
-        return { ok: true, content: `已写入 ${relPath(ctx.workspaceDir, target)}（${str(args.content).length} 字符）` }
+        await writeFile(target, content, 'utf8')
+
+        if (ctx.taskId && before !== undefined) {
+          void recordChange({ runId: ctx.taskId, rel: relPath(ctx.workspaceDir, target), before, after: content })
+        }
+        return { ok: true, content: `已写入 ${relPath(ctx.workspaceDir, target)}（${content.length} 字符）` }
       }) as Promise<ToolResult>
     },
   },
@@ -262,7 +274,11 @@ export const builtinTools: Tool[] = [
         if (first < 0) return { ok: false, content: '没有找到要替换的原文，请先用 read_file 确认' }
         if (text.indexOf(find, first + 1) >= 0) return { ok: false, content: 'find 命中多处，请提供更长的上下文' }
 
-        await writeFile(target, text.slice(0, first) + str(args.replace) + text.slice(first + find.length), 'utf8')
+        const after = text.slice(0, first) + str(args.replace) + text.slice(first + find.length)
+        await writeFile(target, after, 'utf8')
+        if (ctx.taskId) {
+          void recordChange({ runId: ctx.taskId, rel: relPath(ctx.workspaceDir, target), before: text, after })
+        }
         return { ok: true, content: `已修改 ${relPath(ctx.workspaceDir, target)}` }
       }) as Promise<ToolResult>
     },

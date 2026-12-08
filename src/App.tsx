@@ -501,6 +501,44 @@ export function App() {
 
   const dismissProposal = (entryId: string) => markProposal(entryId)
 
+  /**
+   * 撤销这条回复改过的文件。
+   *
+   * 服务端会逐个核 hash：文件在这之后被手工改过就跳过并报冲突，
+   * 绝不覆盖用户自己的修改。
+   */
+  const undoChangesFor = (entryId: string) => {
+    void fetch(`/api/changes/${encodeURIComponent(entryId)}/undo`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ workspaceDir: workspace.directory }),
+    })
+      .then((response) => response.json())
+      .then((data: { done?: string[]; conflicts?: { rel: string; reason: string }[] }) => {
+        const done = data.done?.length ?? 0
+        const conflicts = data.conflicts ?? []
+        const note = conflicts.length
+          ? `撤销：已恢复 ${done} 个，${conflicts.length} 个没动（${conflicts.map((item) => `${item.rel}：${item.reason}`).join('；')}）`
+          : `撤销：已恢复 ${done} 个文件`
+        appendNote(entryId, note)
+      })
+      .catch(() => appendNote(entryId, '撤销失败：服务端没有响应'))
+  }
+
+  /** 往某条消息的 trace 里追加一句提示，不新开消息 */
+  const appendNote = (entryId: string, text: string) => {
+    setSpaces((current) => current.map((space) => space.id !== wsId ? space : {
+      ...space,
+      conversations: space.conversations.map((chat) => chat.id !== convId ? chat : {
+        ...chat,
+        entries: chat.entries.map((entry) => entry.id !== entryId ? entry : {
+          ...entry,
+          trace: [...(entry.trace ?? []), { id: `undo-${Date.now()}`, kind: 'note' as const, text }],
+        }),
+      }),
+    }))
+  }
+
   /** 订阅一次工作流 run；跑挂后查检查点，能续就把「继续」亮出来 */
   const attachWorkflow = (runId: string) => {
     workflowAbort.current?.abort()
@@ -724,7 +762,8 @@ export function App() {
                   onPickSample={(text) => { setDraft(text); setComposerFocus((value) => value + 1) }}
                   onProposal={acceptProposal}
                   onDismissProposal={dismissProposal}
-                  onEditRoles={() => openSettings('roles')} />
+                  onEditRoles={() => openSettings('roles')}
+                  onUndo={undoChangesFor} />
               )}
               {mode === 'meeting' && (
                 <MeetingView state={meeting} onChange={setMeeting} roles={roleList}

@@ -182,14 +182,21 @@ function CopyButton({ text, label }: { text: string; label: string }) {
   )
 }
 
-function AssistantEntry({ entry, onRegenerate, onProposal, onDismissProposal, onEditRoles }: {
+/** 这条回复动过几个文件：只有写操作才需要撤销按钮 */
+function touchedFiles(entry: Entry): number {
+  return (entry.trace ?? []).filter((item) => /^(write_file|edit_file)\s/.test(item.text)).length
+}
+
+function AssistantEntry({ entry, onRegenerate, onProposal, onDismissProposal, onEditRoles, onUndo }: {
   entry: Entry
   onRegenerate: (entryId: string) => void
   onProposal: (entryId: string) => void
   onDismissProposal: (entryId: string) => void
   onEditRoles: () => void
+  onUndo: (entryId: string) => void
 }) {
   const [open, setOpen] = useState(false)
+  const touched = touchedFiles(entry)
   const now = useClock(entry.running)
   const elapsed = entry.running && entry.startedAt ? now - entry.startedAt : entry.elapsed ?? entry.ms
   const trace = entry.trace ?? []
@@ -236,6 +243,11 @@ function AssistantEntry({ entry, onRegenerate, onProposal, onDismissProposal, on
         <div className="msg-actions">
           <CopyButton text={entry.text} label="复制" />
           <button onClick={() => onRegenerate(entry.id)} title="重新生成这条回复"><Refresh size={12} />重新生成</button>
+          {touched > 0 && (
+            <button onClick={() => onUndo(entry.id)} title="把这条回复改过的文件恢复原状；被手工改过的会跳过">
+              撤销 {touched} 处修改
+            </button>
+          )}
           {entry.model && <span className="meta">{entry.model}</span>}
           {entry.at && <time>{entry.at}</time>}
         </div>
@@ -288,7 +300,7 @@ function UserEntry({ entry, onEdit, onRewind }: {
   )
 }
 
-export function ChatView({ conversation, roleName, onRegenerate, onEditUser, onRewind, onPickSample, onProposal, onDismissProposal, onEditRoles }: {
+export function ChatView({ conversation, roleName, onRegenerate, onEditUser, onRewind, onPickSample, onProposal, onDismissProposal, onEditRoles, onUndo }: {
   conversation: Conversation
   roleName: string
   onRegenerate: (entryId: string) => void
@@ -298,6 +310,7 @@ export function ChatView({ conversation, roleName, onRegenerate, onEditUser, onR
   onProposal: (entryId: string) => void
   onDismissProposal: (entryId: string) => void
   onEditRoles: () => void
+  onUndo: (entryId: string) => void
 }) {
   const end = useRef<HTMLDivElement>(null)
   /* 是否贴着底部：跟着用户的实际滚动意图走，而不是每次用距离现算 ——
@@ -355,7 +368,8 @@ export function ChatView({ conversation, roleName, onRegenerate, onEditUser, onR
         <UserEntry key={entry.id} entry={entry} onEdit={onEditUser} onRewind={onRewind} />
       ) : (
         <AssistantEntry entry={entry} key={entry.id} onRegenerate={onRegenerate}
-          onProposal={onProposal} onDismissProposal={onDismissProposal} onEditRoles={onEditRoles} />
+          onProposal={onProposal} onDismissProposal={onDismissProposal} onEditRoles={onEditRoles}
+          onUndo={onUndo} />
       ))}
       <div ref={end} className="thread-end" />
     </div>

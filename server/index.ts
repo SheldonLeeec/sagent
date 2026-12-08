@@ -20,6 +20,7 @@ import { createRunRegistry } from './runs.ts'
 import { executeRun } from './execute.ts'
 import { localMemory } from './memory.ts'
 import { readImage } from './images.ts'
+import { listChanges, undoChanges } from './changes.ts'
 import { localCheckpoints } from './checkpoint.ts'
 import type { MemoryKind } from '../shared/protocol.ts'
 import { createMeetingRegistry, driveMeeting } from './meeting/index.ts'
@@ -184,6 +185,34 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       'cache-control': 'public, max-age=31536000, immutable',
     })
     res.end(found.buffer)
+    return
+  }
+
+  /* 文件变更台账：列一次 run 改过哪些文件，以及整体撤销 */
+  const changesMatch = /^\/api\/changes\/([\w.-]+)$/.exec(path)
+  if (changesMatch && method === 'GET') {
+    const changes = await listChanges(decodeURIComponent(changesMatch[1]))
+    send(res, 200, { changes } as unknown as Json)
+    return
+  }
+
+  const undoMatch = /^\/api\/changes\/([\w.-]+)\/undo$/.exec(path)
+  if (undoMatch && method === 'POST') {
+    const body = await readBody(req, 64 * 1024) as { workspaceDir?: unknown; ids?: unknown }
+    const workspaceDir = typeof body.workspaceDir === 'string' ? body.workspaceDir : ''
+    if (!workspaceDir) {
+      fail(res, 400, '缺少 workspaceDir：撤销要知道文件在哪')
+      return
+    }
+    const ids = Array.isArray(body.ids)
+      ? (body.ids as unknown[]).filter((id): id is string => typeof id === 'string')
+      : undefined
+    const result = await undoChanges({
+      runId: decodeURIComponent(undoMatch[1]),
+      workspaceDir,
+      ids,
+    })
+    send(res, 200, result as unknown as Json)
     return
   }
 
