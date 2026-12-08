@@ -165,3 +165,15 @@ test('全部有效时不做任何改动（避免无谓的整段替换）', async
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('PNG/WebP 没有 EXIF，也要能从文件头补出尺寸（图注要能显示）', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sagent-img-'))
+  try {
+    const saved = await saveImage(png(4096, 1280, 835), dir)
+    assert.equal(saved.width, 1280)
+    assert.equal(saved.height, 835)
+    assert.match(captionOf(saved), /1280×835/)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

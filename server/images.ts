@@ -178,7 +178,17 @@ export async function saveImage(buffer: Buffer, root = dataRoot): Promise<SavedI
   if (!exists) await writeFile(path, buffer)
 
   const meta = await readMeta(buffer, mime)
-  return { id, mime, bytes: buffer.length, ...meta }
+  /* EXIF 只有 jpeg 才有，且不少网图被剥过 exif；PNG / WebP 一律靠文件头兜底。
+     图注里有尺寸，用户才能判断是不是缩略图。 */
+  const size = imageSize(buffer, mime)
+  return {
+    id,
+    mime,
+    bytes: buffer.length,
+    ...meta,
+    width: meta.width ?? size?.width,
+    height: meta.height ?? size?.height,
+  }
 }
 
 export async function readImage(id: string, root = dataRoot): Promise<{ buffer: Buffer; mime: string } | null> {
@@ -304,19 +314,32 @@ export function captionOf(image: SavedImage): string {
   return parts.join(' · ')
 }
 
-/** 清理：只留最近 500 张，避免磁盘无限长 */
+/**
+ * 清理：只留最近 500 张，避免磁盘无限长；顺带删掉历史上存进来的占位图。
+ *
+ * 为什么连占位图一起清：早期版本没有体积门槛，图床的 24×24 小图标被当正常图存下来，
+ * 旧会话里还引用着它们。留着只会让老对话里一直挂一个小方块；删掉后前端会显示
+ * 「图片未能加载」，至少是句人话。
+ */
 export async function pruneImages(root = dataRoot): Promise<number> {
   const dir = uploadDir(root)
   try {
     const names = await readdir(dir)
-    if (names.length <= MAX_IMAGES) return 0
     const items = await Promise.all(names.map(async (name) => ({
       name,
       at: await stat(join(dir, name)).then((info) => info.mtimeMs).catch(() => 0),
+      size: await stat(join(dir, name)).then((info) => info.size).catch(() => 0),
     })))
-    const stale = items.sort((left, right) => left.at - right.at).slice(0, items.length - MAX_IMAGES)
+
+    const stubs = items.filter((item) => item.size > 0 && item.size < MIN_IMAGE_BYTES)
+    for (const item of stubs) await unlink(join(dir, item.name)).catch(() => {})
+
+    const rest = items.filter((item) => !stubs.includes(item))
+    if (rest.length <= MAX_IMAGES) return stubs.length
+
+    const stale = rest.sort((left, right) => left.at - right.at).slice(0, rest.length - MAX_IMAGES)
     for (const item of stale) await unlink(join(dir, item.name)).catch(() => {})
-    return stale.length
+    return stubs.length + stale.length
   } catch {
     return 0
   }
