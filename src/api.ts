@@ -64,6 +64,12 @@ export const api = {
 
   health: () => request<{ ok: boolean; version: string; protocol: number }>('/api/health'),
 
+  /** 把会议结论排成一条能跑的流水线；服务端排不出来时抛错 */
+  planMeeting: (meetingId: string) => request<MeetingFlowDraft>(
+    `/api/meetings/${encodeURIComponent(meetingId)}/plan`,
+    { method: 'POST', body: '{}' },
+  ),
+
   /* 记忆：不传 workspaceId 就是这台机器上的全部 */
   listMemory: (workspaceId?: string, kind?: MemoryKind) => {
     const query = new URLSearchParams()
@@ -83,4 +89,13 @@ export const api = {
     const suffix = query.toString() ? `?${query}` : ''
     return request<{ ok: true; removed: number }>(`/api/memory${suffix}`, { method: 'DELETE' })
   },
+}
+
+/** 会议结论排成的画布草案（服务端已用 validateFlow 校验过结构） */
+export type MeetingFlowDraft = {
+  goal: string
+  blocks: { id: string; kind: string; roleId?: string; label: string }[]
+  edges: { from: string; to: string; loop?: boolean }[]
+  startId: string
+  rounds: number
 }

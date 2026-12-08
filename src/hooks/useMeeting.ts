@@ -18,17 +18,35 @@ import { loadJson, saveJson } from '../storage'
 
 const client = createMeetingClient()
 
+export type MeetingConcluded = {
+  meetingId: string
+  topic: string
+  origin?: { conversationId: string; entryId?: string }
+  result: string
+  minutesPath?: string
+  turns: number
+  round: number
+}
+
 export type UseMeetingOptions = {
   workspaceId: string
   workspaceDir: string
   roles: Role[]
   provider: Provider | undefined
   fallbackModel: string
+  /** 只读工作区时纪要写内部目录，不往 docs/ 里写 */
+  fullAccess?: boolean
+  /** 会议收尾时回调一次：结论要回到开它的那条对话里 */
+  onConcluded?: (done: MeetingConcluded) => void
 }
 
-export function useMeeting({ workspaceId, workspaceDir, roles, provider, fallbackModel }: UseMeetingOptions) {
+export function useMeeting({ workspaceId, workspaceDir, roles, provider, fallbackModel, fullAccess, onConcluded }: UseMeetingOptions) {
   const [meeting, setMeeting] = useState<MeetingState>(initialMeeting)
   const abort = useRef<AbortController | null>(null)
+  /* 回调放 ref 里：它每次渲染都是新函数，不该触发订阅重跑 */
+  const concludedRef = useRef(onConcluded)
+  concludedRef.current = onConcluded
+  const reported = useRef<string>('')
 
   useEffect(() => () => abort.current?.abort(), [])
 
@@ -50,6 +68,22 @@ export function useMeeting({ workspaceId, workspaceDir, roles, provider, fallbac
       setMeeting((current) => ({ ...current, running: false, hostThinking: false, error: message }))
     }
   }
+
+  /* 收尾只上报一次：同一条结论会被快照和事件各推一遍 */
+  useEffect(() => {
+    if (!meeting.result || !meeting.meetingId) return
+    if (reported.current === meeting.meetingId) return
+    reported.current = meeting.meetingId
+    concludedRef.current?.({
+      meetingId: meeting.meetingId,
+      topic: meeting.topic,
+      origin: meeting.origin,
+      result: meeting.result,
+      minutesPath: meeting.minutesPath,
+      turns: meeting.log.filter((line) => line.kind !== 'result' && line.roleId !== 'host').length,
+      round: meeting.round,
+    })
+  }, [meeting.result, meeting.meetingId, meeting.minutesPath, meeting.topic, meeting.round, meeting.log, meeting.origin])
 
   /* 刷新恢复：拿回上次的会议 id，从服务端快照重建，还在跑的按 seq 续订 */
   useEffect(() => {
@@ -77,7 +111,11 @@ export function useMeeting({ workspaceId, workspaceDir, roles, provider, fallbac
    * 用户点确认后要按这份名单开，而不是按上一次会议留下的座位。
    * 也接受直接传角色对象 —— 刚补进来的角色还没进 roles props，按 id 查不到人。
    */
-  const start = (topic: string, seatList?: (string | { id: string; name: string; brief?: string })[]) => {
+  const start = (
+    topic: string,
+    seatList?: (string | { id: string; name: string; brief?: string })[],
+    origin?: { conversationId: string; entryId?: string },
+  ) => {
     const meetingId = `mtg-${Date.now().toString(36)}-${Math.floor(Math.random() * 1000)}`
 
     const resolved = (seatList?.length ? seatList : meeting.seats)
@@ -93,7 +131,7 @@ export function useMeeting({ workspaceId, workspaceDir, roles, provider, fallbac
     const seats = resolved
     const chosen = resolved.map((seat) => seat.id)
 
-    setMeeting({ ...initialMeeting, meetingId, topic, seats: ['host', ...chosen], running: true, round: 1 })
+    setMeeting({ ...initialMeeting, meetingId, topic, origin, seats: ['host', ...chosen], running: true, round: 1 })
 
     void client
       .start({
@@ -105,6 +143,8 @@ export function useMeeting({ workspaceId, workspaceDir, roles, provider, fallbac
         providerId: provider?.id ?? 'deepseek',
         model: provider?.defaultModel ?? fallbackModel,
         workspaceDir,
+        origin,
+        fullAccess,
       })
       .then(() => follow(meetingId, 0))
       .catch((error: unknown) => {

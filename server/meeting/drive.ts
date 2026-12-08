@@ -19,6 +19,7 @@ import {
   transcriptText,
 } from './prompts.ts'
 import type { Seat } from './prompts.ts'
+import { writeMinutes } from './minutes.ts'
 
 /**
  * 会议状态机：主持人判断 → 派活 → 座位发言 → 再判断。
@@ -285,8 +286,24 @@ export async function driveMeeting(ctx: DriveContext): Promise<void> {
 
     meeting.result = conclusion.text || '（讨论结束，但没有形成明确结论）'
     registry.pushLine(meetingId, { roleId: HOST_ID, name: HOST_NAME, round: meeting.round, kind: 'result', text: meeting.result })
-    registry.emit(meetingId, { type: 'meeting.concluded', summary: meeting.result })
-    registry.finish(meetingId, 'concluded', { result: meeting.result })
+
+    /* 纪要当场落盘：用户以前要手动点「导出」，文件进 Downloads，对话侧完全看不见。
+       写失败不影响收尾 —— 丢的是文件，不是讨论本身。 */
+    const minutesPath = await writeMinutes({
+      meetingId,
+      topic: request.topic,
+      kind: kind ?? null,
+      round: meeting.round,
+      seats: [{ id: HOST_ID, name: HOST_NAME }, ...seats],
+      lines: meeting.lines,
+      result: meeting.result,
+      workspaceDir: request.workspaceDir,
+      fullAccess: request.fullAccess,
+      endedAt: Date.now(),
+    }).catch(() => undefined)
+
+    registry.emit(meetingId, { type: 'meeting.concluded', summary: meeting.result, minutesPath })
+    registry.finish(meetingId, 'concluded', { result: meeting.result, minutesPath })
   } catch (error) {
     if (signal.aborted) {
       registry.finish(meetingId, 'cancelled')

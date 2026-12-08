@@ -24,6 +24,8 @@ export type MeetingState = {
   /** 服务端会议 id；为 null 表示还没开过 */
   meetingId: string | null
   topic: string
+  /** 从哪条对话开的会；结论要回到那里 */
+  origin?: { conversationId: string; entryId?: string }
   seats: string[]
   /** 主持人判定的会议类型；未判定时为 null */
   kind: MeetingKind | null
@@ -35,6 +37,8 @@ export type MeetingState = {
   log: MeetingLine[]
   asking: null | { question: string; options: string[] }
   result: string | null
+  /** 纪要落盘位置：会议一收尾服务端就写好了 */
+  minutesPath?: string
   /** 当前发言的实时文本；发言结束时并入 log 并清空 */
   streaming: null | { roleId: string; text: string }
   error: string | null
@@ -136,6 +140,7 @@ export function applyMeetingEvent(state: MeetingState, event: MeetingEvent): Mee
         streaming: null,
         asking: null,
         result: event.summary,
+        minutesPath: event.minutesPath,
         log: [...state.log, {
           id: `result-${state.log.length}`,
           roleId: 'host',
@@ -166,6 +171,7 @@ export function fromMeetingSnapshot(snapshot: MeetingSnapshot): MeetingState {
   return {
     meetingId: snapshot.meetingId,
     topic: snapshot.topic,
+    origin: snapshot.origin,
     /* 服务端的 seats 不含主持人，界面这边补上 */
     seats: ['host', ...snapshot.seats.map((seat) => seat.id)],
     kind: snapshot.kind,
@@ -178,6 +184,7 @@ export function fromMeetingSnapshot(snapshot: MeetingSnapshot): MeetingState {
       ? { question: snapshot.question.text, options: snapshot.question.options.map((option) => option.label) }
       : null,
     result: snapshot.result,
+    minutesPath: snapshot.minutesPath,
     streaming: null,
     error: snapshot.error ?? null,
   }

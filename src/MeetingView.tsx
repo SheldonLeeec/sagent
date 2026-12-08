@@ -41,15 +41,19 @@ function useTypewriter(text: string) {
   return { text: text.slice(0, shown), typing: shown < text.length }
 }
 
-export function MeetingView({ state, onChange, onStart, onAnswer, onStop, onReset, roles = seedRoles }: {
+export function MeetingView({ state, onChange, onStart, onAnswer, onStop, onReset, onPlan, roles = seedRoles }: {
   state: MeetingState
   onChange: (next: MeetingState | ((current: MeetingState) => MeetingState)) => void
   onStart: (topic: string) => void
   onAnswer: (value: string) => void
   onStop: () => void
   onReset: () => void
+  /** 结论排成画布并切过去；返回 false 表示没排出来 */
+  onPlan?: (meetingId: string) => Promise<boolean>
   roles?: Role[]
 }) {
+  const [planning, setPlanning] = useState(false)
+  const [planFailed, setPlanFailed] = useState(false)
   const [invite, setInvite] = useState(false)
   const [picker, setPicker] = useState(false)
   const [other, setOther] = useState('')
@@ -284,6 +288,27 @@ export function MeetingView({ state, onChange, onStart, onAnswer, onStop, onRese
             <Markdown text={typed.text} />
             {typed.typing && <i className="type-caret" aria-hidden />}
           </div>
+          {!typed.typing && (
+            <div className="result-actions">
+              {onPlan && state.meetingId && (
+                <button
+                  className="primary"
+                  disabled={planning}
+                  onClick={async () => {
+                    setPlanning(true)
+                    setPlanFailed(false)
+                    const ok = await onPlan(state.meetingId!).catch(() => false)
+                    setPlanning(false)
+                    if (!ok) setPlanFailed(true)
+                  }}
+                >
+                  {planning ? '正在排…' : '按结论开工'}
+                </button>
+              )}
+              {state.minutesPath && <span className="meta">纪要已存：{state.minutesPath}</span>}
+              {planFailed && <span className="meta warn">没排出来，可以重试或手动搭</span>}
+            </div>
+          )}
         </div>
       )}
 

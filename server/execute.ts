@@ -11,6 +11,7 @@ import { toolRegistry, toolSchemas } from './tools/index.ts'
 import type { ToolContext } from './tools/index.ts'
 import { buildSystemPrompt, buildWorkspaceMap, trimHistory } from './context.ts'
 import { appendDeliveredImages, dropMissingImageRefs } from './images.ts'
+import { listMeetingBriefs } from './meetingStore.ts'
 
 /**
  * 跑一次 run：消息 → 模型 →（工具 → 结果 → 模型）→ 终态。
@@ -155,6 +156,9 @@ export async function executeRun(
   /* 记忆：常驻一小段「我们之前做过什么」。预算按字符算，约 1200 tokens */
   const remembered = await memory.digest(request.workspaceId, 3000).catch(() => '')
 
+  /* 这条对话开过的会：结论要能在这里直接用，而不是让用户把纪要贴回来 */
+  const meetings = await listMeetingBriefs(request.conversationId, 2).catch(() => [])
+
   /* 上下文：地图常驻 + 历史裁剪。裁剪要留痕，否则用户以为模型失忆 */
   const map = await buildWorkspaceMap(workspaceDir).catch(() => ({ text: '', files: 0, truncated: false }))
   const trimmed = trimHistory(request.history, 24_000)
@@ -175,6 +179,7 @@ export async function executeRun(
         roleName: request.roleName,
         roleBrief: request.roleBrief,
         memory: remembered,
+        meetings,
         workspaceDir,
         map,
         fullAccess: Boolean(request.fullAccess),

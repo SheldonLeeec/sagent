@@ -42,6 +42,8 @@ export type Meeting = {
   lines: MeetingLine[]
   question: Question | null
   result: string | null
+  /** 纪要落盘位置：会议一收尾就写，不等用户点导出 */
+  minutesPath?: string
   speaking: string | null
   error?: string
   transcript: { roleId: string; name: string; text: string }[]
@@ -67,6 +69,7 @@ export function createMeetingRegistry() {
       transcript: meeting.transcript,
       question: meeting.question,
       result: meeting.result,
+      minutesPath: meeting.minutesPath,
       error: meeting.error,
       startedAt: meeting.startedAt,
       endedAt: meeting.endedAt,
@@ -139,7 +142,7 @@ export function createMeetingRegistry() {
     scheduleSave(id)
   }
 
-  const finish = (id: string, status: MeetingStatus, payload?: { result?: string; error?: string }) => {
+  const finish = (id: string, status: MeetingStatus, payload?: { result?: string; error?: string; minutesPath?: string }) => {
     const meeting = meetings.get(id)
     if (!meeting) return
     if (meeting.status === 'concluded' || meeting.status === 'cancelled' || meeting.status === 'failed') return
@@ -147,6 +150,7 @@ export function createMeetingRegistry() {
     meeting.endedAt = Date.now()
     if (payload?.result !== undefined) meeting.result = payload.result
     if (payload?.error !== undefined) meeting.error = payload.error
+    if (payload?.minutesPath !== undefined) meeting.minutesPath = payload.minutesPath
     meeting.speaking = null
     meeting.subscribers.clear()
     scheduleSave(id)
@@ -171,6 +175,7 @@ export function createMeetingRegistry() {
     return {
       meetingId: meeting.id,
       topic: meeting.request.topic,
+      origin: meeting.request.origin,
       seats: meeting.request.seats,
       status: meeting.status,
       kind: meeting.kind,
@@ -180,6 +185,7 @@ export function createMeetingRegistry() {
       lines: meeting.lines,
       question: meeting.question,
       result: meeting.result,
+      minutesPath: meeting.minutesPath,
       lastSeq: meeting.lastSeq,
       startedAt: meeting.startedAt,
       endedAt: meeting.endedAt,

@@ -86,3 +86,33 @@ test('工作区地图受字符预算限制', async () => {
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('会议结论进上下文：议题、结论、纪要路径都在，且不许再说看不到', () => {
+  const prompt = buildSystemPrompt({
+    roleId: 'implementer',
+    fullAccess: true,
+    workspaceDir: 'D:/work',
+    map: { text: '', files: 0 },
+    meetings: [{
+      topic: '闲鱼雷达的架构',
+      result: '契约定稿：cursor 不透明，A 级缺失即丢弃。',
+      minutesPath: 'docs/会议纪要-2026-12-08-2003-闲鱼雷达.md',
+      endedAt: Date.parse('2026-12-08T12:03:00Z'),
+      turns: 6,
+    }],
+  })
+  assert.match(prompt, /本对话开过的会/)
+  assert.match(prompt, /契约定稿/)
+  assert.match(prompt, /docs\/会议纪要-2026-12-08-2003-闲鱼雷达\.md/)
+  assert.match(prompt, /不要让用户把纪要贴一遍/)
+})
+
+test('没开过会时不留空段', () => {
+  const prompt = buildSystemPrompt({
+    roleId: 'implementer',
+    fullAccess: true,
+    workspaceDir: 'D:/work',
+    map: { text: '', files: 0 },
+  })
+  assert.doesNotMatch(prompt, /本对话开过的会/)
+})

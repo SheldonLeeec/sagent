@@ -5,12 +5,13 @@ import { ChatView } from './ChatView'
 import { RolePalette } from './RolePalette'
 import { MeetingLog, MeetingView } from './MeetingView'
 import { useMeeting } from './hooks/useMeeting'
+import type { MeetingConcluded } from './hooks/useMeeting'
 import { useFlow } from './hooks/useFlow'
 import { createWorkflowClient } from './runtime/workflow'
 import { applyWorkflowEvent } from './runtime/workflowState'
 import { PROTOCOL_VERSION } from '../shared/protocol'
 import { FlowView } from './FlowView'
-import type { FlowState } from './FlowView'
+import type { BlockKind, FlowState } from './FlowView'
 import { Composer } from './Composer'
 import { SettingsView } from './SettingsView'
 import type { SettingsSection } from './SettingsView'
@@ -179,6 +180,40 @@ export function App() {
   useEffect(() => () => runs.stopAll(), [])
 
   const { flow, update: updateFlow, undo: undoFlow, addBlock: addFlowBlock, canUndo } = useFlow(roleList)
+
+  /* 这次会议是从哪条对话的哪条提议开的；结论回来后要落回那里 */
+  const meetingOrigin = useRef<{ conversationId: string; entryId?: string } | null>(null)
+
+  /**
+   * 会议结论回到对话。
+   *
+   * 以前这里是断的：会开完，结论只在会议页，对话侧一个字都看不到。
+   * 现在落成一条 meeting 条目 —— 用户能看见，下一轮 run 也能在上下文里拿到
+   * （服务端按 conversationId 注入，不依赖这条 entry）。
+   */
+  const appendMeetingEntry = (done: MeetingConcluded) => {
+    const origin = done.origin ?? meetingOrigin.current
+    if (!origin?.conversationId) return
+    const conversationId = origin.conversationId
+    const at = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+    setSpaces((current) => current.map((item) => ({
+      ...item,
+      conversations: item.conversations.map((chat) => {
+        if (chat.id !== conversationId) return chat
+        /* 快照恢复会把同一场会再推一次，按 meetingId 去重 */
+        if (chat.entries.some((entry) => entry.kind === 'meeting' && entry.meeting?.id === done.meetingId)) return chat
+        const entry: Entry = {
+          id: `m-${done.meetingId}`,
+          kind: 'meeting',
+          title: '会议结论',
+          text: done.result,
+          at,
+          meeting: { id: done.meetingId, topic: done.topic, minutesPath: done.minutesPath, turns: done.turns },
+        }
+        return { ...chat, entries: [...chat.entries, entry], updatedAt: '刚刚' }
+      }),
+    })))
+  }
   const {
     meeting, setMeeting,
     start: startMeeting, answer: answerMeeting, stop: stopMeeting, reset: resetMeeting,
@@ -188,6 +223,8 @@ export function App() {
     roles: roleList,
     provider: providerList[0],
     fallbackModel: role.model,
+    fullAccess: (spaces.find((item) => item.id === wsId) ?? spaces[0]).fullAccess,
+    onConcluded: appendMeetingEntry,
   })
 
   useEffect(() => {
@@ -410,6 +447,47 @@ export function App() {
    * `plan` 用于「对话里提议开工」：那套画布刚生成、还没进 state，
    * 不能等 setState 生效再读 flow.blocks，否则会拿到上一版图。
    */
+  /**
+   * 会议结论 → 画布草案 → 切到工作流。
+   *
+   * 服务端只给逻辑结构（节点、角色、连边），坐标在这里排成一条从左到右的链 ——
+   * 用户进来看到的就是一张能直接点「启动」的图，不是一堆散块。
+   */
+  const planMeetingIntoFlow = async (meetingId: string): Promise<boolean> => {
+    try {
+      const draft = await api.planMeeting(meetingId)
+      const blocks = draft.blocks.map((block, index) => ({
+        id: block.id,
+        kind: block.kind as BlockKind,
+        roleId: block.roleId,
+        label: block.label,
+        x: 80 + index * 240,
+        y: 160,
+      }))
+      const edges = draft.edges.map((edge, index) => ({
+        id: `e-${index}`,
+        from: edge.from,
+        to: edge.to,
+        loop: edge.loop,
+      }))
+      updateFlow((current) => ({
+        ...current,
+        blocks,
+        edges,
+        startId: draft.startId,
+        log: [],
+        outputs: {},
+        doneIds: [],
+        activeIds: [],
+        progress: draft.goal ? `草案：${draft.goal}` : '',
+      }))
+      setMode('flow')
+      return true
+    } catch {
+      return false
+    }
+  }
+
   const startWorkflow = (goal: string, plan?: Pick<FlowState, 'blocks' | 'edges' | 'startId'>) => {
     if (!goal.trim() || flow.running) return
     const graph = plan ?? { blocks: flow.blocks, edges: flow.edges, startId: flow.startId }
@@ -525,7 +603,8 @@ export function App() {
 
     if (proposal.kind === 'meeting') {
       setMode('meeting')
-      startMeeting(proposal.topic, picked)
+      meetingOrigin.current = { conversationId: conversation.id, entryId }
+      startMeeting(proposal.topic, picked, { conversationId: conversation.id, entryId })
       return
     }
 
@@ -824,11 +903,13 @@ export function App() {
                   onProposal={acceptProposal}
                   onDismissProposal={dismissProposal}
                   onEditRoles={() => openSettings('roles')}
+                  onPlanMeeting={planMeetingIntoFlow}
                   onUndo={undoChangesFor} />
               )}
               {mode === 'meeting' && (
                 <MeetingView state={meeting} onChange={setMeeting} roles={roleList}
-                  onStart={startMeeting} onAnswer={answerMeeting} onStop={stopMeeting} onReset={resetMeeting} />
+                  onStart={startMeeting} onAnswer={answerMeeting} onStop={stopMeeting} onReset={resetMeeting}
+                  onPlan={planMeetingIntoFlow} />
               )}
               {mode === 'flow' && (
                 <FlowView state={flow} onChange={updateFlow} roles={roleList}

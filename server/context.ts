@@ -173,6 +173,49 @@ export function nowText(at = Date.now()): string {
   return `${local.getUTCFullYear()}-${pad(local.getUTCMonth() + 1)}-${pad(local.getUTCDate())}（${week}）${pad(local.getUTCHours())}:${pad(local.getUTCMinutes())}`
 }
 
+/**
+ * 本对话开过的会。
+ *
+ * 实测的断点：用户点「开会」，会开完了，回到对话问「你能看到吗」，
+ * 模型答「我没有读取会议记录的通道」—— 它没撒谎，上下文里确实一个字都没有。
+ * 这段就是把那根线接上：结论直接进提示词，纪要路径给它，细节自己读文件。
+ */
+export function meetingsBlock(meetings: {
+  topic: string
+  result: string
+  minutesPath?: string
+  endedAt: number
+  turns: number
+}[]): string {
+  if (!meetings.length) return ''
+  const fmt = (at: number) => {
+    const date = new Date(at + 8 * 3600 * 1000)
+    const pad = (value: number) => String(value).padStart(2, '0')
+    return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}`
+  }
+
+  const items = meetings.map((meeting) => {
+    const body = meeting.result.length > 2600
+      ? `${meeting.result.slice(0, 2600)}\n…（完整结论在纪要里）`
+      : meeting.result
+    return [
+      `### ${meeting.topic}`,
+      `时间：${fmt(meeting.endedAt)}｜${meeting.turns} 次发言`,
+      body,
+      meeting.minutesPath ? `纪要：${meeting.minutesPath}（工作区内的相对路径可以直接 read_file 读；要原话就去看它）` : '',
+    ].filter(Boolean).join('\n')
+  })
+
+  return [
+    '## 本对话开过的会',
+    '',
+    '这些结论已经定了，直接当依据用 —— 不要再说「我看不到会议内容」，也不要让用户把纪要贴一遍。',
+    '用户问「会上说了什么」就复述结论；用户要落地就按结论里的执行步骤做（多阶段时先提议工作流）。',
+    '',
+    items.join('\n\n'),
+  ].join('\n')
+}
+
 /** 系统提示：角色、工作区、地图、模式判断、行为约束。分块拼，不写成一坨模板 */
 export function buildSystemPrompt(input: {
   roleId: string
@@ -185,6 +228,8 @@ export function buildSystemPrompt(input: {
   fullAccess: boolean
   /** 角色花名册：模型据此判断「这次讨论缺不缺人」 */
   roster?: { id: string; name: string; group: string }[]
+  /** 这条对话开过的会：结论要在对话里可用 */
+  meetings?: { topic: string; result: string; minutesPath?: string; endedAt: number; turns: number }[]
 }): string {
   const blocks = [
     identityBlock(),
@@ -201,6 +246,7 @@ export function buildSystemPrompt(input: {
       ? `可用角色（id — 名字 — 分类）：${input.roster.map((seat) => `${seat.id} — ${seat.name} — ${seat.group}`).join('；')}`
       : '可用角色：未知（提议开会时不要猜角色 id，只说明需要哪类人）。',
     input.memory ? `我们之前做过的事（只在相关时引用，不要复述）：\n${input.memory}` : '',
+    input.meetings?.length ? meetingsBlock(input.meetings) : '',
     input.map.text
       ? `文件概览（${input.map.files} 个文件${input.map.truncated ? '，已截断' : ''}）：\n${input.map.text}`
       : '文件概览：（空目录）',

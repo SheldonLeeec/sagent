@@ -25,6 +25,7 @@ import { pruneRunLogs, readRunLog, saveRunLog } from './runLog.ts'
 import { localCheckpoints } from './checkpoint.ts'
 import type { MemoryKind } from '../shared/protocol.ts'
 import { createMeetingRegistry, driveMeeting } from './meeting/index.ts'
+import { generatePlan } from './meeting/plan.ts'
 import { executeWorkflow } from './workflow.ts'
 import { openAICompatClient } from './model.ts'
 import { closeMcp, listMcpServers, loadMcpTools, mcpConfigPath, probeMcpServers } from './mcp.ts'
@@ -754,6 +755,43 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     }
 
     send(res, 409, { error: '这场会议当前没有待回答的问题' })
+    return
+  }
+
+  /* 会议结论 → 画布草案。让「开完会」直接能接「开工」，不用手工搭节点 */
+  const meetingPlanMatch = /^\/api\/meetings\/([^/]+)\/plan$/.exec(path)
+  if (meetingPlanMatch && method === 'POST') {
+    const meetingId = decodeURIComponent(meetingPlanMatch[1])
+    const meeting = meetings.get(meetingId)
+    if (!meeting) {
+      fail(res, 404, '没有这场会议')
+      return
+    }
+    if (!meeting.result) {
+      fail(res, 409, '这场会还没有结论')
+      return
+    }
+    const provider = getProvider(meeting.request.providerId)
+    const apiKey = provider ? resolveKey(provider.id) : null
+    if (!provider || !apiKey) {
+      fail(res, 400, '还没有配置密钥')
+      return
+    }
+    const generated = await generatePlan({
+      client: openAICompatClient,
+      provider,
+      apiKey,
+      model: meeting.request.model,
+      topic: meeting.request.topic,
+      result: meeting.result,
+      seats: meeting.request.seats,
+    }).catch(() => null)
+
+    if (!generated?.plan) {
+      fail(res, 422, '没能把结论排成一条能跑的画布 —— 可以重试一次，或者手动搭')
+      return
+    }
+    send(res, 200, { plan: generated.plan, tokens: generated.tokens })
     return
   }
 

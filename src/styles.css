@@ -2168,3 +2168,57 @@ label { display: grid; gap: 5px; color: var(--text); font-size: 12px; }
 .diff-line.add .diff-text::before { content: '+'; color: #6cc08a; margin-inline-end: 6px; }
 .diff-line.del .diff-text::before { content: '−'; color: #e0705f; margin-inline-end: 6px; }
 .diff-trunc { padding: 6px 12px; font-size: 11px; color: var(--muted-2); background: var(--sunken); }
+
+/* ---------- 会议结论回流对话 ---------- */
+.meeting-entry {
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  padding: 12px 14px;
+  background: var(--card);
+}
+.meeting-entry .meeting-topic {
+  margin: 2px 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.meeting-entry .msg-actions { opacity: 1; margin-top: 10px; flex-wrap: wrap; }
+.meeting-entry .meta.warn { color: var(--danger); }
+
+.result-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+  border-top: 1px dashed var(--line);
+  margin-top: 4px;
+}
+.result-actions .meta { color: var(--muted-2); font-size: 10.5px; }
+.result-actions .meta.warn { color: var(--danger); }
+
+/* ---------- 会议结论回流对话 ---------- */
+.meeting-entry {
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  padding: 12px 14px;
+  background: var(--card);
+}
+.meeting-entry .meeting-topic {
+  margin: 2px 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.meeting-entry .msg-actions { opacity: 1; margin-top: 10px; flex-wrap: wrap; }
+.meeting-entry .meta.warn { color: var(--danger); }
+
+.result-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+  border-top: 1px dashed var(--line);
+  margin-top: 4px;
+}
+.result-actions .meta { color: var(--muted-2); font-size: 10.5px; }
+.result-actions .meta.warn { color: var(--danger); }

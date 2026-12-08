@@ -15,7 +15,7 @@ export type TraceItem = {
 
 export type Entry = {
   id: string
-  kind: 'user' | 'reply' | 'agenda' | 'decision' | 'result' | 'handoff' | 'error'
+  kind: 'user' | 'reply' | 'agenda' | 'decision' | 'result' | 'handoff' | 'error' | 'meeting'
   title: string
   text: string
   at?: string
@@ -24,6 +24,8 @@ export type Entry = {
   round?: number
   activities?: { id: string; title: string; detail?: string }[]
   trace?: TraceItem[]
+  /** 会议结论回流到对话：卡片的身份与纪要位置 */
+  meeting?: { id: string; topic: string; minutesPath?: string; turns?: number }
   /** 模型提议开会/开工。用户没点之前一直挂着，点了之后置为已处理 */
   proposal?: { kind: 'meeting' | 'workflow'; reason: string; topic: string; roleIds: string[]; gaps: { group: string; why: string }[]; estimate?: string; dismissed?: boolean }
   running?: boolean

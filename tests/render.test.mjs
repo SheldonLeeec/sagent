@@ -191,3 +191,41 @@ test('空产品卡（只有个「图:」没填东西）不该渲染成孤零零�
   assert.ok(!out.includes('图:'), '空壳不该露出来')
   assert.match(out, /正文照旧/)
 })
+
+test('会议条目：结论、纪要路径、「按结论开工」都出现在对话里', async () => {
+  const { ChatView } = await server.ssrLoadModule('/src/ChatView.tsx')
+  const conversation = {
+    id: 'c1',
+    title: '闲鱼雷达',
+    updatedAt: '刚刚',
+    role: 'implementer',
+    entries: [{
+      id: 'm-mtg-1',
+      kind: 'meeting',
+      title: '会议结论',
+      text: '结论：不拆独立包，先在包内按状态拆三个文件。',
+      at: '20:31',
+      meeting: { id: 'mtg-1', topic: '小工具要不要拆成独立包', minutesPath: 'docs/会议纪要-2026-12-08-2031.md', turns: 6 },
+    }],
+  }
+
+  const out = renderToStaticMarkup(React.createElement(ChatView, {
+    conversation,
+    roleName: '实现工程师',
+    onRegenerate() {},
+    onEditUser() {},
+    onRewind() {},
+    onPickSample() {},
+    onProposal() {},
+    onDismissProposal() {},
+    onEditRoles() {},
+    onUndo() {},
+    onPlanMeeting: async () => true,
+  }))
+
+  assert.match(out, /会议结论/)
+  assert.match(out, /不拆独立包/)
+  assert.match(out, /按结论开工/)
+  assert.match(out, /docs\/会议纪要-2026-12-08-2031\.md/)
+  assert.match(out, /6 次发言/)
+})

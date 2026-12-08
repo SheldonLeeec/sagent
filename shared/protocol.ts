@@ -181,7 +181,8 @@ export type MeetingEvent =
   /** 主持人的判断。暴露出来，用户能看到「为什么让他发言」 */
   | { type: 'host.decided'; decision: HostDecision }
   | { type: 'meeting.question'; question: Question }
-  | { type: 'meeting.concluded'; summary: string }
+  /** minutesPath 是纪要落盘位置（工作区 docs/ 或内部目录），对话侧据此直接读文件 */
+  | { type: 'meeting.concluded'; summary: string; minutesPath?: string }
   | { type: 'meeting.failed'; code: ErrorCode; message: string }
 
 export type MeetingRequest = {
@@ -194,6 +195,13 @@ export type MeetingRequest = {
   providerId: string
   model: string
   workspaceDir: string
+  /**
+   * 这场会是从哪条对话的哪条提议开的。结论要回到那条对话里 ——
+   * 否则用户开完会回到对话，模型看不见任何内容（实测就是这么断的）。
+   */
+  origin?: { conversationId: string; entryId?: string }
+  /** 完全访问时才把纪要写进工作区 docs/；只读工作区写到内部目录 */
+  fullAccess?: boolean
   /** 发言总次数上限，默认 8。到顶强制收敛，不无限开下去 */
   maxTurns?: number
   budget?: { maxWallClockMs?: number; maxTokens?: number }
@@ -202,6 +210,8 @@ export type MeetingRequest = {
 export type MeetingSnapshot = {
   meetingId: string
   topic: string
+  /** 从哪条对话开的会；刷新后结论仍要回到那条对话 */
+  origin?: { conversationId: string; entryId?: string }
   seats: { id: string; name: string; brief?: string }[]
   status: MeetingStatus
   /** 主持人判定的会议类型；还没判断时为 null */
@@ -212,6 +222,8 @@ export type MeetingSnapshot = {
   lines: MeetingLine[]
   question: Question | null
   result: string | null
+  /** 纪要文件位置，界面用来显示「已保存到……」 */
+  minutesPath?: string
   lastSeq: number
   startedAt: number
   endedAt?: number

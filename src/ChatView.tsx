@@ -188,6 +188,53 @@ function touchedFiles(entry: Entry): number {
   return (entry.trace ?? []).filter((item) => /^(write_file|edit_file)\s/.test(item.text)).length
 }
 
+/**
+ * 会议结论落回对话。
+ *
+ * 这是「开完会回到对话，模型却说看不到」那件事的界面侧：结论不再是会议页的孤岛，
+ * 而是一条带身份（meetingId）和纪要位置的条目 —— 能回看，也能直接按它开工。
+ */
+function MeetingEntry({ entry, onPlan }: {
+  entry: Entry
+  onPlan: (meetingId: string) => Promise<boolean>
+}) {
+  const meeting = entry.meeting
+  const [planning, setPlanning] = useState(false)
+  const [failed, setFailed] = useState(false)
+
+  return (
+    <article className="entry meeting-entry">
+      <div className="assistant-heading">
+        <span className="agent-avatar">会</span>
+        <h3>会议结论</h3>
+        {meeting?.turns ? <small className="meta">{meeting.turns} 次发言</small> : null}
+        {entry.at && <time className="meta">{entry.at}</time>}
+      </div>
+      {meeting?.topic && <p className="meeting-topic">{meeting.topic}</p>}
+      <div className="assistant-body"><Markdown text={entry.text} /></div>
+      <div className="msg-actions">
+        {meeting && (
+          <button
+            className="primary"
+            disabled={planning}
+            onClick={async () => {
+              setPlanning(true)
+              setFailed(false)
+              const ok = await onPlan(meeting.id).catch(() => false)
+              setPlanning(false)
+              if (!ok) setFailed(true)
+            }}
+          >
+            {planning ? '正在排…' : '按结论开工'}
+          </button>
+        )}
+        {meeting?.minutesPath && <span className="meta">纪要：{meeting.minutesPath}</span>}
+        {failed && <span className="meta warn">没排出来，可以重试或手动搭</span>}
+      </div>
+    </article>
+  )
+}
+
 function AssistantEntry({ entry, onRegenerate, onProposal, onDismissProposal, onEditRoles, onUndo }: {
   entry: Entry
   onRegenerate: (entryId: string) => void
@@ -310,7 +357,7 @@ function UserEntry({ entry, onEdit, onRewind }: {
   )
 }
 
-export function ChatView({ conversation, roleName, onRegenerate, onEditUser, onRewind, onPickSample, onProposal, onDismissProposal, onEditRoles, onUndo }: {
+export function ChatView({ conversation, roleName, onRegenerate, onEditUser, onRewind, onPickSample, onProposal, onDismissProposal, onEditRoles, onUndo, onPlanMeeting }: {
   conversation: Conversation
   roleName: string
   onRegenerate: (entryId: string) => void
@@ -321,6 +368,7 @@ export function ChatView({ conversation, roleName, onRegenerate, onEditUser, onR
   onDismissProposal: (entryId: string) => void
   onEditRoles: () => void
   onUndo: (entryId: string) => void
+  onPlanMeeting: (meetingId: string) => Promise<boolean>
 }) {
   const end = useRef<HTMLDivElement>(null)
   /* 是否贴着底部：跟着用户的实际滚动意图走，而不是每次用距离现算 ——
@@ -376,6 +424,8 @@ export function ChatView({ conversation, roleName, onRegenerate, onEditUser, onR
     <div className="thread">
       {conversation.entries.map((entry) => entry.kind === 'user' ? (
         <UserEntry key={entry.id} entry={entry} onEdit={onEditUser} onRewind={onRewind} />
+      ) : entry.kind === 'meeting' ? (
+        <MeetingEntry key={entry.id} entry={entry} onPlan={onPlanMeeting} />
       ) : (
         <AssistantEntry entry={entry} key={entry.id} onRegenerate={onRegenerate}
           onProposal={onProposal} onDismissProposal={onDismissProposal} onEditRoles={onEditRoles}
