@@ -21,6 +21,8 @@ export type FlowLogEntry = {
   full?: string
   /** 节点 id，用来在画布上高亮 */
   nodeId?: string
+  /** true 表示这是节点内部的工具调用（读文件、grep），不是节点产出 */
+  tool?: boolean
   /** true 表示这是派发者的验收回执，不是节点产出 */
   receipt?: boolean
 }
@@ -507,7 +509,7 @@ export function FlowView({ state, onChange, roles, canUndo, onUndo, onOpenLibrar
           ? state.log.map((entry) => (
             entry.full
               ? <FlowLogRow key={entry.key} entry={entry} />
-              : <span key={entry.key} className={`log-chip ${entry.kind}${entry.receipt ? ' receipt' : ''}`}>{entry.text}</span>
+              : <span key={entry.key} className={`log-chip ${entry.kind}${entry.receipt ? ' receipt' : ''}${entry.tool ? ' tool' : ''}`}>{entry.text}</span>
           ))
           : <span className="muted">运行后这里显示每一步的进度。</span>}
       </div>

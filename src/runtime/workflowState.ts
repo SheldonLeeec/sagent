@@ -35,6 +35,33 @@ export function applyWorkflowEvent(state: FlowState, event: RunEvent): FlowState
       return { ...state, outputs: { ...state.outputs, [key]: event.text } }
     }
 
+    /* 节点内部的工具调用：留在日志里，用户才知道它不是在凭空写字 */
+    case 'tool.call': {
+      if (!event.taskId.includes('@')) return state
+      return {
+        ...state,
+        log: [...state.log, {
+          key: event.callId,
+          text: event.text ?? `${event.tool}${event.target ? ` ${event.target}` : ''}`,
+          kind: 'agent',
+          nodeId: nodeOf(event.taskId),
+          tool: true,
+        }],
+      }
+    }
+
+    case 'tool.result': {
+      const index = state.log.findIndex((item) => item.key === event.callId)
+      if (index < 0) return state
+      const next = [...state.log]
+      const cost = event.durationMs && event.durationMs > 400 ? ` · ${(event.durationMs / 1000).toFixed(1)}s` : ''
+      next[index] = {
+        ...next[index],
+        text: `${next[index].text}${event.ok ? cost : ` · 失败：${event.summary}`}`,
+      }
+      return { ...state, log: next }
+    }
+
     case 'task.returned': {
       const nodeId = nodeOf(event.taskId)
       return {

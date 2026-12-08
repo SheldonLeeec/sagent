@@ -252,3 +252,65 @@ test('交付回执：每个节点的 returned 都带派发者与验收结论', a
   const notes = frames.map((f) => f.event).filter((e) => e.type === 'task.note')
   assert.ok(notes.some((e) => /派发者验收：收到 1\/1/.test(e.text)))
 })
+
+test('节点能调工具：先读文件，再基于文件内容交付', async () => {
+  const { mkdtemp, writeFile } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+
+  const dir = await mkdtemp(join(tmpdir(), 'sagent-wf-'))
+  try {
+    await writeFile(join(dir, 'facts.txt'), '入口文件是 server/index.ts，所有路由集中在 handleRequest。', 'utf8')
+
+    let round = 0
+    const toolMsgs = []
+    const client = {
+      async *stream(request) {
+        const system = request.messages[0]?.content ?? ''
+        /* 验收员：只要看到「入口」就给通过 */
+        if (system.includes('验收员')) {
+          yield { type: 'text', text: JSON.stringify({ accepted: true, reason: '结论有文件依据', evidence: ['server/index.ts'], missing: '' }) }
+          yield { type: 'done', reason: 'stop' }
+          return
+        }
+
+        round += 1
+        if (round === 1) {
+          /* 第一轮：先要求读文件 */
+          yield { type: 'tool_call', index: 0, id: 'c1', name: 'read_file', argsDelta: JSON.stringify({ path: 'facts.txt' }) }
+          yield { type: 'done', reason: 'tool_calls' }
+          return
+        }
+
+        /* 第二轮：把读到的东西写进交付 */
+        const toolMsg = request.messages.find((m) => m.role === 'tool')
+        toolMsgs.push(toolMsg?.content ?? '')
+        yield { type: 'text', text: fill(`入口在 server/index.ts，依据是刚读到的：${String(toolMsg?.content ?? '').slice(0, 16)}`) }
+        yield { type: 'done', reason: 'stop' }
+      },
+    }
+
+    const request = makeRequest({
+      blocks: [block('a', 'agent', 'implementer', '定位入口')],
+      startId: 'a',
+      workspaceDir: dir,
+    })
+
+    const { frames, snapshot } = await run(request, client)
+    assert.equal(snapshot.status, 'done')
+
+    const events = frames.map((f) => f.event)
+    assert.ok(events.some((e) => e.type === 'tool.call' && e.tool === 'read_file'), '应发出工具调用事件')
+    assert.ok(events.some((e) => e.type === 'tool.result' && e.ok), '工具执行成功')
+
+    /* 关键：模型第二轮确实拿到了文件内容，不是凭空编的 */
+    assert.match(toolMsgs[0] ?? '', /入口文件是 server\/index\.ts/)
+
+    /* 证据里要留下「它读过这个文件」 */
+    const returned = events.find((e) => e.type === 'task.returned' && e.verdict?.accepted)
+    assert.ok(returned.result.evidence.some((item) => item.kind === 'tool' && item.detail.includes('read_file')))
+  } finally {
+    const { rm } = await import('node:fs/promises')
+    await rm(dir, { recursive: true, force: true })
+  }
+})

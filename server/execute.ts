@@ -62,7 +62,7 @@ const DEFAULT_WALL_CLOCK = 6 * 60 * 1000
 const DEFAULT_TOKEN_BUDGET = 600_000
 const STUCK_THRESHOLD = 3
 
-function describeCall(name: string, args: Record<string, unknown>): string {
+export function describeCall(name: string, args: Record<string, unknown>): string {
   const pick = (key: string) => (typeof args[key] === 'string' ? String(args[key]) : '')
   switch (name) {
     case 'read_file':
@@ -84,7 +84,7 @@ function describeCall(name: string, args: Record<string, unknown>): string {
   }
 }
 
-function parseArgs(raw: string): Record<string, unknown> {
+export function parseArgs(raw: string): Record<string, unknown> {
   try {
     const parsed: unknown = JSON.parse(raw || '{}')
     return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {}

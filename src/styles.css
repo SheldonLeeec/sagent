@@ -1952,3 +1952,11 @@ label { display: grid; gap: 5px; color: var(--text); font-size: 12px; }
   border: 1px dashed var(--line); border-radius: 6px;
 }
 .trace-fold:hover { color: var(--text); border-color: var(--line-strong); background: var(--hover); }
+
+/* 节点内部的工具调用：比节点产出更淡，一眼能分出来「它在看东西」而不是「它在交活」 */
+.log-chip.tool {
+  border-style: dashed;
+  color: var(--muted-2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+}

@@ -17,7 +17,8 @@ export type ArtifactRef = {
 }
 
 export type Evidence = {
-  kind: 'test' | 'build' | 'lint' | 'screenshot' | 'diff-review' | 'citation'
+  /** tool：节点自己调过某个工具（读过哪个文件、grep 过什么），是「看过事实」的凭据 */
+  kind: 'test' | 'build' | 'lint' | 'screenshot' | 'diff-review' | 'citation' | 'tool'
   command?: string
   result: 'pass' | 'fail' | 'skipped'
   detail?: string

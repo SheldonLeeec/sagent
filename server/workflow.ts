@@ -2,7 +2,7 @@ import type { ErrorCode } from '../shared/contracts.ts'
 import type { NodeOutcome, WorkflowRequest, WorkflowSeat } from '../shared/protocol.ts'
 import { planFlow, validateFlow } from '../shared/flow.ts'
 import type { PlanStep } from '../shared/flow.ts'
-import type { ModelClient } from './model.ts'
+import type { ChatMessage, ModelClient, ToolCall } from './model.ts'
 import { ModelError } from './model.ts'
 import type { ProviderRecord } from './config.ts'
 import { scrub } from './config.ts'
@@ -11,6 +11,9 @@ import { localCheckpoints } from './checkpoint.ts'
 import type { CheckpointStore, WorkflowCheckpoint } from './checkpoint.ts'
 import { nodeIdentity } from './identity.ts'
 import { judgeDelivery } from './judge.ts'
+import { builtinTools } from './tools/index.ts'
+import type { ToolContext } from './tools/index.ts'
+import { describeCall, parseArgs } from './execute.ts'
 
 /**
  * 工作流执行器：把画布按波次跑成一条流水线。
@@ -30,6 +33,13 @@ const NODE_TEMPERATURE = 0.4
 const MAX_UPSTREAM_CHARS = 12_000
 /* 粗筛：低于这个字数连验收调用都不必发（「已完成」这类空壳） */
 const MIN_NODE_CHARS = 24
+/**
+ * 节点内的工具步数上限。一个节点读几个文件、grep 几次就够；
+ * 用满还不停，通常说明它没抓住这一步要做什么，不如让它交现有结论。
+ */
+const NODE_MAX_STEPS = 8
+/* 工具返回进节点上下文前截断，和对话侧保持一致 */
+const MAX_TOOL_RESULT_CHARS = 6000
 
 type NodeContext = {
   registry: RunRegistry
@@ -223,6 +233,104 @@ export async function executeWorkflow(
   }
 }
 
+/**
+ * 节点执行：带工具循环。
+ *
+ * 之前节点只把「目标 + 上游文本」发给模型、拿回一段文字 —— 它没法核实任何事，
+ * 只能照着上游的描述写字。现在它至少能自己去读文件、搜代码，把结论说在证据上。
+ *
+ * 权限与对话一致：只读工具始终可用，写类工具要 `fullAccess`。
+ * MCP 工具暂不给 —— 它们可能改外部系统，而节点里没有审批界面。
+ */
+async function streamNode(
+  ctx: NodeContext,
+  taskId: string,
+  messages: ChatMessage[],
+  allowed: { name: string; description: string; parameters: Record<string, unknown> }[],
+): Promise<{ text: string; tokens: number; toolRuns: { name: string; ok: boolean; summary: string }[] }> {
+  const toolCtx: ToolContext = {
+    workspaceDir: ctx.request.workspaceDir,
+    fullAccess: Boolean(ctx.request.fullAccess),
+    signal: ctx.signal,
+  }
+
+  let seen = ''
+  let finalText = ''
+  let tokens = 0
+  const toolRuns: { name: string; ok: boolean; summary: string }[] = []
+
+  for (let step = 0; step < NODE_MAX_STEPS; step++) {
+    let roundText = ''
+    let reason: 'stop' | 'tool_calls' | 'length' | 'unknown' = 'stop'
+    const pending = new Map<number, ToolCall>()
+
+    for await (const chunk of ctx.client.stream({
+      baseUrl: ctx.provider.baseUrl,
+      apiKey: ctx.apiKey,
+      model: ctx.request.model,
+      messages,
+      temperature: NODE_TEMPERATURE,
+      tools: allowed.length ? allowed : undefined,
+      signal: ctx.signal,
+    })) {
+      if (chunk.type === 'text') {
+        roundText += chunk.text
+        seen += chunk.text
+        ctx.registry.emit(ctx.runId, { type: 'text.delta', taskId, text: chunk.text })
+      } else if (chunk.type === 'tool_call') {
+        const current = pending.get(chunk.index) ?? { id: '', name: '', args: '' }
+        pending.set(chunk.index, {
+          id: chunk.id ?? current.id,
+          name: chunk.name ?? current.name,
+          args: current.args + (chunk.argsDelta ?? ''),
+        })
+      } else if (chunk.type === 'usage') {
+        tokens += chunk.inputTokens + chunk.outputTokens
+      } else if (chunk.type === 'done') {
+        reason = chunk.reason
+      }
+    }
+
+    if (roundText.trim()) finalText = roundText
+
+    const calls = [...pending.values()].filter((call) => call.name)
+    if (reason !== 'tool_calls' || !calls.length) break
+
+    messages.push({ role: 'assistant', content: roundText, toolCalls: calls })
+
+    for (const call of calls) {
+      const tool = builtinTools.find((item) => item.name === call.name)
+      const args = parseArgs(call.args)
+      const callId = call.id || `${call.name}-${Date.now()}-${toolRuns.length}`
+      const summary = describeCall(call.name, args)
+
+      ctx.registry.emit(ctx.runId, { type: 'tool.call', taskId, callId, tool: call.name, text: summary })
+      const startedAt = Date.now()
+      const result: { ok: boolean; content: string } = tool
+        ? await tool.run(args, toolCtx).catch((error: unknown) => ({
+          ok: false,
+          content: error instanceof Error ? error.message : String(error),
+        }))
+        : { ok: false, content: `这一步没有这个工具：${call.name}` }
+
+      ctx.registry.emit(ctx.runId, {
+        type: 'tool.result',
+        taskId,
+        callId,
+        ok: result.ok,
+        summary: result.ok ? '完成' : '失败',
+        detail: result.content.slice(0, 400),
+        durationMs: Date.now() - startedAt,
+      })
+
+      toolRuns.push({ name: call.name, ok: result.ok, summary })
+      messages.push({ role: 'tool', toolCallId: callId, content: result.content.slice(0, MAX_TOOL_RESULT_CHARS) })
+    }
+  }
+
+  return { text: finalText || seen, tokens, toolRuns }
+}
+
 async function runNode(
   ctx: NodeContext,
   step: PlanStep,
@@ -263,26 +371,18 @@ async function runNode(
     : undefined
 
   const role = block.roleId ? ctx.roles.get(block.roleId) : undefined
-  const messages = buildNodeMessages(ctx.request, block, role, upstream, retryNote, rework)
+  /* 节点能用工具时，提示词里要说明白 —— 否则它不知道可以自己去看 */
+  const toolEnabled = block.kind === 'agent' || block.kind === 'review'
+  const messages: ChatMessage[] = buildNodeMessages(ctx.request, block, role, upstream, retryNote, rework, toolEnabled)
 
   try {
-    let text = ''
-    let tokens = 0
-    for await (const chunk of ctx.client.stream({
-      baseUrl: ctx.provider.baseUrl,
-      apiKey: ctx.apiKey,
-      model: ctx.request.model,
-      messages,
-      temperature: NODE_TEMPERATURE,
-      signal: ctx.signal,
-    })) {
-      if (chunk.type === 'text') {
-        text += chunk.text
-        ctx.registry.emit(ctx.runId, { type: 'text.delta', taskId, text: chunk.text })
-      } else if (chunk.type === 'usage') {
-        tokens += chunk.inputTokens + chunk.outputTokens
-      }
-    }
+    const allowed = toolEnabled
+      ? builtinTools
+        .filter((tool) => !tool.needsWrite || ctx.request.fullAccess)
+        .map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters }))
+      : []
+
+    const { text, tokens, toolRuns } = await streamNode(ctx, taskId, messages, allowed)
 
     /* 派发者验收：由另一次模型调用按标准逐条核，不再数字数 */
     const summaryText = text.trim()
@@ -343,7 +443,15 @@ async function runNode(
         status: 'done',
         summary: summaryText.slice(0, 400),
         artifacts: [],
-        evidence: judged.evidence.map((detail) => ({ kind: 'citation' as const, result: 'pass' as const, detail })),
+        evidence: [
+          ...judged.evidence.map((detail) => ({ kind: 'citation' as const, result: 'pass' as const, detail })),
+          /* 节点自己读过的文件、搜过的代码：这是「看过事实」的凭据，比模型自述可靠 */
+          ...toolRuns.map((run) => ({
+            kind: 'tool' as const,
+            result: run.ok ? 'pass' as const : 'fail' as const,
+            detail: run.summary,
+          })),
+        ],
         criteria: [{ id: 'output', met: Boolean(text.trim()) }],
         risks: [],
         spend: { tokens, ms: Date.now() - startedAt },
@@ -400,6 +508,8 @@ function buildNodeMessages(
   retryNote?: string,
   /* 验收退回时给的具体理由：没有它，重做只会换个说法再交一次空壳 */
   rework?: string,
+  /* 这个节点能不能调用工具：能的话要告诉它「可以自己去看」 */
+  withTools?: boolean,
 ): { role: 'system' | 'user'; content: string }[] {
   const isInput = block.kind === 'input'
   const isOutput = block.kind === 'output'
@@ -416,6 +526,8 @@ function buildNodeMessages(
     '- 有需要下游注意的约束、假设、风险，写清楚',
     isOutput ? '- 这是最后一步：把前面所有产出收敛成最终交付，不要再提出新问题' : '',
     isInput ? '- 这是第一步：把目标拆成这一层要处理的要点，不要展开细节' : '',
+    withTools ? '- 你可以用工具查证：读文件、搜代码、看目录。**先看清事实再写结论**，不要凭上游的描述猜文件内容。' : '',
+    withTools ? '- 工具调用要克制：读你真正需要的几个文件就够，不要为了「看得全」把整个仓库翻一遍。' : '',
   ].filter(Boolean).join('\n')
 
   const parts: string[] = []
