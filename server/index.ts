@@ -20,7 +20,7 @@ import { createRunRegistry } from './runs.ts'
 import { executeRun } from './execute.ts'
 import { localMemory } from './memory.ts'
 import { readImage } from './images.ts'
-import { listChanges, undoChanges } from './changes.ts'
+import { listChangeDetails, listChanges, undoChanges } from './changes.ts'
 import { pruneRunLogs, readRunLog, saveRunLog } from './runLog.ts'
 import { localCheckpoints } from './checkpoint.ts'
 import type { MemoryKind } from '../shared/protocol.ts'
@@ -227,6 +227,14 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   if (changesMatch && method === 'GET') {
     const changes = await listChanges(decodeURIComponent(changesMatch[1]))
     send(res, 200, { changes } as unknown as Json)
+    return
+  }
+
+  /* 变更明细：界面拿它算 diff（before/after 全文，单条限 240KB） */
+  const detailMatch = /^\/api\/changes\/([\w.-]+)\/detail$/.exec(path)
+  if (detailMatch && method === 'GET') {
+    const details = await listChangeDetails(decodeURIComponent(detailMatch[1]))
+    send(res, 200, { changes: details } as unknown as Json)
     return
   }
 

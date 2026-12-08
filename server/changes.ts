@@ -101,6 +101,41 @@ export async function listChanges(runId: string, root = dataRoot): Promise<{
   }))
 }
 
+/**
+ * 带正文的变更明细，给界面的 diff 视图用。
+ *
+ * 为什么不让前端拉全文自己比：台账本来就是「改之前」的唯一副本，
+ * 从磁盘读当前文件再比会把「用户后来手工改的」也算进去，diff 就失真了。
+ *
+ * 单条上限 240KB：再大的文件在前端算 diff 也没人看，直接标 truncated。
+ */
+export const MAX_DIFF_BYTES = 240 * 1024
+
+export async function listChangeDetails(runId: string, root = dataRoot): Promise<{
+  id: string
+  rel: string
+  kind: 'create' | 'update'
+  at: number
+  before: string
+  after: string
+  truncated: boolean
+}[]> {
+  const records = await readLedger(runId, root)
+  return records.map((record) => {
+    const before = record.before ?? ''
+    const over = Buffer.byteLength(before) > MAX_DIFF_BYTES || Buffer.byteLength(record.after) > MAX_DIFF_BYTES
+    return {
+      id: record.id,
+      rel: record.rel,
+      kind: record.kind,
+      at: record.at,
+      before: over ? before.slice(0, MAX_DIFF_BYTES) : before,
+      after: over ? record.after.slice(0, MAX_DIFF_BYTES) : record.after,
+      truncated: over,
+    }
+  })
+}
+
 export type UndoResult = {
   done: string[]
   conflicts: { rel: string; reason: string }[]

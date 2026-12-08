@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { DiffPanel } from './DiffPanel'
 import { Chevron, Copy, Pencil, Refresh, Clock, Folder, Spark, Cpu, Check } from './icons'
 import type { Conversation, Entry, TraceItem } from './data'
 import { Markdown } from './MarkdownView'
@@ -196,6 +197,7 @@ function AssistantEntry({ entry, onRegenerate, onProposal, onDismissProposal, on
   onUndo: (entryId: string) => void
 }) {
   const [open, setOpen] = useState(false)
+  const [diffOpen, setDiffOpen] = useState(false)
   const touched = touchedFiles(entry)
   const now = useClock(entry.running)
   const elapsed = entry.running && entry.startedAt ? now - entry.startedAt : entry.elapsed ?? entry.ms
@@ -238,15 +240,23 @@ function AssistantEntry({ entry, onRegenerate, onProposal, onDismissProposal, on
       {!entry.running && entry.proposal && (
         <ProposalCard entry={entry} onAccept={onProposal} onDismiss={onDismissProposal} onEditRoles={onEditRoles} />
       )}
+      {diffOpen && (
+        <DiffPanel runId={entry.id} onClose={() => setDiffOpen(false)} onUndo={() => onUndo(entry.id)} />
+      )}
 
       {!entry.running && (
         <div className="msg-actions">
           <CopyButton text={entry.text} label="复制" />
           <button onClick={() => onRegenerate(entry.id)} title="重新生成这条回复"><Refresh size={12} />重新生成</button>
           {touched > 0 && (
-            <button onClick={() => onUndo(entry.id)} title="把这条回复改过的文件恢复原状；被手工改过的会跳过">
-              撤销 {touched} 处修改
-            </button>
+            <>
+              <button onClick={() => setDiffOpen(true)} title="看看它到底改了哪几行">
+                查看改动
+              </button>
+              <button onClick={() => onUndo(entry.id)} title="把这条回复改过的文件恢复原状；被手工改过的会跳过">
+                撤销 {touched} 处修改
+              </button>
+            </>
           )}
           {entry.model && <span className="meta">{entry.model}</span>}
           {entry.at && <time>{entry.at}</time>}
