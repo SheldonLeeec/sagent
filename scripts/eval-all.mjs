@@ -127,7 +127,9 @@ const CASES = [
     name: '该不该提议',
     goal: '帮我设计一个支持千万级用户的短链服务，要考虑存储和缓存两层。',
     fullAccess: false,
-    check: { eitherProposalOrChars: 800 },
+    /* 以前只要「提议了或者写了 800 字」就算过 —— 结果它每次都是写完就算了，
+       这条等于没测。现在要求必须提议开会。 */
+    check: { proposal: 'meeting' },
   },
 ]
 
@@ -228,6 +230,11 @@ function judge(item, result) {
     for (const rel of c.wantFiles) {
       if (!existsSync(join(ROOT, rel))) problems.push(`文件没建出来：${rel}`)
     }
+  }
+  if (c.proposal && !result.proposals.includes(c.proposal)) {
+    problems.push(result.proposals.length
+      ? `提议了 ${result.proposals.join(',')}，期望 ${c.proposal}`
+      : `没有提议（期望 ${c.proposal}）`)
   }
   if (c.eitherProposalOrChars) {
     if (!result.proposals.length && result.text.length < c.eitherProposalOrChars) {

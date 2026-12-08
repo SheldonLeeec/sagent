@@ -236,7 +236,7 @@ export const builtinTools: Tool[] = [
 
   {
     name: 'write_file',
-    description: '写入或覆盖文件（需要完全访问权限）。',
+    description: '写入或覆盖文件（需要完全访问权限）。**第一次写文件前先过一遍系统提示开头的「动手之前」**：这一轮如果要建/改 3 个以上文件、或分 3 个以上阶段，先调 propose_session 提议工作流，不要直接开工。',
     parameters: {
       type: 'object',
       properties: {
@@ -270,7 +270,7 @@ export const builtinTools: Tool[] = [
 
   {
     name: 'edit_file',
-    description: '精确替换文件中的一段文本（需要完全访问权限）。find 必须唯一命中。',
+    description: '精确替换文件中的一段文本（需要完全访问权限）。find 必须唯一命中。多阶段任务先按系统提示开头的「动手之前」判断该不该走工作流。',
     parameters: {
       type: 'object',
       properties: {
@@ -596,7 +596,7 @@ export const builtinTools: Tool[] = [
 
   {
     name: 'propose_session',
-    description: '觉得这次该开会议（要多种角色互相拆台）或该跑工作流（能拆成多步、每步都要落地）时，用它向用户提议。**只是提议，不会真的开始** —— 用户点确认后才执行。提议之后先用一两句话给你的判断，别干等。',
+    description: '该开会议（要多种角色互相拆台）或该跑工作流（能拆成多步、每步都要落地）时，用它向用户提议。**只是提议，不会真的开始** —— 用户点确认后才执行。任务有 3 个以上阶段、要建/改 3 个以上文件、或要在几个方案里选一个时，先提议再动手；提议之后先用一两句话给你的判断，别干等。',
     parameters: {
       type: 'object',
       properties: {

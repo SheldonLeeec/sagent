@@ -7,7 +7,7 @@ import test from 'node:test'
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { buildWorkspaceMap, estimateTokens, trimHistory } from '../server/context.ts'
+import { buildSystemPrompt, buildWorkspaceMap, estimateTokens, trimHistory } from '../server/context.ts'
 
 const turn = (text) => ({ role: 'user', text })
 
@@ -36,6 +36,24 @@ test('历史裁剪：单条就超预算时不吞掉全部', () => {
 
 test('token 估算随长度增长', () => {
   assert.ok(estimateTokens('x'.repeat(100)) > estimateTokens('x'.repeat(10)))
+})
+
+test('模式判断排在规则表前面，并且给出可数的触发线', () => {
+  const prompt = buildSystemPrompt({
+    roleId: 'implementer',
+    fullAccess: true,
+    workspaceDir: 'D:/work',
+    map: { text: '', files: 0 },
+    roster: [{ id: 'architect', name: '架构师', group: '研发' }],
+  })
+  const mode = prompt.indexOf('动手之前')
+  const rules = prompt.indexOf('规则：')
+  assert.ok(mode > 0, '没有模式判断这一节')
+  assert.ok(mode < rules, '模式判断必须排在规则表之前')
+  /* 只讲道理不管用：实测它会把四阶段的活一口气做完，所以必须留下可数的线 */
+  assert.match(prompt, /3 个以上阶段/)
+  assert.match(prompt, /10 次以上工具调用/)
+  assert.match(prompt, /第一次 write_file/)
 })
 
 test('工作区地图列出目录与文件', async () => {
