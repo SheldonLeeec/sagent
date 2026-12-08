@@ -38,6 +38,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T
 }
 
+export type BrowseEntry = { name: string; path: string }
+export type BrowseResult = {
+  path: string
+  parent: string | null
+  dirs: BrowseEntry[]
+  drives: BrowseEntry[]
+}
+
 export const api = {
   listProviders: () => request<{ providers: ProviderView[] }>('/api/providers'),
 
@@ -63,6 +71,11 @@ export const api = {
     request<ProviderTestResult>(`/api/providers/${encodeURIComponent(id)}/test`, { method: 'POST' }),
 
   health: () => request<{ ok: boolean; version: string; protocol: number }>('/api/health'),
+
+  /** 列目录：path 留空就是磁盘列表 */
+  browse: (path?: string) => request<BrowseResult>(
+    `/api/browse${path ? `?path=${encodeURIComponent(path)}` : ''}`,
+  ),
 
   /** 打开本机原生文件夹选择框；取消时 path 为 null */
   pickDirectory: (initial?: string) => request<{ path: string | null }>('/api/pick-directory', {

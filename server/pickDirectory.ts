@@ -39,6 +39,16 @@ if ($result -eq [System.Windows.Forms.DialogResult]::OK -and $dialog.SelectedPat
 
 /* 同一时间只开一个框：连点两次会叠出两个窗口，用户不知道哪个算数 */
 let busy = false
+/* 记住当前那个进程：用户看不到窗口时，得能把这一次取消掉，否则一直占着 busy */
+let current: ReturnType<typeof spawn> | null = null
+
+/** 取消正在等待的选择框；没有就返回 false */
+export function cancelPick(): boolean {
+  if (!current) return false
+  current.kill()
+  current = null
+  return true
+}
 
 /** 跑一次选择框；抽成参数是为了测试能替换掉它（否则单测会真的弹窗） */
 export type DialogRunner = (env: Record<string, string>, timeoutMs: number) => Promise<number>
@@ -56,9 +66,13 @@ function runShell(exe: string, env: Record<string, string>, timeoutMs: number): 
       ['-NoProfile', '-STA', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', SCRIPT],
       { windowsHide: true, env: { ...process.env, ...env } },
     )
+    current = child
+    child.on('exit', () => {
+      if (current === child) current = null
+    })
     const timer = setTimeout(() => {
       child.kill()
-      reject(new Error('选择框开着太久了（超过 10 分钟），已关闭'))
+      reject(new Error('选择框开着太久了（超过 3 分钟），已关闭'))
     }, timeoutMs)
 
     child.on('error', (error) => {
@@ -74,21 +88,17 @@ function runShell(exe: string, env: Record<string, string>, timeoutMs: number): 
 
 export const runPowerShell: DialogRunner = async (env, timeoutMs) => {
   let missing: unknown
-  let lastCode = 0
   for (const exe of SHELLS) {
     try {
-      const code = await runShell(exe, env, timeoutMs)
-      if (code === 0) return 0
-      /* 跑起来但失败了（例如这个版本没带 WinForms）：换下一个再试，
-         用户取消时退出码是 0，不会走到这里 */
-      lastCode = code
+      return await runShell(exe, env, timeoutMs)
     } catch (error) {
+      /* 只有「这个 shell 根本没装」才换下一个。
+         跑起来后失败绝不能重试：那会在用户已经看到一个框的情况下再弹一个。 */
       if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error
       missing = error
     }
   }
-  if (!lastCode && missing instanceof Error) throw missing
-  return lastCode || 1
+  throw missing instanceof Error ? missing : new Error('找不到可用的 PowerShell')
 }
 
 /**
@@ -105,7 +115,7 @@ export async function pickDirectory(initial?: string, runner: DialogRunner = run
   const dir = await mkdtemp(join(tmpdir(), 'sagent-pick-'))
   const out = join(dir, 'chosen.txt')
   try {
-    const code = await runner({ SAGENT_INITIAL: initial ?? '', SAGENT_OUT: out }, 10 * 60 * 1000)
+    const code = await runner({ SAGENT_INITIAL: initial ?? '', SAGENT_OUT: out }, 3 * 60 * 1000)
     if (code !== 0) throw new Error(`选择框没有正常启动（退出码 ${code}）`)
     const picked = await readFile(out, 'utf8').catch(() => '')
     return picked.trim() || null

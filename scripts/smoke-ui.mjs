@@ -225,6 +225,43 @@ async function main() {
     check('刷新后仍可用', afterReload.composer)
     check('刷新后没有卡在运行中', !afterReload.stuck)
 
+    /* 5.5 新建工作区：目录必须能点选，不能再逼用户手打路径 */
+    await clickByText('新建工作区')
+    await sleep(400)
+    check('新建工作区弹窗打开', await evaluate(`Boolean(document.querySelector('.ws-modal'))`))
+
+    await evaluate(`(() => {
+      const btn = [...document.querySelectorAll('.ws-modal button')].find((item) => item.textContent.includes('浏览'))
+      btn?.click()
+      return Boolean(btn)
+    })()`)
+    await sleep(900)
+    const folderRows = await evaluate(`document.querySelectorAll('.fp-row').length`)
+    check('文件夹选择器列出磁盘', folderRows > 0, `${folderRows} 项`)
+
+    /* 进第一层（盘符），再确认「选择这个文件夹」把路径回填到输入框 */
+    await evaluate(`document.querySelector('.fp-row')?.click()`)
+    await sleep(800)
+    const inside = await evaluate(`document.querySelector('.fp-path span')?.textContent ?? ''`)
+    check('能进到磁盘里', /:\\\s*$|^\/$/.test(inside.trim()), inside)
+
+    await evaluate(`(() => {
+      const btn = [...document.querySelectorAll('.fp-actions button')].find((item) => item.textContent.includes('选择这个文件夹'))
+      btn?.click()
+      return Boolean(btn)
+    })()`)
+    await sleep(400)
+    const dirValue = await evaluate(`document.querySelector('.ws-dir-row input')?.value ?? ''`)
+    check('选完回填到目录输入框', dirValue.length > 2, dirValue)
+
+    /* 关掉弹窗，不影响后面的截图 */
+    await evaluate(`(() => {
+      const btn = [...document.querySelectorAll('.ws-modal button')].find((item) => item.textContent.includes('取消'))
+      btn?.click()
+      return true
+    })()`)
+    await sleep(300)
+
     /* 6. 截图存档：出问题时有东西可看 */
     await sleep(400)
     const shot = await cdp.send('Page.captureScreenshot', { format: 'png' })

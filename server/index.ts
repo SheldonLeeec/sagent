@@ -26,7 +26,8 @@ import { localCheckpoints } from './checkpoint.ts'
 import type { MemoryKind } from '../shared/protocol.ts'
 import { createMeetingRegistry, driveMeeting } from './meeting/index.ts'
 import { generatePlan } from './meeting/plan.ts'
-import { pickDirectory } from './pickDirectory.ts'
+import { cancelPick, pickDirectory } from './pickDirectory.ts'
+import { browseDirectory } from './browse.ts'
 import { executeWorkflow } from './workflow.ts'
 import { openAICompatClient } from './model.ts'
 import { closeMcp, listMcpServers, loadMcpTools, mcpConfigPath, probeMcpServers } from './mcp.ts'
@@ -660,6 +661,22 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   }
 
   /* ───────────────────────── 会议室 ───────────────────────── */
+
+  /* 目录浏览器：不依赖系统弹窗，后台启动的服务也能用 */
+  if (method === 'GET' && path === '/api/browse') {
+    try {
+      send(res, 200, await browseDirectory(url.searchParams.get('path') ?? undefined))
+    } catch (error) {
+      fail(res, 400, error instanceof Error ? error.message : String(error))
+    }
+    return
+  }
+
+  /* 取消一个可能已经被挡在后面、用户看不见的选择框 */
+  if (method === 'POST' && path === '/api/pick-directory/cancel') {
+    send(res, 200, { cancelled: cancelPick() })
+    return
+  }
 
   /* 新建工作区时选目录：网页拿不到绝对路径，只能让本机服务弹原生对话框 */
   if (method === 'POST' && path === '/api/pick-directory') {
