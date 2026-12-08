@@ -5,6 +5,7 @@ import { openSecure, readAll } from '../egress.ts'
 import { globToRegExp, PathDenied, realPathInRoot, relPath, resolveInRoot, walk } from './paths.ts'
 import { captionOf, fetchAndSaveImage, pruneImages } from '../images.ts'
 import { appendAudit, assessCommand, killTree, sandboxEnv } from '../sandbox.ts'
+import type { SessionProposal } from '../../shared/contracts.ts'
 import { searchImages } from '../imageSearch.ts'
 
 /**
@@ -23,6 +24,13 @@ export type ToolContext = {
   /** 工作区是否被授予写入与执行权限（对应界面的「完全访问」） */
   fullAccess: boolean
   signal: AbortSignal
+  /**
+   * 让工具能主动发事件。目前只有「提议开会/开工」用得上。
+   * 工作流节点里不给 —— 节点不该自己去改用户的模式。
+   */
+  emit?: (event: { type: 'session.proposed'; taskId: string; proposal: SessionProposal }) => void
+  /** 当前 run 的 taskId，发事件时要带 */
+  taskId?: string
 }
 
 export type Tool = {
@@ -528,6 +536,70 @@ export const builtinTools: Tool[] = [
             caption ? `图注建议：${caption}` : '',
           ].filter(Boolean).join('\n'),
           summary: `${saved.mime} ${Math.round(saved.bytes / 1024)}KB`,
+        }
+      }) as Promise<ToolResult>
+    },
+  },
+
+  {
+    name: 'propose_session',
+    description: '觉得这次该开会议（要多种角色互相拆台）或该跑工作流（能拆成多步、每步都要落地）时，用它向用户提议。**只是提议，不会真的开始** —— 用户点确认后才执行。提议之后先用一两句话给你的判断，别干等。',
+    parameters: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', enum: ['meeting', 'workflow'], description: 'meeting = 多角色讨论；workflow = 多步执行' },
+        reason: { type: 'string', description: '一句话：为什么这件事需要开会/跑流程，而不是直接答' },
+        topic: { type: 'string', description: '会议议题或工作流目标，写成一句可执行的话' },
+        roleIds: { type: 'array', items: { type: 'string' }, description: '建议参与的角色 id，从花名册里选' },
+        gaps: { type: 'array', items: { type: 'string' }, description: '缺哪类角色，写成「分类：为什么缺」' },
+        estimate: { type: 'string', description: '预估，如「3 人 × 2 轮，约 2 分钟」' },
+      },
+      required: ['kind', 'reason', 'topic'],
+    },
+    async run(args, ctx) {
+      return guard(async () => {
+        const kind = str(args.kind) === 'workflow' ? 'workflow' : 'meeting'
+        const reason = str(args.reason).trim()
+        const topic = str(args.topic).trim()
+        if (!reason || !topic) return { ok: false, content: 'reason 和 topic 都不能为空：说清为什么需要、要讨论什么' }
+
+        const roleIds = Array.isArray(args.roleIds)
+          ? (args.roleIds as unknown[]).filter((id): id is string => typeof id === 'string' && Boolean(id)).slice(0, 6)
+          : []
+        const gaps = Array.isArray(args.gaps)
+          ? (args.gaps as unknown[])
+            .filter((item): item is string => typeof item === 'string' && Boolean(item.trim()))
+            .slice(0, 4)
+            .map((item) => {
+              const cut = item.search(/[：:]/)
+              return cut > 0
+                ? { group: item.slice(0, cut).trim(), why: item.slice(cut + 1).trim() }
+                : { group: item.trim(), why: '' }
+            })
+          : []
+
+        const proposal: SessionProposal = {
+          kind,
+          reason,
+          topic,
+          roleIds,
+          gaps,
+          estimate: str(args.estimate).trim() || undefined,
+        }
+
+        if (!ctx.emit || !ctx.taskId) {
+          return { ok: false, content: '当前环境不能提议（没有界面通道），请直接用文字建议用户去会议室/工作流页操作。' }
+        }
+        ctx.emit({ type: 'session.proposed', taskId: ctx.taskId, proposal })
+
+        return {
+          ok: true,
+          content: [
+            `已把「${kind === 'meeting' ? '开会议' : '跑工作流'}」的提议卡片展示给用户：${topic}`,
+            '用户会自己决定开不开。**现在先用一两句话说明你的判断**（为什么值得这么做、你希望得到什么），',
+            '不要自己开始，也不要假装已经开了。',
+          ].join('\n'),
+          summary: `提议${kind === 'meeting' ? '会议' : '工作流'}`,
         }
       }) as Promise<ToolResult>
     },

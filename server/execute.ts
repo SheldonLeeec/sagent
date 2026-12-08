@@ -122,7 +122,14 @@ export async function executeRun(
   const workspaceDir = request.workspaceDir || process.cwd()
   /* 新建的工作区目录可能还没落盘：先建出来，否则地图与 list_dir 都会撞「目录不存在」 */
   await mkdir(workspaceDir, { recursive: true }).catch(() => {})
-  const ctx: ToolContext = { workspaceDir, fullAccess: Boolean(request.fullAccess), signal }
+  const ctx: ToolContext = {
+    workspaceDir,
+    fullAccess: Boolean(request.fullAccess),
+    signal,
+    /* 让工具能主动发事件：目前只有「提议开会/开工」用 */
+    emit: (event) => registry.emit(runId, event),
+    taskId: runId,
+  }
 
   registry.emit(runId, {
     type: 'task.started',
@@ -157,6 +164,7 @@ export async function executeRun(
         workspaceDir,
         map,
         fullAccess: Boolean(request.fullAccess),
+        roster: request.roster,
       }),
     },
     ...trimmed.turns.map((turn): ChatMessage => ({ role: turn.role, content: turn.text })),

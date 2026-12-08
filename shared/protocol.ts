@@ -52,6 +52,8 @@ export type RunRequest = {
   workspaceDir: string
   /** 是否允许写入与执行，对应界面的「完全访问」 */
   fullAccess: boolean
+  /** 角色花名册：模型据此判断「这次讨论缺不缺人」 */
+  roster?: { id: string; name: string; group: string }[]
   history: ChatTurn[]
   /** 恢复：指向被中断的那个 run；必须与 resume 同时出现或同时缺席 */
   resumeOf?: string

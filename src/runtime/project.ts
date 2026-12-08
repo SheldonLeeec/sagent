@@ -57,6 +57,10 @@ export function applyEvent(entry: Entry, event: RunEvent): Entry {
     case 'text.replace':
       return { ...entry, text: event.text }
 
+    /* 模型提议开会/开工：挂到消息上，等用户点确认 */
+    case 'session.proposed':
+      return { ...entry, proposal: event.proposal }
+
     case 'run.finished': {
       /* 终态只认这一个事件，且只收尾一次 */
       if (!entry.running) return entry

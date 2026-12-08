@@ -119,6 +119,49 @@ function TraceList({ items, live }: { items: TraceItem[]; live?: boolean }) {
   )
 }
 
+/**
+ * 提议卡：模型说「这事该开个会 / 该跑个工作流」，等人点确认。
+ *
+ * 为什么不做成自动开始：开会要花几分钟和几万 token，判断错了代价太大；
+ * 而提议被拒只花三秒。卡片把「为什么」和「缺什么人」一起摆出来，
+ * 用户能纠正判断，而不是只能接受或拒绝。
+ */
+export function ProposalCard({ entry, onAccept, onDismiss, onEditRoles }: {
+  entry: Entry
+  onAccept: (entryId: string) => void
+  onDismiss: (entryId: string) => void
+  onEditRoles: () => void
+}) {
+  const proposal = entry.proposal
+  if (!proposal || proposal.dismissed) return null
+
+  const isMeeting = proposal.kind === 'meeting'
+  return (
+    <section className="proposal" aria-label={isMeeting ? '建议开会议' : '建议跑工作流'}>
+      <header className="proposal-head">
+        <span className="proposal-kind">{isMeeting ? '建议开个会' : '建议跑工作流'}</span>
+        <span className="proposal-topic">{proposal.topic}</span>
+      </header>
+      <p className="proposal-reason">{proposal.reason}</p>
+      {proposal.gaps.length > 0 && (
+        <ul className="proposal-gaps">
+          {proposal.gaps.map((gap, index) => (
+            <li key={index}><strong>缺 {gap.group}</strong>{gap.why ? `：${gap.why}` : ''}</li>
+          ))}
+        </ul>
+      )}
+      <footer className="proposal-foot">
+        {proposal.estimate && <span className="proposal-estimate">{proposal.estimate}</span>}
+        <div className="proposal-actions">
+          <button className="proposal-go" onClick={() => onAccept(entry.id)}>{isMeeting ? '开会' : '开工'}</button>
+          <button onClick={() => onDismiss(entry.id)}>直接答</button>
+          {proposal.gaps.length > 0 && <button onClick={onEditRoles}>改角色</button>}
+        </div>
+      </footer>
+    </section>
+  )
+}
+
 function CopyButton({ text, label }: { text: string; label: string }) {
   const [copied, setCopied] = useState(false)
   useEffect(() => {
@@ -133,7 +176,13 @@ function CopyButton({ text, label }: { text: string; label: string }) {
   )
 }
 
-function AssistantEntry({ entry, onRegenerate }: { entry: Entry; onRegenerate: (entryId: string) => void }) {
+function AssistantEntry({ entry, onRegenerate, onProposal, onDismissProposal, onEditRoles }: {
+  entry: Entry
+  onRegenerate: (entryId: string) => void
+  onProposal: (entryId: string) => void
+  onDismissProposal: (entryId: string) => void
+  onEditRoles: () => void
+}) {
   const [open, setOpen] = useState(false)
   const now = useClock(entry.running)
   const elapsed = entry.running && entry.startedAt ? now - entry.startedAt : entry.elapsed ?? entry.ms
@@ -173,6 +222,9 @@ function AssistantEntry({ entry, onRegenerate }: { entry: Entry; onRegenerate: (
       )}
 
       {!entry.running && entry.text && <div className="assistant-body"><Markdown text={entry.text} /></div>}
+      {!entry.running && entry.proposal && (
+        <ProposalCard entry={entry} onAccept={onProposal} onDismiss={onDismissProposal} onEditRoles={onEditRoles} />
+      )}
 
       {!entry.running && (
         <div className="msg-actions">
@@ -230,13 +282,16 @@ function UserEntry({ entry, onEdit, onRewind }: {
   )
 }
 
-export function ChatView({ conversation, roleName, onRegenerate, onEditUser, onRewind, onPickSample }: {
+export function ChatView({ conversation, roleName, onRegenerate, onEditUser, onRewind, onPickSample, onProposal, onDismissProposal, onEditRoles }: {
   conversation: Conversation
   roleName: string
   onRegenerate: (entryId: string) => void
   onEditUser: (entryId: string, text: string) => void
   onRewind: (entryId: string) => void
   onPickSample: (text: string) => void
+  onProposal: (entryId: string) => void
+  onDismissProposal: (entryId: string) => void
+  onEditRoles: () => void
 }) {
   const end = useRef<HTMLDivElement>(null)
   /* 是否贴着底部：跟着用户的实际滚动意图走，而不是每次用距离现算 ——
@@ -293,7 +348,8 @@ export function ChatView({ conversation, roleName, onRegenerate, onEditUser, onR
       {conversation.entries.map((entry) => entry.kind === 'user' ? (
         <UserEntry key={entry.id} entry={entry} onEdit={onEditUser} onRewind={onRewind} />
       ) : (
-        <AssistantEntry entry={entry} key={entry.id} onRegenerate={onRegenerate} />
+        <AssistantEntry entry={entry} key={entry.id} onRegenerate={onRegenerate}
+          onProposal={onProposal} onDismissProposal={onDismissProposal} onEditRoles={onEditRoles} />
       ))}
       <div ref={end} className="thread-end" />
     </div>

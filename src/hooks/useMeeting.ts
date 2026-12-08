@@ -70,16 +70,22 @@ export function useMeeting({ workspaceId, workspaceDir, roles, provider, fallbac
     if (meeting.meetingId) saveJson('sagent-meeting-id', meeting.meetingId)
   }, [meeting.meetingId])
 
-  const start = (topic: string) => {
+  /**
+   * 开一场会。
+   *
+   * `seatIds` 是可选的角色名单：对话里「提议开会」时，模型会给一版建议名单，
+   * 用户点确认后要按这份名单开，而不是按上一次会议留下的座位。
+   * 不传就沿用当前座位。
+   */
+  const start = (topic: string, seatIds?: string[]) => {
     const meetingId = `mtg-${Date.now().toString(36)}-${Math.floor(Math.random() * 1000)}`
-    const seats = meeting.seats
-      .filter((id) => id !== 'host')
-      .map((id) => {
-        const item = roles.find((roleItem) => roleItem.id === id)
-        return { id, name: item?.name ?? id, brief: item?.description }
-      })
+    const chosen = (seatIds?.length ? seatIds : meeting.seats).filter((id) => id !== 'host')
+    const seats = chosen.map((id) => {
+      const item = roles.find((roleItem) => roleItem.id === id)
+      return { id, name: item?.name ?? id, brief: item?.description }
+    })
 
-    setMeeting({ ...initialMeeting, meetingId, topic, seats: meeting.seats, running: true, round: 1 })
+    setMeeting({ ...initialMeeting, meetingId, topic, seats: ['host', ...chosen], running: true, round: 1 })
 
     void client
       .start({

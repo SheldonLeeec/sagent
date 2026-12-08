@@ -118,6 +118,8 @@ export function buildSystemPrompt(input: {
   workspaceDir: string
   map: WorkspaceMap
   fullAccess: boolean
+  /** 角色花名册：模型据此判断「这次讨论缺不缺人」 */
+  roster?: { id: string; name: string; group: string }[]
 }): string {
   const blocks = [
     identityBlock(),
@@ -128,6 +130,9 @@ export function buildSystemPrompt(input: {
     input.fullAccess
       ? '权限：完全访问（可以写文件、建目录、执行命令）。'
       : '权限：只读（不能写文件、建目录或执行命令；需要时请让用户在输入区开启「完全访问」）。',
+    input.roster?.length
+      ? `可用角色（id — 名字 — 分类）：${input.roster.map((seat) => `${seat.id} — ${seat.name} — ${seat.group}`).join('；')}`
+      : '可用角色：未知（提议开会时不要猜角色 id，只说明需要哪类人）。',
     input.memory ? `我们之前做过的事（只在相关时引用，不要复述）：\n${input.memory}` : '',
     input.map.text
       ? `文件概览（${input.map.files} 个文件${input.map.truncated ? '，已截断' : ''}）：\n${input.map.text}`
@@ -179,6 +184,14 @@ export function buildSystemPrompt(input: {
       '   :::',
       '   选图优先成片（人像/风光/实拍），避开菜单截图、参数表、开箱图；没有 EXIF 就明说没有，不要编参数。',
       '   检索词太泛（如「历史事件」）时先问清具体事件或年代，别硬搜一堆不相关的图。',
+      '8. 什么时候该换个模式做。单轮对话做不完、或需要多方对立观点时，用 propose_session 提议 ——',
+      '   不要自己硬扛，也不要默默开。',
+      '   - 该提会议：要在几种方案之间取舍、需要不同角色互相拆台（设计评审、技术选型、观点辩论），',
+      '     或者你发现自己的回答只能给一个视角。',
+      '   - 该提工作流：任务能拆成 3 步以上、有明确先后依赖、每步都要落地产出（写实现 → 检查 → 交付）。',
+      '   - 不该提：一句话能答的、纯查资料的、用户明显只想要结论的。**宁可少提，不要滥提。**',
+      '   提议只是问一句，用户点确认才真的开始。提议之后先用一两句话说明你的判断，别干等。',
+      '   花名册里缺关键角色时，在 gaps 里写清「缺哪类 + 为什么缺」，不要自己造角色 id。',
     ].join('\n'),
   ]
 

@@ -10,6 +10,7 @@ import { createWorkflowClient } from './runtime/workflow'
 import { applyWorkflowEvent } from './runtime/workflowState'
 import { PROTOCOL_VERSION } from '../shared/protocol'
 import { FlowView } from './FlowView'
+import type { FlowState } from './FlowView'
 import { Composer } from './Composer'
 import { SettingsView } from './SettingsView'
 import type { SettingsSection } from './SettingsView'
@@ -17,7 +18,7 @@ import { SignInDialog, loadAccounts, loadActiveAccount, saveAccounts, saveActive
 import type { Account } from './Accounts'
 import { WorkspaceDialog } from './WorkspaceDialog'
 import { saveJson } from './storage'
-import { providers as seedProviders, roles as seedRoles, seedGroups, workspaces } from './data'
+import { groupOfRole, providers as seedProviders, roles as seedRoles, seedGroups, workspaces } from './data'
 import type { Conversation, Entry, Mode, Workspace } from './data'
 import type { Provider, Role, RoleGroup } from './data'
 import { createRunStore } from './runtime/runStore'
@@ -322,6 +323,12 @@ export function App() {
         conversationId,
         workspaceDir: workspace.directory,
         fullAccess: workspace.fullAccess,
+        /* 花名册：模型靠它判断「这次讨论缺不缺人」 */
+        roster: roleList.map((item) => ({
+          id: item.id,
+          name: item.name,
+          group: roleGroups.find((group) => group.id === (item.groupId ?? groupOfRole[item.id]))?.name ?? item.category,
+        })),
       },
       history: history
         .filter((entry) => (entry.kind === 'user' || entry.kind === 'reply') && entry.text.trim())
@@ -347,8 +354,15 @@ export function App() {
   const [resumable, setResumable] = useState<{ id: string; done: number } | null>(null)
   useEffect(() => () => workflowAbort.current?.abort(), [])
 
-  const startWorkflow = (goal: string) => {
+  /**
+   * 跑一次工作流。
+   *
+   * `plan` 用于「对话里提议开工」：那套画布刚生成、还没进 state，
+   * 不能等 setState 生效再读 flow.blocks，否则会拿到上一版图。
+   */
+  const startWorkflow = (goal: string, plan?: Pick<FlowState, 'blocks' | 'edges' | 'startId'>) => {
     if (!goal.trim() || flow.running) return
+    const graph = plan ?? { blocks: flow.blocks, edges: flow.edges, startId: flow.startId }
     const runId = `wf-${Date.now().toString(36)}-${Math.floor(Math.random() * 1000)}`
     const provider = providerList[0]
 
@@ -369,14 +383,14 @@ export function App() {
         workspaceId: wsId,
         workflowId: wsId,
         goal: goal.trim(),
-        blocks: flow.blocks.map((block) => ({
+        blocks: graph.blocks.map((block) => ({
           id: block.id,
           kind: block.kind,
           roleId: block.roleId,
           label: block.label,
         })),
-        edges: flow.edges.map((edge) => ({ from: edge.from, to: edge.to, loop: edge.loop })),
-        startId: flow.startId,
+        edges: graph.edges.map((edge) => ({ from: edge.from, to: edge.to, loop: edge.loop })),
+        startId: graph.startId,
         rounds: 2,
         roles: roleList.map((item) => ({ id: item.id, name: item.name, brief: item.description })),
         providerId: provider?.id ?? 'deepseek',
@@ -393,6 +407,66 @@ export function App() {
         updateFlow((current) => ({ ...current, running: false, progress: `启动失败：${message}` }))
       })
   }
+
+  /* ───────────────────── 对话里的提议：开会 / 开工 ───────────────────── */
+
+  /** 把某条消息上的提议标成已处理（点过就收起，避免重复点） */
+  const markProposal = (entryId: string) => {
+    setSpaces((current) => current.map((space) => space.id !== wsId ? space : {
+      ...space,
+      conversations: space.conversations.map((chat) => chat.id !== convId ? chat : {
+        ...chat,
+        entries: chat.entries.map((entry) => entry.id !== entryId ? entry : {
+          ...entry,
+          proposal: entry.proposal ? { ...entry.proposal, dismissed: true } : undefined,
+        }),
+      }),
+    }))
+  }
+
+  /**
+   * 用户点了「开会 / 开工」。
+   *
+   * 角色按提议给的名单；没给就取前三个（不含 host）。
+   * 工作流这一版用一条固定的四段线（目标 → 实现 → 检查 → 交付），
+   * 不是让模型现画图 —— 先保证「提议完真能跑起来」，画布细节留给用户改。
+   */
+  const acceptProposal = (entryId: string) => {
+    const proposal = conversation.entries.find((entry) => entry.id === entryId)?.proposal
+    if (!proposal) return
+
+    const chosen = proposal.roleIds.length
+      ? proposal.roleIds.slice(0, 4)
+      : roleList.filter((role) => role.id !== 'host').slice(0, 3).map((role) => role.id)
+    markProposal(entryId)
+
+    if (proposal.kind === 'meeting') {
+      setMode('meeting')
+      startMeeting(proposal.topic, chosen)
+      return
+    }
+
+    const plan = {
+      blocks: [
+        { id: 'auto-1', kind: 'input' as const, label: '目标', x: 80, y: 160 },
+        { id: 'auto-2', kind: 'agent' as const, roleId: chosen[0], label: '实现', x: 320, y: 160 },
+        { id: 'auto-3', kind: 'review' as const, roleId: chosen[1] ?? chosen[0], label: '检查', x: 560, y: 160 },
+        { id: 'auto-4', kind: 'output' as const, label: '交付', x: 800, y: 160 },
+      ],
+      edges: [
+        { id: 'auto-e1', from: 'auto-1', to: 'auto-2' },
+        { id: 'auto-e2', from: 'auto-2', to: 'auto-3' },
+        { id: 'auto-e3', from: 'auto-3', to: 'auto-4' },
+      ],
+      startId: 'auto-1',
+    }
+
+    updateFlow((current) => ({ ...current, ...plan, log: [], outputs: {}, doneIds: [], activeIds: [] }))
+    setMode('flow')
+    startWorkflow(proposal.topic, plan)
+  }
+
+  const dismissProposal = (entryId: string) => markProposal(entryId)
 
   /** 订阅一次工作流 run；跑挂后查检查点，能续就把「继续」亮出来 */
   const attachWorkflow = (runId: string) => {
@@ -614,7 +688,10 @@ export function App() {
                   onRegenerate={regenerate}
                   onEditUser={editUserEntry}
                   onRewind={rewindTo}
-                  onPickSample={(text) => { setDraft(text); setComposerFocus((value) => value + 1) }} />
+                  onPickSample={(text) => { setDraft(text); setComposerFocus((value) => value + 1) }}
+                  onProposal={acceptProposal}
+                  onDismissProposal={dismissProposal}
+                  onEditRoles={() => openSettings('roles')} />
               )}
               {mode === 'meeting' && (
                 <MeetingView state={meeting} onChange={setMeeting} roles={roleList}

@@ -83,3 +83,23 @@ test('run.finished failed：标 failed 并带原因', () => {
   assert.equal(entry.failed, true)
   assert.match(entry.text, /密钥无效/)
 })
+
+test('session.proposed 把提议挂到消息上，正文不受影响', () => {
+  const withText = applyEvent(base, { type: 'text.delta', taskId: 'r1', text: '我先说结论。' })
+  const entry = applyEvent(withText, {
+    type: 'session.proposed',
+    taskId: 'r1',
+    proposal: {
+      kind: 'meeting',
+      reason: '需要多角色互相拆台',
+      topic: '离线记账 App 的架构取舍',
+      roleIds: ['architect', 'implementer'],
+      gaps: [{ group: '工程', why: '要有个人真写实现' }],
+      estimate: '3 人 × 2 轮，约 2 分钟',
+    },
+  })
+  assert.equal(entry.text, '我先说结论。', '提议不该覆盖正文')
+  assert.equal(entry.proposal?.kind, 'meeting')
+  assert.equal(entry.proposal?.topic, '离线记账 App 的架构取舍')
+  assert.equal(entry.proposal?.gaps[0].group, '工程')
+})

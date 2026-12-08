@@ -52,6 +52,37 @@ export type TaskOrigin = {
   workspaceDir?: string
   /** 是否允许写入与执行（对应界面的「完全访问」） */
   fullAccess?: boolean
+  /** 角色花名册：服务端靠它判断「这次讨论缺不缺人」，只传名字与分类 */
+  roster?: RoleSeat[]
+}
+
+/** 花名册的一行：够模型判断分工，不传职责细节省上下文 */
+export type RoleSeat = {
+  id: string
+  name: string
+  /** 分类名，如「架构」「工程」「质量」 */
+  group: string
+}
+
+/**
+ * 「要不要开个会 / 跑个工作流」的提议。
+ *
+ * 只是提议，不执行：真正开始要用户点确认。
+ * 为什么不让模型直接开：开会要花几分钟和几万 token，
+ * 判断错了代价太大；而提议被拒只花三秒。
+ */
+export type SessionProposal = {
+  kind: 'meeting' | 'workflow'
+  /** 为什么觉得需要，一句话，给用户判断用 */
+  reason: string
+  /** 会议议题 / 工作流目标 */
+  topic: string
+  /** 建议参与的角色 id */
+  roleIds: string[]
+  /** 判断下来缺的角色分类 */
+  gaps: { group: string; why: string }[]
+  /** 预估，如「3 人 × 2 轮，约 2 分钟」 */
+  estimate?: string
 }
 
 export type TaskSpec = {
@@ -170,6 +201,8 @@ export type RunEvent =
    * 流式已把原文送到前端，只能发一次修正把它换掉。
    */
   | { type: 'text.replace'; taskId: string; text: string; dropped: number }
+  /** 模型提议开会/开工。只是提议，用户点确认才真的开始 */
+  | { type: 'session.proposed'; taskId: string; proposal: SessionProposal }
   | {
     type: 'task.returned'
     taskId: string

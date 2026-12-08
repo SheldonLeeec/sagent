@@ -24,6 +24,8 @@ export type Entry = {
   round?: number
   activities?: { id: string; title: string; detail?: string }[]
   trace?: TraceItem[]
+  /** 模型提议开会/开工。用户没点之前一直挂着，点了之后置为已处理 */
+  proposal?: { kind: 'meeting' | 'workflow'; reason: string; topic: string; roleIds: string[]; gaps: { group: string; why: string }[]; estimate?: string; dismissed?: boolean }
   running?: boolean
   stopped?: boolean
   failed?: boolean
