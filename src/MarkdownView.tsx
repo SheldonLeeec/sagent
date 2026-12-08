@@ -12,7 +12,7 @@ import katex from 'katex'
 import 'katex/dist/katex.min.css'
 import { parseBlocks } from './markdown'
 import type { Block } from './markdown'
-import { parseCallout, parseCompare, parseMetrics, parseSteps, parseTimeline } from './blocks'
+import { parseCallout, parseCompare, parseGallery, parseMetrics, parseProduct, parseSteps, parseTimeline } from './blocks'
 import { Sandbox } from './Sandbox'
 import { imageKind } from './imageSrc'
 
@@ -68,7 +68,7 @@ function Link({ href, text }: { href: string; text: string }) {
   )
 }
 
-function Image({ src, alt }: { src: string; alt: string }) {
+function Image({ src, alt, label }: { src: string; alt: string; label?: string }) {
   const [open, setOpen] = useState(false)
   const [failed, setFailed] = useState(false)
   const kind = imageKind(src)
@@ -89,7 +89,12 @@ function Image({ src, alt }: { src: string; alt: string }) {
       <button className="md-figure-btn" onClick={() => setOpen(true)} type="button" aria-label={alt || '放大图片'}>
         <img className="md-img" src={src} alt={alt} loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} />
       </button>
-      {alt && <figcaption className="md-figure-cap">{alt}</figcaption>}
+      {(alt || label) && (
+        <figcaption className="md-figure-cap">
+          {label && <span className="md-figure-lead">{label}</span>}
+          {alt && <span>{alt}</span>}
+        </figcaption>
+      )}
       {open && (
         <div className="md-lightbox" role="dialog" aria-modal="true" onClick={() => setOpen(false)}>
           <img src={src} alt={alt} />
@@ -239,6 +244,48 @@ function Component({ name, body, closed }: { name: string; body: string; closed:
       <div className={`cb cb-callout ${tone}`}>
         <span className="cb-callout-tag">{tone === 'warn' ? '注意' : tone === 'tip' ? '建议' : '说明'}</span>
         <div className="cb-callout-body"><Markdown text={text} /></div>
+      </div>
+    )
+  }
+
+  if (name === 'gallery') {
+    const data = parseGallery(body)
+    /* 没有一张合法图就什么都不画：body 里往往是模型「这节没图可配」的说明，
+       把它当代码块摊开比不显示更难看 */
+    if (!data.items.length) return null
+    return (
+      <div className="cb cb-gallery">
+        {data.title && <div className="cb-gallery-title">{inline(data.title)}</div>}
+        <div className={`cb-gallery-grid${data.items.length === 3 ? ' three' : ''}`}>
+          {data.items.map((item, i) => (
+            <Image key={i} src={item.src} alt={item.caption} label={item.label} />
+          ))}
+        </div>
+      </div>
+    )
+  }
+
+  if (name === 'product') {
+    const card = parseProduct(body)
+    if (!card) return null
+    return (
+      <div className="cb cb-product">
+        {card.image && (
+          <div className="cb-product-media">
+            <Image src={card.image} alt="" />
+          </div>
+        )}
+        <div className="cb-product-main">
+          <div className="cb-product-name">{inline(card.name)}</div>
+          {card.subtitle && <div className="cb-product-sub">{inline(card.subtitle)}</div>}
+          {card.specs.length > 0 && (
+            <div className="cb-product-specs">
+              {card.specs.map((spec, i) => <span key={i}>{inline(spec)}</span>)}
+            </div>
+          )}
+          {card.price && <div className="cb-product-price">{inline(card.price)}</div>}
+          {card.verdict && <div className="cb-product-verdict">{inline(card.verdict)}</div>}
+        </div>
       </div>
     )
   }

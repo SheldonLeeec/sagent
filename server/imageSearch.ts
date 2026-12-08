@@ -39,6 +39,19 @@ function toNumber(value: unknown): number | undefined {
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36'
 
+/**
+ * 浏览器会带的一组头。少了它们，图源会直接判爬虫：
+ * 百度回 `{"antiFlag":1,"message":"Forbid spider access"}`，
+ * 360 回一段 HTML —— 看起来像「限流」，其实只是头太干净。
+ *
+ * `accept-encoding: identity` 是必须的：我们没做解压，要 gzip 会拿到乱码。
+ */
+const BROWSER_HEADERS = {
+  'user-agent': UA,
+  'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8',
+  'accept-encoding': 'identity',
+}
+
 /** 解析：只认能下载的条目；缺字段就跳过，不猜 */
 export function parseImageSearch(payload: unknown, limit: number): ImageHit[] {
   const list = (payload as { list?: unknown })?.list
@@ -95,6 +108,26 @@ export function queryTokens(query: string): string[] {
 }
 
 /**
+ * 简化查询。实测「唯卓仕 50mm F2 Air 样片」这种又长又具体的词在 360 直接 0 条
+ * （total:0），退到 Bing 又回一堆无关内容。这时用前两个词再试一次，
+ * 往往能命中 —— 精度降一点，总比整节没图好。
+ */
+export function simplifyQuery(query: string): string | null {
+  const tokens = queryTokens(query)
+  if (tokens.length < 3) return null
+  return tokens.slice(0, 2).join(' ')
+}
+
+/** 至少有一条命中核心词，才算这个源可用。全不命中就当它没搜到，别把垃圾图交给模型 */
+function relevant(hits: ImageHit[], tokens: string[]): boolean {
+  if (!tokens.length) return hits.length > 0
+  return hits.some((hit) => {
+    const haystack = `${hit.title} ${hit.page ?? ''}`.toLowerCase()
+    return tokens.some((token) => haystack.includes(token))
+  })
+}
+
+/**
  * 重排。除了「像不像成片」，最要紧的是**标题里有没有查询词**：
  * 实测搜「蒙娜丽莎」会返回「名画启示录经典画作的现代『翻新』术」这种泛类推荐，
  * 相关性排序靠不住，得自己按标题核一遍。
@@ -120,6 +153,65 @@ export function rankHits(hits: ImageHit[], query = ''): ImageHit[] {
 
 const BING_URL = (query: string, count: number) =>
   `https://cn.bing.com/images/async?q=${encodeURIComponent(query)}&first=1&count=${count}&mkt=zh-CN`
+
+const BAIDU_URL = (query: string, count: number) =>
+  `https://image.baidu.com/search/acjson?tn=resultjson_com&logid=1&ipn=rj&ct=201326592&is=&fp=result&word=${encodeURIComponent(query)}&pn=0&rn=${count}&gsm=1e`
+
+/**
+ * 百度图片：免费源里最稳的一个（实测 360 被限流时它照常返回 12 条，标题也准）。
+ *
+ * 它的 objURL 是加密串，不能直接下载；可用的最大图是 middleURL（约 600px）。
+ * 对「在对话框里看图」够用 —— 点开放大才需要原图。
+ */
+export function parseBaiduImages(payload: unknown, limit: number): ImageHit[] {
+  const list = (payload as { data?: unknown })?.data
+  if (!Array.isArray(list)) return []
+
+  const hits: ImageHit[] = []
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue
+    const record = item as Record<string, unknown>
+    const pickUrl = (key: string) => {
+      const value = record[key]
+      return typeof value === 'string' && value.startsWith('http') ? value : ''
+    }
+
+    /* 优先中等图，退到悬浮图/缩略图 */
+    const url = pickUrl('middleURL') || pickUrl('hoverURL') || pickUrl('thumbURL')
+    if (!url) continue
+
+    const rawTitle = String(record.fromPageTitle ?? record.fromPageTitleEnc ?? '')
+    const title = rawTitle.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim() || '图片'
+
+    hits.push({
+      title,
+      original: url,
+      thumb: pickUrl('thumbURL') || undefined,
+      width: toNumber(record.width),
+      height: toNumber(record.height),
+    })
+    if (hits.length >= limit) break
+  }
+  return hits
+}
+
+async function fetchBaiduHits(query: string, limit: number, signal?: AbortSignal): Promise<ImageHit[]> {
+  const response = await openSecure(BAIDU_URL(query, Math.min(Math.max(limit * 2, 10), 30)), {
+    headers: {
+      ...BROWSER_HEADERS,
+      referer: 'https://image.baidu.com/',
+      accept: 'application/json, text/plain, */*',
+    },
+    timeoutMs: 20_000,
+    signal,
+  })
+  const text = await readAll(response, 512 * 1024)
+  try {
+    return parseBaiduImages(JSON.parse(text), limit)
+  } catch {
+    throw new EgressError(`百度图片没有返回 JSON：${text.slice(0, 60).replace(/\s+/g, ' ')}`)
+  }
+}
 
 /**
  * Bing 的异步图集接口：结果是 HTML，每条躺在 `m="{...}"` 里，整体做过实体编码。
@@ -166,7 +258,7 @@ export function parseBingImages(html: string, limit: number): ImageHit[] {
 
 async function fetchBingHits(query: string, limit: number, signal?: AbortSignal): Promise<ImageHit[]> {
   const response = await openSecure(BING_URL(query, Math.min(Math.max(limit * 2, 8), 30)), {
-    headers: { 'user-agent': UA, accept: 'text/html,application/xhtml+xml' },
+    headers: { ...BROWSER_HEADERS, referer: 'https://cn.bing.com/', accept: 'text/html,application/xhtml+xml' },
     timeoutMs: 20_000,
     signal,
   })
@@ -176,7 +268,7 @@ async function fetchBingHits(query: string, limit: number, signal?: AbortSignal)
 
 async function fetchHits(query: string, limit: number, signal?: AbortSignal): Promise<unknown> {
   const response = await openSecure(SEARCH_URL(query, Math.min(Math.max(limit * 2, 8), 30)), {
-    headers: { 'user-agent': UA, accept: 'application/json,text/plain,*/*' },
+    headers: { ...BROWSER_HEADERS, referer: 'https://image.so.com/', accept: 'application/json,text/plain,*/*' },
     timeoutMs: 20_000,
     signal,
   })
@@ -192,38 +284,72 @@ async function fetchHits(query: string, limit: number, signal?: AbortSignal): Pr
 export async function searchImages(query: string, limit = 6, signal?: AbortSignal): Promise<ImageHit[]> {
   if (!query.trim()) throw new EgressError('搜索词不能为空')
 
+  const tokens = queryTokens(query).map((token) => token.toLowerCase())
   const shape = (hits: ImageHit[]) => {
+    /* 同一条结果常被图源重复返回（实测唯卓仕那组前两条一模一样） */
+    const seen = new Set<string>()
+    const unique = hits.filter((hit) => {
+      const key = `${hit.title}|${hit.width ?? ''}x${hit.height ?? ''}`
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+
     /* 尺寸明显偏小的一律靠后：搜索页里常混进图标、头像、水印小图。
        缺尺寸字段的条目不动（不知道就不判），全部偏小时再退回原列表。 */
-    const solid = hits.filter((hit) => !hit.width || !hit.height || (hit.width >= 200 && hit.height >= 200))
-    return rankHits(solid.length ? solid : hits, query)
+    const solid = unique.filter((hit) => !hit.width || !hit.height || (hit.width >= 200 && hit.height >= 200))
+    return rankHits(solid.length ? solid : unique, query)
   }
 
-  let lastError: unknown = null
+  /* 原词搜不到就退一步用简化词：「唯卓仕 50mm F2 Air 样片」在 360 是 0 条，
+     换成「唯卓仕 50mm」有结果。精度低一点，好过整节没图。 */
+  const simplified = simplifyQuery(query)
+  const attempts = simplified ? [query, simplified] : [query]
 
-  /* 主源：360。连续搜多个主题时它会偶发回非 JSON，退避重试一次能把抖动和真挂分开 */
-  for (let attempt = 0; attempt < 2; attempt++) {
+  let lastError: unknown = null
+  /* 有任何一个源正常应答（哪怕 0 条），就说明「网络是通的，只是没搜到」，
+     不该在最后把自己的限流异常抛给模型 —— 那会让人误以为是故障而不是没结果 */
+  let responded = false
+
+  for (const attempt of attempts) {
+    /* 主源：360。连续搜多个主题时它会偶发回非 JSON，退避重试一次能把抖动和真挂分开 */
+    for (let retry = 0; retry < 2; retry++) {
+      try {
+        const payload = await fetchHits(attempt, limit, signal)
+        responded = true
+        const hits = shape(parseImageSearch(payload, limit))
+        if (hits.length && relevant(hits, tokens)) return hits
+        break
+      } catch (error) {
+        lastError = error
+        if (signal?.aborted || retry === 1) break
+        await new Promise((resolveWait) => setTimeout(resolveWait, 700))
+      }
+    }
+
+    /* 备源一：百度。免费源里最稳，360 限流时它常照常可用 */
     try {
-      const payload = await fetchHits(query, limit, signal)
-      const hits = shape(parseImageSearch(payload, limit))
-      if (hits.length) return hits
-      break
+      const hits = shape(await fetchBaiduHits(attempt, limit, signal))
+      responded = true
+      if (hits.length && relevant(hits, tokens)) return hits
     } catch (error) {
-      lastError = error
-      if (signal?.aborted || attempt === 1) break
-      await new Promise((resolveWait) => setTimeout(resolveWait, 700))
+      lastError = lastError ?? error
+      if (signal?.aborted) throw error
+    }
+
+    /* 备源二：Bing。它对中文生僻型号覆盖很差（实测回环球影城、赛博朋克），
+       所以只在「结果确实命中核心词」时才采信，否则当它没搜到。 */
+    try {
+      const hits = shape(await fetchBingHits(attempt, limit, signal))
+      responded = true
+      if (hits.length && relevant(hits, tokens)) return hits
+    } catch (error) {
+      lastError = lastError ?? error
+      if (signal?.aborted) throw error
     }
   }
 
-  /* 备源：Bing。主源被限流时它常常还能给一组，总比整组图白丢好 */
-  try {
-    const hits = shape(await fetchBingHits(query, limit, signal))
-    if (hits.length) return hits
-  } catch (error) {
-    lastError = lastError ?? error
-    if (signal?.aborted) throw error
-  }
-
-  if (lastError) throw lastError instanceof Error ? lastError : new EgressError('图片检索失败')
+  /* 所有源都抛错才算故障；只要有一个应答过，就是「真没搜到」，返回空 */
+  if (!responded && lastError) throw lastError instanceof Error ? lastError : new EgressError('图片检索失败')
   return []
 }

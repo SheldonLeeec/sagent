@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { isBlockName, parseCallout, parseCompare, parseMetrics, parseSteps, parseTimeline } from '../src/blocks.ts'
+import { isBlockName, parseCallout, parseCompare, parseGallery, parseMetrics, parseProduct, parseSteps, parseTimeline } from '../src/blocks.ts'
 import { parseBlocks } from '../src/markdown.ts'
 
 
@@ -105,4 +105,54 @@ test(':::html 作为交互产物被识别；CSP 注入后默认禁外连', async
   const doc = withCsp('<!DOCTYPE html><html><head></head><body><button>加一</button></body></html>')
   assert.match(doc, /script-src 'unsafe-inline'/)
   assert.match(doc, /connect-src 'none'/)
+})
+
+test('parseGallery：标题 + 竖线行 + markdown 图两种写法都认', () => {
+  const g = parseGallery([
+    '不同焦段拍风景的效果',
+    '- 20mm | 广阔山川、星空 | /api/file/' + 'a'.repeat(20),
+    '- 50mm | 局部风景 | /api/file/' + 'b'.repeat(20),
+  ].join('\n'))
+  assert.equal(g.title, '不同焦段拍风景的效果')
+  assert.equal(g.items.length, 2)
+  assert.equal(g.items[0].label, '20mm')
+  assert.equal(g.items[0].caption, '广阔山川、星空')
+
+  const md = parseGallery('![24mm 经典自然风光](/api/file/' + 'c'.repeat(20) + ')')
+  assert.equal(md.items[0].label, '24mm')
+  assert.equal(md.items[0].caption, '经典自然风光')
+})
+
+test('parseGallery：非法地址与空行不会造出坏项', () => {
+  const g = parseGallery('- 20mm | 说明 | http://evil/x.jpg\n- 空行\n')
+  assert.equal(g.items.length, 0)
+})
+
+test('parseProduct：键值对收成卡片，缺名称返回 null', () => {
+  const card = parseProduct([
+    '图: /api/file/' + 'd'.repeat(20),
+    '名称: 唯卓仕 AF 50mm F2.0 Air',
+    '副标题: Full-Frame Lens for Sony E-Mount',
+    '参数: 全画幅 | 自动对焦 | 2025 年发布',
+    '价格: 首发 989 元 · 二手 600–750 元',
+    '判断: 解析力够用，拍风景不如 24mm',
+  ].join('\n'))
+  assert.ok(card)
+  assert.equal(card.name, '唯卓仕 AF 50mm F2.0 Air')
+  assert.equal(card.subtitle, 'Full-Frame Lens for Sony E-Mount')
+  assert.equal(card.specs.length, 3)
+  assert.equal(card.price, '首发 989 元 · 二手 600–750 元')
+  assert.match(card.verdict, /24mm/)
+
+  assert.equal(parseProduct('只有一段没有键值的话'), null)
+})
+
+test('parseProduct：图字段写成完整 markdown 图片也要认', () => {
+  const id = 'e'.repeat(20)
+  const card = parseProduct([
+    '图: ![viltrox 50mm（来源：img2.baidu.com） · 800×500](/api/file/' + id + ')',
+    '名称: 唯卓仕 AF 50mm F2.0 Air',
+  ].join('\n'))
+  assert.ok(card)
+  assert.equal(card.image, '/api/file/' + id)
 })

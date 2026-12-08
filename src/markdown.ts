@@ -7,7 +7,7 @@
 
 export type Align = 'left' | 'center' | 'right' | null
 
-import { isBlockName } from './blocks.ts'
+import { TONE_NAMES, resolveBlockName } from './blocks.ts'
 
 export type Block =
   | { kind: 'heading'; level: number; text: string }
@@ -65,12 +65,17 @@ export function parseBlocks(text: string): Block[] {
         body.push(lines[index])
         index += 1
       }
-      if (isBlockName(name)) {
-        blocks.push({ kind: 'component', name, body: body.join('\n').trim(), closed })
+      const target = resolveBlockName(name)
+      if (target) {
+        /* `:::tip 内容` 这种把语气词当名字的写法，补一行 tone 让 callout 认得出 */
+        const withTone = (TONE_NAMES as readonly string[]).includes(name) ? [name, ...body] : body
+        blocks.push({ kind: 'component', name: target, body: withTone.join('\n').trim(), closed })
         continue
       }
-      /* 不认识的指令：原样当代码块，别自作主张 */
-      blocks.push({ kind: 'code', lang: name, text: body.join('\n') })
+      /* 认不出的指令：闭合了就按代码块原样保留（模型可能真在讲语法）；
+         没闭合基本是残缺的意图（实测出现过 `:::gal 抱歉…` 没有结尾），
+         直接吞掉 —— 正文里露一行 :::gal 比不显示更糟 */
+      if (closed) blocks.push({ kind: 'code', lang: name, text: body.join('\n') })
       continue
     }
 
@@ -186,7 +191,8 @@ export function parseBlocks(text: string): Block[] {
     while (index < lines.length) {
       const current = lines[index].trim()
       if (!current) break
-      if (/^(#{1,6}\s|```|[-*+]\s|\d+[.)]\s|>)/.test(current)) break
+      /* 围栏也要让位：`:::` 夹在正文中间时，不能被前面的段落吞掉 */
+      if (/^(#{1,6}\s|```|:::|\s*[-*+]\s|\d+[.)]\s|>)/.test(current)) break
       /* 只有真正的表格（下一行是分隔行）才让位；孤立的竖线当普通文本 */
       if (isTableRow(lines[index]) && index + 1 < lines.length && isTableDivider(lines[index + 1])) break
       para.push(current)

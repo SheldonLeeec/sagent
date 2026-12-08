@@ -98,3 +98,24 @@ test('围栏名字后只带 tone、正文在下一行', () => {
   assert.equal(blocks[0].kind, 'component')
   assert.equal(blocks[0].body, 'warn\n下载失败了 3 张。')
 })
+
+test('围栏别名：:::gal / :::prod / :::tip 都能落到正确的组件', () => {
+  const gal = parseBlocks([':::gal 焦段对比', '- 20mm | 山川 | /api/file/' + 'a'.repeat(20), ':::'].join('\n'))
+  assert.equal(gal[0].kind, 'component')
+  assert.equal(gal[0].name, 'gallery')
+
+  const prod = parseBlocks([':::prod', '名称: 某镜头', ':::'].join('\n'))
+  assert.equal(prod[0].name, 'product')
+
+  /* 语气词当名字时，要把 tone 补回 body 首行 */
+  const tip = parseBlocks([':::tip 别忘了带备用电池', ':::'].join('\n'))
+  assert.equal(tip[0].name, 'callout')
+  assert.match(tip[0].body, /^tip/)
+})
+
+test('残缺围栏：:::gal 没闭合且认不出时整段吞掉，不在正文里露一行指令', () => {
+  const blocks = parseBlocks(['正常一段。', ':::foo 抱歉这节没有图可配。', '后面还有正文。'].join('\n'))
+  const text = JSON.stringify(blocks)
+  assert.ok(!text.includes(':::foo'), '指令不该出现在任何块里')
+  assert.ok(text.includes('正常一段'))
+})

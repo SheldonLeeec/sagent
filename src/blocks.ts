@@ -103,8 +103,147 @@ export function parseTimeline(body: string): TimelineItem[] {
 }
 
 /** 支持的名字；不在名单里的按代码块原样显示，不猜 */
-export const BLOCK_NAMES = ['compare', 'steps', 'metric', 'callout', 'timeline', 'html'] as const
+export const BLOCK_NAMES = ['compare', 'steps', 'metric', 'callout', 'timeline', 'gallery', 'product', 'html'] as const
 export type BlockName = typeof BLOCK_NAMES[number]
 
 export const isBlockName = (name: string): name is BlockName =>
   (BLOCK_NAMES as readonly string[]).includes(name)
+
+/**
+ * 别名表。模型会写 `:::gal`、`:::prod`、`:::tip` 这种简写或近似名，
+ * 一次拼不中就整段漏成代码块，界面上很难看。这里做一层宽容映射。
+ */
+const ALIASES: Record<string, BlockName> = {
+  gal: 'gallery', gallery: 'gallery', imgs: 'gallery', images: 'gallery',
+  prod: 'product', product: 'product', item: 'product', card: 'product',
+  cmp: 'compare', compare: 'compare', vs: 'compare',
+  step: 'steps', steps: 'steps',
+  metric: 'metric', metrics: 'metric', stat: 'metric',
+  callout: 'callout', note: 'callout', tip: 'callout', warn: 'callout', info: 'callout',
+  time: 'timeline', timeline: 'timeline',
+  html: 'html', sandbox: 'html',
+}
+
+export function resolveBlockName(name: string): BlockName | null {
+  const key = name.trim().toLowerCase()
+  if (isBlockName(key)) return key
+  return ALIASES[key] ?? null
+}
+
+/** 这些名字本身就是语气词：`:::tip 内容` 要变成 callout，且首行补上 tone */
+export const TONE_NAMES = ['tip', 'warn', 'info'] as const
+
+export type GalleryItem = {
+  /** 左侧小标签，例如「20mm」「1994」；没有就空着 */
+  label?: string
+  /** 图注，说明这张图在讲什么 */
+  caption: string
+  src: string
+}
+
+/**
+ * 图组：一组「并排看才有意义」的图。
+ *
+ * 为什么单独做一个组件而不是让模型连贴几张 markdown 图片：并排看图才有对比价值
+ * （不同焦段、不同版本、不同年代），而 markdown 图片是纵向排的，铺开就没了对照关系。
+ *
+ * 写法（标题可选，两种行都认）：
+ *   :::gallery 不同焦段拍风景的效果
+ *   - 20mm | 广阔山川、星空 | /api/file/abc
+ *   ![24mm 经典自然风光](/api/file/def)
+ *   :::
+ */
+export function parseGallery(body: string): { title: string; items: GalleryItem[] } {
+  const lines = body.split('\n').map((line) => line.trim()).filter(Boolean)
+  let title = ''
+  if (lines.length && !lines[0].startsWith('-') && !lines[0].startsWith('![') && !lines[0].startsWith('*')) {
+    title = lines[0]
+    lines.shift()
+  }
+
+  const items: GalleryItem[] = []
+  for (const line of lines) {
+    const markdown = /^!\[([^\]]*)\]\(([^)]+)\)$/.exec(line)
+    if (markdown) {
+      const alt = markdown[1].trim()
+      /* 「20mm 广阔山川」这种 alt 拆成标签 + 说明，首段够短才当标签 */
+      const cut = alt.search(/[\s·，,]/)
+      const head = cut > 0 ? alt.slice(0, cut).trim() : ''
+      if (head && head.length <= 12) {
+        items.push({ label: head, caption: alt.slice(cut + 1).trim() || alt, src: markdown[2] })
+      } else {
+        items.push({ caption: alt || '图片', src: markdown[2] })
+      }
+      continue
+    }
+
+    const row = line.replace(/^[-*+]\s+/, '')
+    if (!row.includes('|')) continue
+    const [label, caption, src] = row.split('|').map((cell) => cell.trim())
+    if (!src || !/^\/api\/file\/[a-f0-9]{20}$/.test(src)) continue
+    items.push({ label: label || undefined, caption: caption || label || '图片', src })
+  }
+
+  return { title, items: items.slice(0, 6) }
+}
+
+export type ProductCard = {
+  image?: string
+  name: string
+  subtitle?: string
+  /** 一行一个小标签：「全画幅」「自动对焦」「9 组 13 片」 */
+  specs: string[]
+  price?: string
+  verdict?: string
+}
+
+/**
+ * 产品卡：一个东西的「一眼看懂」。
+ *
+ * 讲器材、型号、具体商品时，散在段落里读者要自己拼；卡片把
+ * 图 / 名称 / 关键参数 / 价格 / 一句话判断收在一处。
+ *
+ * 写法（`键: 值`，顺序随意，`图` 必须是 /api/file/<id>）：
+ *   :::product
+ *   图: /api/file/abc
+ *   名称: 唯卓仕 AF 50mm F2.0 Air
+ *   副标题: Full-Frame Lens for Sony E-Mount
+ *   参数: 2025 年发布 | 全画幅 | 自动对焦
+ *   价格: 首发 989 元 · 二手 600–750 元
+ *   判断: 解析力对得起 4240 万像素，但拍风景不如 24mm 实用
+ *   :::
+ */
+export function parseProduct(body: string): ProductCard | null {
+  const card: ProductCard = { name: '', specs: [] }
+
+  for (const line of body.split('\n')) {
+    const match = /^([^:：]{1,6})[:：]\s*(.*)$/.exec(line.trim())
+    if (!match) continue
+    const key = match[1].trim()
+    const value = match[2].trim()
+    if (!value) continue
+
+    if (key === '图' || key === '图:') {
+      /* 模型有两种写法：裸地址，或完整 markdown 图片（它更习惯后者）。
+         两种都得认，否则卡片就少一张图。 */
+      const bare = /^\/api\/file\/[a-f0-9]{20}$/.test(value) ? value : null
+      const inMarkdown = /!\[[^\]]*\]\((\/api\/file\/[a-f0-9]{20})\)/.exec(value)
+      const src = bare ?? inMarkdown?.[1]
+      if (src) card.image = src
+    } else if (key === '名称' || key === '型号') {
+      card.name = value
+    } else if (key === '副标题' || key === '说明') {
+      card.subtitle = value
+    } else if (key === '参数' || key === '规格') {
+      /* 这些是标签不是键值对：「2025 年发布」中间那个空格不能被当分隔符，
+         否则会拆成 label=2025 / value=年发布。整段当一个 chip。 */
+      card.specs = value.split(/[|｜]/).map((part) => part.trim()).filter(Boolean)
+    } else if (key === '价格' || key === '参考价') {
+      card.price = value
+    } else if (key === '判断' || key === '结论') {
+      card.verdict = value
+    }
+  }
+
+  return card.name ? card : null
+}
