@@ -142,12 +142,23 @@ export const builtinTools: Tool[] = [
         const text = await readFile(target, 'utf8')
         const all = text.split('\n')
         const offset = Math.max(1, num(args.offset, 1))
-        const limit = Math.min(MAX_LINES, Math.max(1, num(args.limit, 400)))
+        /**
+         * 默认一次读 800 行（约 3 万 token）。
+         *
+         * 原来是 400 行：实测读一份 36KB 的 ROADMAP 要来回四次，每次都是
+         * 全量上下文重发 —— 一个「总结这份文档」的请求烧掉 11 万 token，
+         * 而文件本身只有一万多 token。少一次往返就省一大截。
+         */
+        const limit = Math.min(MAX_LINES, Math.max(1, num(args.limit, 800)))
         const slice = all.slice(offset - 1, offset - 1 + limit)
         const body = slice.map((line, index) => `${offset + index}| ${line}`).join('\n')
-        const tail = offset - 1 + limit < all.length ? `\n…（共 ${all.length} 行，已截断）` : ''
+        /* 总行数写在**开头**：写在末尾时模型经常读不到就急着往下做事 */
+        const head = all.length > limit
+          ? `（共 ${all.length} 行，这次给到第 ${Math.min(all.length, offset - 1 + limit)} 行；要看后面用 offset=${offset + limit}）\n`
+          : ''
+        const tail = ''
 
-        return { ok: true, content: body + tail }
+        return { ok: true, content: head + body + tail }
       }) as Promise<ToolResult>
     },
   },

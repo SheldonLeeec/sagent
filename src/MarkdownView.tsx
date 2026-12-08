@@ -263,7 +263,11 @@ function GalleryBlock({ data }: { data: ReturnType<typeof parseGallery> }) {
  * 宁可样子难看，也不要让内容凭空消失。
  */
 function ComponentFallback({ body }: { body: string }) {
-  const lines = body.split('\n').map((line) => line.trimEnd()).filter((line) => line.trim())
+  const lines = body.split('\n')
+    .map((line) => line.trimEnd())
+    /* 只剩键名的行（`图:`）不算内容：模型没取到图时会留这么个空壳，
+       渲染出来就是一个孤零零的「图:」，比不显示更让人困惑 */
+    .filter((line) => line.trim() && !/^[^:：]{1,6}[:：]\s*$/.test(line.trim()))
   if (!lines.length) return null
   return (
     <div className="cb cb-fallback">

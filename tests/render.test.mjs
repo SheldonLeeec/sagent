@@ -185,3 +185,9 @@ test('图组：解析不出条目但 body 里有图，降级成正文也不许�
   ].join('\n'))
   assert.match(out, new RegExp(`<img[^>]+src="/api/file/${id}"`))
 })
+
+test('空产品卡（只有个「图:」没填东西）不该渲染成孤零零的「图:」', () => {
+  const out = html([':::product', '图:', ':::', '', '正文照旧。'].join('\n'))
+  assert.ok(!out.includes('图:'), '空壳不该露出来')
+  assert.match(out, /正文照旧/)
+})
