@@ -53,6 +53,10 @@ export function applyEvent(entry: Entry, event: RunEvent): Entry {
     case 'text.delta':
       return { ...entry, text: (entry.text ?? '') + event.text }
 
+    /* 服务端核出正文里有不存在的图片地址，整段换成修正后的版本 */
+    case 'text.replace':
+      return { ...entry, text: event.text }
+
     case 'run.finished': {
       /* 终态只认这一个事件，且只收尾一次 */
       if (!entry.running) return entry

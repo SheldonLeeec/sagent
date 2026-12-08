@@ -20,6 +20,16 @@ import type { IncomingMessage } from 'node:http'
 export const MAX_IMAGE_BYTES = 8 * 1024 * 1024
 export const MAX_IMAGES = 500
 
+/**
+ * 占位图门槛。图床对盗链常返回两种「假成功」：
+ * - 24×24 的小图标（实测只有 130 字节）；
+ * - 1×1 透明像素或纯色块。
+ * 它们能通过魔数嗅探，却让界面出现一个小方块或白条 —— 比没有图更糟。
+ * 用户要看的是照片、画作、样张，100px 以下的一律不认。
+ */
+export const MIN_IMAGE_BYTES = 2 * 1024
+export const MIN_IMAGE_SIDE = 100
+
 const MIME_EXT: Record<string, string> = {
   'image/jpeg': 'jpg',
   'image/png': 'png',
@@ -56,6 +66,66 @@ export function sniffMime(buffer: Buffer): string | null {
 }
 
 export const isServeableId = (id: string) => /^[a-f0-9]{20}$/.test(id)
+
+/**
+ * 从头部读像素尺寸。只解析必要的几段，不引解码库：
+ * 为了拦占位图去装一个 sharp 不值得，我们要的只是一个「是不是太小」的判断。
+ */
+export function imageSize(buffer: Buffer, mime: string): { width: number; height: number } | null {
+  if (mime === 'image/png') {
+    if (buffer.length < 24) return null
+    return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) }
+  }
+  if (mime === 'image/gif') {
+    if (buffer.length < 10) return null
+    return { width: buffer.readUInt16LE(6), height: buffer.readUInt16LE(8) }
+  }
+  if (mime === 'image/webp') {
+    const tag = buffer.slice(12, 16).toString('ascii')
+    /* VP8X 扩展格式：24 位宽高（存的是减一后的值） */
+    if (tag === 'VP8X' && buffer.length >= 30) {
+      return { width: buffer.readUIntLE(24, 3) + 1, height: buffer.readUIntLE(27, 3) + 1 }
+    }
+    /* 有损 VP8：14 位宽高 */
+    if (tag === 'VP8 ' && buffer.length >= 30) {
+      return { width: buffer.readUInt16LE(26) & 0x3fff, height: buffer.readUInt16LE(28) & 0x3fff }
+    }
+    /* 无损 VP8L：14 位宽高挤在一个 32 位字里 */
+    if (tag === 'VP8L' && buffer.length >= 25) {
+      const bits = buffer.readUInt32LE(21)
+      return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 }
+    }
+    return null
+  }
+  if (mime === 'image/jpeg') {
+    /* 逐个段跳，直到 SOF（含尺寸）。C4/C8/CC 是 DHT/JPG/DAC，不是 SOF */
+    let offset = 2
+    while (offset + 9 < buffer.length) {
+      if (buffer[offset] !== 0xff) {
+        offset++
+        continue
+      }
+      const marker = buffer[offset + 1]
+      const isSof = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc
+      if (isSof) return { height: buffer.readUInt16BE(offset + 5), width: buffer.readUInt16BE(offset + 7) }
+      const length = buffer.readUInt16BE(offset + 2)
+      if (length < 2) return null
+      offset += 2 + length
+    }
+    return null
+  }
+  return null
+}
+
+/** 判定「这张图不值得给用户看」。认不出尺寸时只按体积兜底，不冤枉正常图 */
+export function isPlaceholder(buffer: Buffer, mime: string): string | null {
+  if (buffer.length < MIN_IMAGE_BYTES) return `图太小（${buffer.length} 字节），像是图床的占位图`
+  const size = imageSize(buffer, mime)
+  if (size && (size.width < MIN_IMAGE_SIDE || size.height < MIN_IMAGE_SIDE)) {
+    return `尺寸只有 ${size.width}×${size.height}，是缩略图或占位图`
+  }
+  return null
+}
 
 /** 从 buffer 里读尺寸与摄影参数；失败就当没有，不让 EXIF 挡住主流程 */
 export async function readMeta(buffer: Buffer, mime: string): Promise<Pick<SavedImage, 'width' | 'height' | 'exif'>> {
@@ -96,6 +166,9 @@ export async function saveImage(buffer: Buffer, root = dataRoot): Promise<SavedI
   if (!mime) throw new Error('不是可识别的图片（支持 jpeg / png / webp / gif）')
   if (buffer.length > MAX_IMAGE_BYTES) throw new Error(`图片过大（${Math.round(buffer.length / 1024)}KB，上限 8MB）`)
 
+  const placeholder = isPlaceholder(buffer, mime)
+  if (placeholder) throw new Error(placeholder)
+
   const id = imageId(buffer)
   const ext = MIME_EXT[mime]
   const dir = uploadDir(root)
@@ -121,6 +194,54 @@ export async function readImage(id: string, root = dataRoot): Promise<{ buffer: 
     }
   }
   return null
+}
+
+/** 只问「在不在」，不读整份内容 —— 校验引用时会被调用几十次 */
+export async function imageExists(id: string, root = dataRoot): Promise<boolean> {
+  if (!isServeableId(id)) return false
+  const dir = uploadDir(root)
+  for (const ext of Object.values(MIME_EXT)) {
+    try {
+      await stat(resolve(dir, `${id}.${ext}`))
+      return true
+    } catch {
+      /* 换下一个扩展名 */
+    }
+  }
+  return false
+}
+
+/**
+ * 清洗回复里指向不存在图片的引用。
+ *
+ * 为什么必须做在服务端：模型会「学会」写 `![...](/api/file/<id>)` 之后，
+ * 在没真正调用 fetch_image 的轮次里照着编一个 id —— 界面上就是一张破图。
+ * 提示词管不住，只有拿到磁盘上核对才管得住。
+ */
+export async function dropMissingImageRefs(
+  text: string,
+  root = dataRoot,
+): Promise<{ text: string; dropped: string[] }> {
+  const ids = new Set<string>()
+  for (const match of text.matchAll(/\/api\/file\/([a-f0-9]{20})/g)) ids.add(match[1])
+  if (!ids.size) return { text, dropped: [] }
+
+  const missing = new Set<string>()
+  await Promise.all([...ids].map(async (id) => {
+    if (!(await imageExists(id, root))) missing.add(id)
+  }))
+  if (!missing.size) return { text, dropped: [] }
+
+  const dropped: string[] = []
+  const replaced = text.replace(/!\[([^\]]*)\]\(\/api\/file\/([a-f0-9]{20})\)/g, (whole, alt: string, id: string) => {
+    if (!missing.has(id)) return whole
+    dropped.push((alt || id).slice(0, 60))
+    return `（图片未取到：${alt || '地址无效'}）`
+  })
+  /* 单独出现的地址（没有 markdown 包装）也要清，但只清失效的那些 */
+  const cleaned = replaced.replace(/\/api\/file\/([a-f0-9]{20})/g, (whole, id: string) =>
+    missing.has(id) ? '（无效图片地址已移除）' : whole)
+  return { text: cleaned, dropped }
 }
 
 /** 读二进制的完整响应体，带上限；超了直接销毁连接 */

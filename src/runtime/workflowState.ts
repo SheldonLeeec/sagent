@@ -29,6 +29,12 @@ export function applyWorkflowEvent(state: FlowState, event: RunEvent): FlowState
       return { ...state, outputs: { ...state.outputs, [key]: previous + event.text } }
     }
 
+    case 'text.replace': {
+      const key = event.taskId
+      if (!key.includes('@')) return state
+      return { ...state, outputs: { ...state.outputs, [key]: event.text } }
+    }
+
     case 'task.returned': {
       const nodeId = nodeOf(event.taskId)
       return {

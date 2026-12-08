@@ -34,6 +34,17 @@ test('parseCallout：首行是语气词才算，否则整段当正文', () => {
   assert.equal(parseCallout('就是一句普通说明').tone, 'info')
 })
 
+test('parseCallout：语气词和正文挤在同一行也能拆开', () => {
+  /* 模型常写 `:::callout info 前 3 张是图赏页面…`，tone 后面直接跟正文 */
+  const inline = parseCallout('info 前 3 张是图赏页面，不是实拍成片。')
+  assert.equal(inline.tone, 'info')
+  assert.equal(inline.text, '前 3 张是图赏页面，不是实拍成片。')
+
+  const mixed = parseCallout('tip：先看这张再往下翻\n第二段')
+  assert.equal(mixed.tone, 'tip')
+  assert.equal(mixed.text, '先看这张再往下翻\n第二段')
+})
+
 test('parseTimeline：日期与时间两种前缀', () => {
   const items = parseTimeline('- 2026-12-07 身份块完成\n- 21:30 渲染 L1 提交')
   assert.equal(items[0].when, '2026-12-07')

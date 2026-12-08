@@ -10,6 +10,7 @@ import { scrub } from './config.ts'
 import { toolRegistry, toolSchemas } from './tools/index.ts'
 import type { ToolContext } from './tools/index.ts'
 import { buildSystemPrompt, buildWorkspaceMap, trimHistory } from './context.ts'
+import { dropMissingImageRefs } from './images.ts'
 
 /**
  * 跑一次 run：消息 → 模型 →（工具 → 结果 → 模型）→ 终态。
@@ -206,20 +207,27 @@ export async function executeRun(
       const calls = [...pending.values()].filter((call) => call.name)
 
       if (reason !== 'tool_calls' || !calls.length) {
+        /* 正文里可能引用了磁盘上不存在的图片（模型没调工具时照着编）。
+           流式已经发出去了，这里核对后发一次整段替换，别让用户对着破图猜。 */
+        const safe = await dropMissingImageRefs(text).catch(() => ({ text, dropped: [] as string[] }))
+        if (safe.text !== text) {
+          registry.emit(runId, { type: 'text.replace', taskId: runId, text: safe.text, dropped: safe.dropped.length })
+        }
+
         registry.finish(runId, {
           type: 'success',
           result: {
             taskId: runId,
             status: 'done',
-            summary: text || '（模型没有返回内容）',
+            summary: safe.text || '（模型没有返回内容）',
             artifacts: [],
             evidence: [],
-            criteria: [{ id: 'answer', met: Boolean(text) }],
+            criteria: [{ id: 'answer', met: Boolean(safe.text) }],
             risks: [],
             spend: { tokens: spentTokens, ms: elapsed() },
           },
         })
-        void rememberWork(memory, request, writes, text, 'success')
+        void rememberWork(memory, request, writes, safe.text, 'success')
         return
       }
 

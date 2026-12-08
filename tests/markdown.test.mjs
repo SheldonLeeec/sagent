@@ -81,3 +81,20 @@ test('孤立竖线不当作表格：不会吞掉整段', () => {
   const blocks = parseBlocks('这行 | 有竖线\n但没有分隔行')
   assert.equal(blocks[0].kind, 'p')
 })
+
+test('围栏参数写在同一行：:::callout info 正文 也要解析成组件', () => {
+  const blocks = parseBlocks([
+    ':::callout info 前 3 张是图赏页面的外观图，不是实拍成片。',
+    ':::',
+  ].join('\n'))
+  assert.equal(blocks[0].kind, 'component')
+  assert.equal(blocks[0].name, 'callout')
+  assert.match(blocks[0].body, /^info 前 3 张/)
+  assert.equal(blocks[0].closed, true)
+})
+
+test('围栏名字后只带 tone、正文在下一行', () => {
+  const blocks = parseBlocks([':::callout warn', '下载失败了 3 张。', ':::'].join('\n'))
+  assert.equal(blocks[0].kind, 'component')
+  assert.equal(blocks[0].body, 'warn\n下载失败了 3 张。')
+})

@@ -70,6 +70,7 @@ function Link({ href, text }: { href: string; text: string }) {
 
 function Image({ src, alt }: { src: string; alt: string }) {
   const [open, setOpen] = useState(false)
+  const [failed, setFailed] = useState(false)
   const kind = imageKind(src)
 
   /* 外链默认不加载：浏览器直连会把 IP 与阅读行为交出去。
@@ -78,10 +79,15 @@ function Image({ src, alt }: { src: string; alt: string }) {
     return <span className="md-file-chip" title="外链图片未加载：避免向第三方暴露 IP；可让 agent 下载到本地后再显示">图片：{alt || src}</span>
   }
 
+  /* 地址在、文件不在（服务端已尽量清洗，这里是最后一道）：说清是取不到，不摆一个破图图标 */
+  if (failed) {
+    return <span className="md-file-chip" title="图片地址无效或文件已被清理">图片未能加载：{alt || src}</span>
+  }
+
   return (
     <figure className="md-figure">
       <button className="md-figure-btn" onClick={() => setOpen(true)} type="button" aria-label={alt || '放大图片'}>
-        <img className="md-img" src={src} alt={alt} loading="lazy" referrerPolicy="no-referrer" />
+        <img className="md-img" src={src} alt={alt} loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} />
       </button>
       {alt && <figcaption className="md-figure-cap">{alt}</figcaption>}
       {open && (

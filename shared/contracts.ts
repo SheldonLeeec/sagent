@@ -162,6 +162,13 @@ export type RunEvent =
   }
   | { type: 'task.note'; taskId: string; text: string }
   | { type: 'text.delta'; taskId: string; text: string }
+  /**
+   * 整段替换已流出的正文。
+   *
+   * 用途单一：收尾时发现正文里引用了不存在的图片地址（模型偶尔会编），
+   * 流式已把原文送到前端，只能发一次修正把它换掉。
+   */
+  | { type: 'text.replace'; taskId: string; text: string; dropped: number }
   | {
     type: 'task.returned'
     taskId: string

@@ -4,18 +4,35 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  MAX_IMAGE_BYTES, captionOf, imageId, isServeableId, readImage, saveImage, sniffMime,
+  MAX_IMAGE_BYTES, captionOf, dropMissingImageRefs, imageExists, imageId, imageSize, isPlaceholder,
+  isServeableId, readImage, saveImage, sniffMime,
 } from '../server/images.ts'
 import { fileIdOf, imageKind } from '../src/imageSrc.ts'
 
 /** 图片通道：只认四种位图、按内容去重、可读回；外链一律不放行 */
 
-const png = (extra = 0) => Buffer.concat([
-  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-  Buffer.alloc(32, 1),
-  Buffer.alloc(extra, 2),
-])
-const jpeg = () => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(64, 3)])
+/* 只造头部够解析、体积过占位图门槛的假图 —— 不追求能被解码，追求判定逻辑可断言 */
+const png = (extra = 4096, width = 800, height = 600) => {
+  const buffer = Buffer.alloc(24 + extra, 1)
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buffer, 0)
+  buffer.write('IHDR', 12, 'ascii')
+  buffer.writeUInt32BE(width, 16)
+  buffer.writeUInt32BE(height, 20)
+  return buffer
+}
+
+/** 带 SOF0 的 JPEG：FFD8 + APP0(len 4) + SOF0(高/宽) + 填充 */
+const jpegSized = (width = 1600, height = 1067, extra = 4096) => {
+  const head = Buffer.from([
+    0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00,
+    0xff, 0xc0, 0x00, 0x11, 0x08,
+    (height >> 8) & 0xff, height & 0xff,
+    (width >> 8) & 0xff, width & 0xff,
+  ])
+  return Buffer.concat([head, Buffer.alloc(extra, 3), Buffer.from([0xff, 0xd9])])
+}
+
+const jpeg = () => jpegSized()
 const gif = () => Buffer.concat([Buffer.from('GIF89a'), Buffer.alloc(32, 4)])
 const webp = () => Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4, 0), Buffer.from('WEBP'), Buffer.alloc(32, 5)])
 
@@ -83,4 +100,68 @@ test('渲染放行规则：本地代理放行、白名单 https 放行、其余�
   assert.equal(imageKind('javascript:alert(1)'), 'blocked')
   assert.equal(fileIdOf(`/api/file/${'b'.repeat(20)}`), 'b'.repeat(20))
   assert.equal(fileIdOf('/api/file/nope'), null)
+})
+
+test('尺寸解析：png / jpeg 都能读出宽高（不依赖解码库）', () => {
+  assert.deepEqual(imageSize(png(0, 1280, 835), 'image/png'), { width: 1280, height: 835 })
+  assert.deepEqual(imageSize(jpegSized(1600, 1067), 'image/jpeg'), { width: 1600, height: 1067 })
+  /* 认不出来就返回 null，让调用方按体积兜底 */
+  assert.equal(imageSize(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00]), 'image/jpeg'), null)
+})
+
+test('占位图拦截：24×24 的图床小图标不能当样片存下来', async () => {
+  /* 实测 360 图片对盗链会回一个 130 字节、24×24 的 PNG —— 能过魔数，但是个空块 */
+  const stub = png(106, 24, 24)
+  assert.equal(stub.length, 130)
+  assert.match(String(isPlaceholder(stub, 'image/png')), /占位图|缩略图/)
+
+  const dir = await mkdtemp(join(tmpdir(), 'sagent-img-'))
+  try {
+    await assert.rejects(() => saveImage(stub, dir), /占位图|缩略图/)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+
+  /* 正常的照片尺寸不该被误伤 */
+  assert.equal(isPlaceholder(png(4096, 640, 427), 'image/png'), null)
+  assert.equal(isPlaceholder(jpegSized(1600, 1067), 'image/jpeg'), null)
+})
+
+test('失效引用清洗：磁盘上没有的 id 会被换掉，有效的原样留下', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sagent-img-'))
+  try {
+    const saved = await saveImage(png(4096, 800, 600), dir)
+    const ghost = 'deadbeef'.repeat(2) + 'dead'  // 20 位，但没落过盘
+    const text = [
+      '第一张是有效的：',
+      `![蒙娜丽莎](/api/file/${saved.id})`,
+      '第二张是编的：',
+      `![编出来的图](/api/file/${ghost})`,
+      `裸地址也要清：/api/file/${ghost}`,
+    ].join('\n')
+
+    const result = await dropMissingImageRefs(text, dir)
+    assert.ok(result.text.includes(`/api/file/${saved.id}`), '有效地址不能被误删')
+    assert.ok(!result.text.includes(ghost), '不存在的地址必须清掉')
+    assert.match(result.text, /图片未取到/)
+    assert.equal(result.dropped.length, 1)
+    assert.equal(result.dropped[0], '编出来的图')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('全部有效时不做任何改动（避免无谓的整段替换）', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sagent-img-'))
+  try {
+    const saved = await saveImage(png(4096, 800, 600), dir)
+    const text = `![ok](/api/file/${saved.id})`
+    const result = await dropMissingImageRefs(text, dir)
+    assert.equal(result.text, text)
+    assert.deepEqual(result.dropped, [])
+    assert.equal(await imageExists(saved.id, dir), true)
+    assert.equal(await imageExists('0'.repeat(20), dir), false)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })

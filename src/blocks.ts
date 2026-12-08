@@ -69,13 +69,19 @@ export function parseMetrics(body: string): MetricItem[] {
     .filter((item) => item.label)
 }
 
-/** 提示块：第一行可以是 tip / info / warn，其余是正文 */
+/** 提示块：第一行可以是 tip / info / warn，其余是正文。
+ *  两种写法都认：`info` 单独一行，或 `info 正文…` 挤在同一行（模型常这么写）。 */
 export function parseCallout(body: string): { tone: CalloutTone; text: string } {
   const lines = body.split('\n')
-  const first = (lines[0] ?? '').trim().toLowerCase()
+  const first = (lines[0] ?? '').trim()
   const tones: CalloutTone[] = ['info', 'tip', 'warn']
-  if (tones.includes(first as CalloutTone)) {
-    return { tone: first as CalloutTone, text: lines.slice(1).join('\n').trim() }
+  const prefix = /^(info|tip|warn)\b[\s:：-]*(.*)$/i.exec(first)
+  if (prefix) {
+    const rest = [prefix[2], ...lines.slice(1)].join('\n').trim()
+    return { tone: prefix[1].toLowerCase() as CalloutTone, text: rest || first }
+  }
+  if (tones.includes(first.toLowerCase() as CalloutTone)) {
+    return { tone: first.toLowerCase() as CalloutTone, text: lines.slice(1).join('\n').trim() }
   }
   return { tone: 'info', text: body.trim() }
 }

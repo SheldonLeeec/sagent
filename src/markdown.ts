@@ -46,11 +46,14 @@ export function parseBlocks(text: string): Block[] {
       continue
     }
 
-    /* 围栏组件：:::name … ::: ；没闭合时 closed=false，界面画骨架而不是等 */
-    const fence = /^:::([a-z][\w-]*)\s*$/.exec(trimmed)
+    /* 围栏组件：:::name … ::: ；没闭合时 closed=false，界面画骨架而不是等。
+       名字后面允许带参数（`:::callout info 正文…` / `:::steps 3 步`），
+       参数当作 body 的第一行 —— 模型经常把 tone 写在开围栏那一行。 */
+    const fence = /^:::([a-z][\w-]*)(?:\s+(.*))?$/.exec(trimmed)
     if (fence) {
       const name = fence[1].toLowerCase()
-      const body: string[] = []
+      const inline = (fence[2] ?? '').trim()
+      const body: string[] = inline ? [inline] : []
       let closed = false
       index += 1
       while (index < lines.length) {

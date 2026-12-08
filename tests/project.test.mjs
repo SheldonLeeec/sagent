@@ -42,6 +42,12 @@ test('text.delta 追加到正文', () => {
   assert.equal(b.text, '你好')
 })
 
+test('text.replace 覆盖正文：服务端清洗假图片地址后界面要跟着变', () => {
+  const a = applyEvent(base, { type: 'text.delta', taskId: 'r1', text: '![假图](/api/file/00000000000000000000)' })
+  const b = applyEvent(a, { type: 'text.replace', taskId: 'r1', text: '（图片未取到：假图）', dropped: 1 })
+  assert.equal(b.text, '（图片未取到：假图）')
+})
+
 test('context.compacted 留痕', () => {
   const entry = applyEvent(base, { type: 'context.compacted', taskId: 'r1', dropped: 9, summary: '省略 9 条' })
   assert.match(entry.trace[0].text, /丢弃 9 条/)

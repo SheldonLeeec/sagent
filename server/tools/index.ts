@@ -348,7 +348,7 @@ export const builtinTools: Tool[] = [
 
   {
     name: 'search_images',
-    description: '按关键词检索图片，返回标题、尺寸、来源站点与可下载地址。给用户「看图」时先用它选图，再用 fetch_image 下载。',
+    description: '只检索不下载，返回标题、尺寸、来源与可下载地址。一般不用它——要看图直接用 fetch_images；只有在需要挑选特定某一张时才先检索。',
     parameters: {
       type: 'object',
       properties: {
@@ -379,6 +379,83 @@ export const builtinTools: Tool[] = [
           '避开菜单截图、参数表、器材开箱图、带大片水印的图 —— 那不是用户要看的样片。',
         )
         return { ok: true, content: lines.join('\n'), summary: `${hits.length} 张` }
+      }) as Promise<ToolResult>
+    },
+  },
+
+  {
+    name: 'fetch_images',
+    description: '看图首选：给一个关键词，自动检索并下载 2–4 张可用的图，直接返回能显示的 markdown 行（自动跳过占位图、403、证书过期）。要精确指定某一张时才用 search_images + fetch_image。',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '搜索词，尽量具体，例如「索尼 A7R2 实拍样张」「兰亭集序 神龙本」' },
+        count: { type: 'number', description: '要几张，默认 3，最多 4' },
+      },
+      required: ['query'],
+    },
+    async run(args, ctx) {
+      return guard(async () => {
+        const query = str(args.query)
+        if (!query.trim()) return { ok: false, content: '搜索词不能为空' }
+        const want = Math.min(4, Math.max(1, num(args.count, 3)))
+        const hits = await searchImages(query, 12, ctx.signal)
+        if (!hits.length) {
+          return { ok: false, content: `没有搜到「${query}」的图片。换个更具体的词（人物 + 作品 / 型号 + 场景），或改用 web_fetch 抓图集页。` }
+        }
+
+        const lines: string[] = []
+        const failures: string[] = []
+        /* 串行下载：并发容易被图床当成爬虫。失败（403 / 证书 / 占位图）返回很快，不会拖住整轮 */
+        for (const hit of hits) {
+          if (lines.length >= want) break
+          if (failures.length >= want * 2) break
+          const url = hit.original ?? hit.thumb
+          if (!url) continue
+
+          try {
+            const saved = await fetchAndSaveImage(url, undefined, ctx.signal)
+            const caption = captionOf(saved)
+            /* alt 里不能出现 ] 和换行，否则 markdown 会截断；标题里的括号套娃也去掉 */
+            const title = hit.title
+              .replace(/[（(\[【][^）)\]】]*[）)\]】]/g, '')
+              .replace(/[[\]\r\n]/g, ' ')
+              .trim()
+              .slice(0, 30) || '图片'
+            const alt = `${title}${saved.source ? `（来源：${saved.source}）` : ''}${caption ? ` · ${caption}` : ''}`
+            lines.push(`![${alt}](/api/file/${saved.id})`)
+          } catch (error) {
+            failures.push(`${hit.title.slice(0, 24)} — ${error instanceof Error ? error.message : '下载失败'}`)
+          }
+        }
+
+        if (!lines.length) {
+          return {
+            ok: false,
+            content: [
+              `「${query}」搜到 ${hits.length} 条，但一张都没下载成功：`,
+              ...failures.slice(0, 6).map((item) => `- ${item}`),
+              '换一组关键词再试一次；不要给用户编图片地址。',
+            ].join('\n'),
+          }
+        }
+
+        const tail = failures.length
+          ? `\n另有 ${failures.length} 张候选不可用（不要贴）：\n${failures.slice(0, 5).map((item) => `- ${item}`).join('\n')}`
+          : ''
+
+        return {
+          ok: true,
+          content: [
+            `「${query}」可用 ${lines.length} 张。把下面每行**原样**放进最终回复（界面会渲染成图片）：`,
+            '',
+            ...lines,
+            tail,
+            '',
+            '禁止自己改写这些地址或另编 /api/file/<id>，编出来的地址在界面里是破图。',
+          ].join('\n'),
+          summary: `${lines.length} 张可用`,
+        }
       }) as Promise<ToolResult>
     },
   },
