@@ -331,6 +331,11 @@ async function streamNode(
   let tokens = 0
   const toolRuns: { name: string; ok: boolean; summary: string }[] = []
 
+  /* 步数用尽时，最后一条正文通常还是「我先看一下工作区」这种过场话。
+     以前直接把它当交付，验收就判「没有实质成果」—— 活干了，却被自己人拒收。
+     这条线就是为这一刻准备的：补一次不带工具的收口调用。 */
+  let exhausted = false
+
   for (let step = 0; step < NODE_MAX_STEPS; step++) {
     if (ctx.overBudget?.()) throw new BudgetExceeded()
     let roundText = ''
@@ -402,6 +407,37 @@ async function streamNode(
       toolRuns.push({ name: call.name, ok: result.ok, summary })
       messages.push({ role: 'tool', toolCallId: callId, content: result.content.slice(0, MAX_TOOL_RESULT_CHARS) })
     }
+
+    /* 这是最后一步：下一轮不会再来，必须让它在收口里把话说完 */
+    if (step === NODE_MAX_STEPS - 1) exhausted = true
+  }
+
+  /* 收口：不给工具，只让它把已经做过的事写成交付。
+     代价是一次调用；不做的代价是一整条流水线被误判成「没交付」。 */
+  if (exhausted) {
+    messages.push({
+      role: 'user',
+      content: '工具步数用完了，不能再调用工具。用你已有的信息写出这一步的交付：'
+        + '做了什么、依据是什么（文件 / 命令 / 输出）、结果如何。不要复述过程里的过场话，直接给结论。',
+    })
+    let closing = ''
+    for await (const chunk of ctx.client.stream({
+      baseUrl: ctx.provider.baseUrl,
+      apiKey: ctx.apiKey,
+      model: ctx.request.model,
+      messages,
+      temperature: NODE_TEMPERATURE,
+      signal: ctx.signal,
+    })) {
+      if (chunk.type === 'text') {
+        closing += chunk.text
+        ctx.registry.emit(ctx.runId, { type: 'text.delta', taskId, text: chunk.text })
+      } else if (chunk.type === 'usage') {
+        tokens += chunk.inputTokens + chunk.outputTokens
+        ctx.spent.tokens += chunk.inputTokens + chunk.outputTokens
+      }
+    }
+    if (closing.trim()) finalText = closing
   }
 
   return { text: finalText || seen, tokens, toolRuns }

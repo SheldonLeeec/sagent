@@ -359,3 +359,44 @@ test('单个节点跑太久也会被预算拦住，不会一路烧穿', async ()
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('步数用尽：过场话不能当交付，要补一次收口调用', async () => {
+  let rounds = 0
+  let closingTools = 'unset'
+  const client = {
+    async *stream(request) {
+      const system = request.messages[0]?.content ?? ''
+      if (system.includes('验收员')) {
+        yield { type: 'text', text: JSON.stringify({ accepted: true, reason: '有结论', evidence: ['收口'], missing: '' }) }
+        yield { type: 'done', reason: 'stop' }
+        return
+      }
+
+      const last = request.messages[request.messages.length - 1]
+      if (last?.role === 'user' && String(last.content).includes('工具步数用完了')) {
+        closingTools = request.tools
+        yield { type: 'text', text: fill('收口：三个文件已经写出并跑通，依据是 count.mjs 与 node 的实际输出') }
+        yield { type: 'done', reason: 'stop' }
+        return
+      }
+
+      /* 每一步都只说过场话 + 调工具，永远不给结论 —— 这就是实测里出现的那种节点 */
+      rounds += 1
+      yield { type: 'text', text: '我先看一下工作区，然后再决定下一步，先读目录和关键文件。' }
+      yield { type: 'tool_call', index: 0, id: `c${rounds}`, name: 'list_dir', argsDelta: JSON.stringify({ path: '.' }) }
+      yield { type: 'done', reason: 'tool_calls' }
+    },
+  }
+
+  const { frames, snapshot } = await run(makeRequest({ blocks: [block('a')], startId: 'a' }), client)
+
+  assert.equal(rounds, 8, '应该把 8 步工具额度用满')
+  assert.equal(closingTools, undefined, '收口调用不能再带工具')
+  assert.equal(snapshot.status, 'done')
+
+  const returned = frames.map((frame) => frame.event)
+    .find((event) => event.type === 'task.returned' && event.verdict?.accepted)
+  /* 关键：交出去的是收口里的结论，不是中途那句「我先看一下」 */
+  assert.match(returned.result.summary, /收口/)
+  assert.doesNotMatch(returned.result.summary, /我先看一下工作区/)
+})
