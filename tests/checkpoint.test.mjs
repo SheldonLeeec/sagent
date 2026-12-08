@@ -124,3 +124,123 @@ test('续跑：只跑剩下的节点，已完成的不再调用模型', async ()
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('波次内部分完成也要留档：一个节点挂了，另一个的产出还在', async () => {
+  const dir = await temp()
+  const store = createCheckpointStore(dir)
+  const registry = createRunRegistry()
+  try {
+    /* a 之后 b、c 并行，b 故意挂掉 */
+    const req = {
+      ...request,
+      blocks: [
+        block('a', 'input', '需求'),
+        block('b', 'agent', '实现B'),
+        block('c', 'agent', '实现C'),
+        block('d', 'output', '交付'),
+      ],
+      edges: [
+        { from: 'a', to: 'b' }, { from: 'a', to: 'c' },
+        { from: 'b', to: 'd' }, { from: 'c', to: 'd' },
+      ],
+    }
+    /* 记下每一次落盘的快照：光看最终文件不够 —— 整波收尾时也会写一次，
+       就算没有节点级落盘，最终文件里照样有 c 的产出，测不出「中途被杀」的损失 */
+    const snapshots = []
+    const spy = {
+      ...store,
+      save: async (checkpoint) => {
+        snapshots.push({ status: checkpoint.status, waves: checkpoint.wavesDone, outputs: { ...checkpoint.outputs } })
+        return store.save(checkpoint)
+      },
+    }
+
+    await drive(registry, 'wf-parallel', req, client({ failAt: '实现B' }), spy)
+
+    const saved = await store.load('wf-x')
+    assert.ok(saved, '检查点应该存在')
+    assert.equal(saved.status, 'failed')
+    assert.ok(saved.outputs['a@1'], '输入节点产出要在')
+    assert.ok(saved.outputs['c@1'], '并行的另一个节点产出也要在')
+    assert.ok(!saved.outputs['b@1'], '挂掉的节点不能有产出')
+
+    /* 关键断言：c 跑完的那一刻就要落盘。
+       注意 disambiguation —— 波次收尾那次 persist 也是 'running'，靠 wavesDone 分：
+       第 1 波【进行中】写的是 1，第 1 波【跑完】写的是 2。只有节点级的会是 1。 */
+    const perNode = snapshots.filter((item) => item.status === 'running' && item.waves === 1 && item.outputs['c@1'])
+    assert.ok(perNode.length > 0, `c 完成时应该立刻落盘一次；实际快照：${JSON.stringify(snapshots)}`)
+    assert.ok(!perNode[0].outputs['b@1'], '那一刻 b 还没成功，不该出现在快照里')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('执行权互斥：同一个检查点不能被两份续跑同时占', async () => {
+  const dir = await temp()
+  const store = createCheckpointStore(dir)
+  try {
+    assert.equal(store.acquire('wf-x'), true)
+    assert.equal(store.acquire('wf-x'), false, '第二次必须被拦住')
+    store.release('wf-x')
+    assert.equal(store.acquire('wf-x'), true, '放开后能再抢')
+    store.release('wf-x')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('原子写不留临时文件', async () => {
+  const dir = await temp()
+  const store = createCheckpointStore(dir)
+  try {
+    await store.save({
+      runId: 'wf-x', at: Date.now(), status: 'running', request,
+      outputs: { 'a@1': '产出' }, outcomes: [], wavesDone: 1, tokens: 0,
+    })
+    const { readdir } = await import('node:fs/promises')
+    const names = await readdir(dir)
+    assert.deepEqual(names, ['wf-x.json'], '只该有正式文件，不该有 .tmp 残留')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('预算把验收和失败的调用也算进去', async () => {
+  const dir = await temp()
+  const store = createCheckpointStore(dir)
+  const registry = createRunRegistry()
+  try {
+    /* 每个模型的每轮都报用量；b 在报完用量后抛错 */
+    const cli = {
+      async *stream(req) {
+        const system = req.messages[0]?.content ?? ''
+        const isJudge = system.includes('验收员')
+        yield { type: 'usage', inputTokens: 100, outputTokens: 50 }
+        if (isJudge) {
+          const body = (req.messages[1]?.content ?? '').split('---')[1]?.trim() ?? ''
+          yield { type: 'text', text: JSON.stringify({ accepted: true, reason: 'ok', evidence: [body.slice(0, 20)] }) }
+          yield { type: 'done', reason: 'stop' }
+          return
+        }
+        if ((req.messages[1]?.content ?? '').includes('「实现B」')) throw new Error('上游 500')
+        yield { type: 'text', text: '这是节点的实质产出与依据。'.repeat(4) }
+        yield { type: 'done', reason: 'stop' }
+      },
+    }
+
+    const req = {
+      ...request,
+      blocks: [block('a', 'input', '需求'), block('b', 'agent', '实现B'), block('d', 'output', '交付')],
+      edges: [{ from: 'a', to: 'b' }, { from: 'b', to: 'd' }],
+    }
+    await drive(registry, 'wf-budget', req, cli, store)
+
+    const saved = await store.load('wf-x')
+    assert.ok(saved)
+    /* a: 内容 150 + 验收 150；b: 内容报完 150 后抛错（也该记）；d 没跑到。
+       以前实现里 b 那次抛错的用量完全不计，验收更是一分不记。 */
+    assert.ok(saved.tokens >= 450, `预算要算上验收与失败调用，实际 ${saved.tokens}`)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

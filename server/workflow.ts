@@ -53,6 +53,13 @@ type NodeContext = {
   outputs: Map<string, string>
   roles: Map<string, WorkflowSeat>
   spent: { tokens: number }
+  /**
+   * 某个节点刚跑完就落一次盘。
+   *
+   * 原来只在整波跑完后落盘：一波并行 4 个节点，跑完 3 个被 kill 的话，
+   * 那 3 个的产出全丢，续跑得重花一遍钱。现在每完成一个就存一次。
+   */
+  onNodeDone?: () => void
 }
 
 export async function executeWorkflow(
@@ -113,18 +120,28 @@ export async function executeWorkflow(
   }
 
   const doneTaskIds = () => new Set(ctx.outputs.keys())
-  const persist = async (status: WorkflowCheckpoint['status'], wavesDone: number) => {
-    await store.save({
-      runId: checkpointId,
-      at: Date.now(),
-      status,
-      request,
-      outputs: Object.fromEntries(ctx.outputs),
-      outcomes,
-      wavesDone,
-      tokens: ctx.spent.tokens,
-    }).catch(() => {})
+
+  /* 落盘串行化：并发节点同时完成时，各自读一遍 outputs 会互相覆盖，
+     串成一条队列后每次都写最新快照 */
+  let currentWave = resumed?.wavesDone ?? 0
+  let saving: Promise<void> = Promise.resolve()
+  const persist = (status: WorkflowCheckpoint['status'], wavesDone = currentWave) => {
+    currentWave = wavesDone
+    saving = saving
+      .then(() => store.save({
+        runId: checkpointId,
+        at: Date.now(),
+        status,
+        request,
+        outputs: Object.fromEntries(ctx.outputs),
+        outcomes,
+        wavesDone: currentWave,
+        tokens: ctx.spent.tokens,
+      }))
+      .catch(() => {})
+    return saving
   }
+  ctx.onNodeDone = () => { void persist('running') }
 
   try {
     registry.emit(runId, {
@@ -170,7 +187,12 @@ export async function executeWorkflow(
       const settled = pending.length
         ? await Promise.all(pending.map((step) => runNode(ctx, step, byId)))
         : []
-      outcomes.push(...settled)
+      /* 同一节点续跑后会再交一次：按 nodeId 覆盖，别在结论里出现两条「定位入口」 */
+      for (const outcome of settled) {
+        const previous = outcomes.findIndex((item) => item.nodeId === outcome.nodeId)
+        if (previous >= 0) outcomes[previous] = outcome
+        else outcomes.push(outcome)
+      }
       await persist('running', index + 1)
 
       /* 派发者在这儿收货：把这一波交上来的东西点一遍名，
@@ -288,6 +310,9 @@ async function streamNode(
         })
       } else if (chunk.type === 'usage') {
         tokens += chunk.inputTokens + chunk.outputTokens
+        /* 边流边记账：中途抛错时，上面那次 `const { tokens } = await` 根本不会执行，
+           这几千 token 就白花了不记账。记在 ctx 上，抛错也留得下。 */
+        ctx.spent.tokens += chunk.inputTokens + chunk.outputTokens
       } else if (chunk.type === 'done') {
         reason = chunk.reason
       }
@@ -422,7 +447,10 @@ async function runNode(
       },
       ctx.signal,
     )
-    ctx.spent.tokens += 0 /* 验收的 token 不计入预算：它不属于交付成本 */
+    /* 验收本身也是一次模型调用：它花掉的 token 一样算进预算。
+       以前这里写的是 += 0，注释说「不属于交付成本」—— 但预算是「这次运行总共花多少」，
+       不记它就会在超出预算时才知道，诊断时又找不到钱花在哪。 */
+    ctx.spent.tokens += judged.tokens ?? 0
 
     if (!judged.accepted && attempt < 2) {
       ctx.registry.emit(ctx.runId, {
@@ -439,7 +467,8 @@ async function runNode(
     }
 
     ctx.outputs.set(taskId, summaryText)
-    ctx.spent.tokens += tokens
+    /* 落一次盘：这一波的其余节点就算全挂，这个产出也不用重跑 */
+    ctx.onNodeDone?.()
 
     ctx.registry.emit(ctx.runId, {
       type: 'task.returned',

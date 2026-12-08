@@ -465,12 +465,20 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       return
     }
 
+    /* 互斥：连点两次「继续」会起两条 run 写同一个检查点，
+       后写的覆盖先写的，已经花钱跑完的节点被抹掉，再续一次还要重跑 */
+    if (!localCheckpoints.acquire(checkpoint.runId)) {
+      fail(res, 409, '这条流水线正在续跑中，等它跑完再点')
+      return
+    }
+
     const body = await readBody(req, 64 * 1024) as Record<string, unknown>
     const providerId = typeof body.providerId === 'string' ? body.providerId : checkpoint.request.providerId
     const model = typeof body.model === 'string' ? body.model : checkpoint.request.model
     const provider = getProvider(providerId)
     const apiKey = provider ? resolveKey(provider.id) : null
     if (!provider || !apiKey) {
+      localCheckpoints.release(checkpoint.runId)
       fail(res, 400, 'provider 或密钥不可用')
       return
     }
@@ -478,10 +486,11 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     const runId = `${checkpoint.runId}-r${Date.now().toString(36).slice(-4)}`
     registry.create(runId)
     const request = { ...checkpoint.request, runId, providerId, model }
+    /* 锁的释放在这条 run 真正结束时 —— 不是在这里发出去就算结束 */
     void executeWorkflow(registry, runId, request, provider, apiKey, openAICompatClient, {
       resume: checkpoint,
       runId: checkpoint.runId,
-    })
+    }).finally(() => localCheckpoints.release(checkpoint.runId))
     send(res, 202, { runId, resumedFrom: checkpoint.runId, done: Object.keys(checkpoint.outputs).length } as unknown as Json)
     return
   }

@@ -142,6 +142,11 @@ export function parseVerdict(raw: string, text: string): Verdict {
   }
 }
 
+export type JudgeResult = Verdict & {
+  /** 这次验收调用花掉的 token：要算进运行预算，否则预算永远撞不到顶 */
+  tokens?: number
+}
+
 export async function judgeDelivery(
   client: ModelClient,
   provider: ProviderRecord,
@@ -149,8 +154,9 @@ export async function judgeDelivery(
   model: string,
   input: { label: string; kind: string; goal: string; text: string; evidence?: { name: string; ok: boolean; summary: string }[] },
   signal: AbortSignal,
-): Promise<Verdict> {
+): Promise<JudgeResult> {
   let raw = ''
+  let tokens = 0
   try {
     for await (const chunk of client.stream({
       baseUrl: provider.baseUrl,
@@ -162,11 +168,12 @@ export async function judgeDelivery(
       signal,
     })) {
       if (chunk.type === 'text') raw += chunk.text
+      else if (chunk.type === 'usage') tokens += chunk.inputTokens + chunk.outputTokens
     }
   } catch (error) {
     if (signal.aborted) throw error
     /* 验收调用失败不该让整条流水线崩：按「未通过但可重试」处理 */
-    return { accepted: false, reason: '验收调用失败', evidence: [], missing: '验收服务异常，请重试本步' }
+    return { accepted: false, reason: '验收调用失败', evidence: [], missing: '验收服务异常，请重试本步', tokens }
   }
-  return parseVerdict(raw, input.text)
+  return { ...parseVerdict(raw, input.text), tokens }
 }
