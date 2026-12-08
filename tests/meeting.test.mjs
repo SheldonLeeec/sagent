@@ -171,3 +171,30 @@ test('prompt：结论结构按类型切换', () => {
   assert.match(buildConcludePrompt('x', 'decision'), /什么情况下应该重新考虑/)
   assert.match(buildConcludePrompt('x', 'review'), /必须改/)
 })
+
+test('辩论：要求先接招、限字数、不主动示弱', () => {
+  const text = buildSeatSystem({ id: 'a', name: 'A' }, '人性本善还是本恶', '', 'debate')
+  /* 这三条是「像辩论赛」和「像两篇论文互评」的分界线 */
+  assert.match(text, /先接招|回应对方上一轮/)
+  assert.match(text, /400 字/)
+  assert.match(text, /不要主动交代自己的弱点/)
+  /* 但被命中时仍要认，不能变成死撑 */
+  assert.match(text, /确实无法反驳/)
+})
+
+test('辩论结论要判胜负，不许和稀泥', () => {
+  const text = buildConcludePrompt('人性本善还是本恶', 'debate')
+  assert.match(text, /判定/)
+  assert.match(text, /最佳辩手/)
+  /* 回应质量是独立的评分维度：说得漂亮不等于接住了攻击 */
+  assert.match(text, /回应质量/)
+  assert.match(text, /不要写「各有道理」/)
+})
+
+test('主持人：辩论时盯住「有没有接招」', () => {
+  const text = buildHostSystem('人性本善还是本恶', seats)
+  assert.match(text, /有没有接招/)
+  assert.match(text, /别让同一方连续发言/)
+  /* 收敛条件更严：承认对方有点道理不算打完 */
+  assert.match(text, /不是收敛/)
+})
