@@ -163,6 +163,9 @@ npm run dev:server
 
 启动日志会打印 `已接入 N 个 MCP 工具`，工具名形如 `mcp__web-search__search`。
 
+**设置 → 连接器**：列出配置里的服务器、点「检测」逐个启动并报出「几个工具 / 耗时 / 为什么起不来」。
+改完 `mcp.json` 点「重新加载」即可，不用重启服务。
+
 **踩过的坑**
 
 | 现象 | 原因 | 处理 |
@@ -171,6 +174,9 @@ npm run dev:server
 | 服务启动被卡住几十秒 | MCP 在 listen 之前加载 | 改成 listen 之后异步加载（`index.ts`） |
 | 搜索返回 0 条 | DuckDuckGo 在当前网络不可达 | 默认引擎换 `baidu`，或 `bing` |
 | 工具名带连字符 | 服务器名 `web-search` 原样保留 | 模型调用时按全名，别自己缩 |
+| **参数路径带空格就起不来** | 原来对 Windows 一律 `shell: true`，args 被重新拼成命令行，`"C:/Program Files/x.js"` 被拆成两段 | 只在 `.cmd`/`.bat`/裸命令时经 `cmd /d /s /c` 包一层，命令行外套引号 + `windowsVerbatimArguments`（cross-spawn 那套）；绝对路径的 `node` 直接 spawn |
+| **命令拼错把服务带崩** | spawn 失败走 `error` 事件，不是抛异常；没有监听器就是 uncaught | 补 `error` 监听，标记连接已死并拒绝后续请求 |
+| 退出后子进程残留 | 走 `cmd.exe` 时只 kill 了 cmd，真正的 node 变孤儿 | `close()` 走 `killTree` |
 
 ### 搜索的两种开源路线
 

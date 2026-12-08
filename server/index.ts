@@ -27,7 +27,7 @@ import type { MemoryKind } from '../shared/protocol.ts'
 import { createMeetingRegistry, driveMeeting } from './meeting/index.ts'
 import { executeWorkflow } from './workflow.ts'
 import { openAICompatClient } from './model.ts'
-import { loadMcpTools } from './mcp.ts'
+import { closeMcp, listMcpServers, loadMcpTools, mcpConfigPath, probeMcpServers } from './mcp.ts'
 import { registerTools } from './tools/index.ts'
 import type { MeetingRequest, RunRequest, WorkflowRequest } from '../shared/protocol.ts'
 
@@ -247,6 +247,27 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       ids,
     })
     send(res, 200, result as unknown as Json)
+    return
+  }
+
+  /* 连接器（MCP）：列配置、探测连通性、重新加载。
+     探测要真 spawn 进程（npx 首次拉包几十秒），所以只在用户点「检测」时做 */
+  if (method === 'GET' && path === '/api/mcp') {
+    const servers = await listMcpServers()
+    send(res, 200, { servers, configPath: mcpConfigPath } as unknown as Json)
+    return
+  }
+
+  if (method === 'POST' && path === '/api/mcp/probe') {
+    const results = await probeMcpServers()
+    send(res, 200, { results } as unknown as Json)
+    return
+  }
+
+  if (method === 'POST' && path === '/api/mcp/reload') {
+    closeMcp()
+    startMcp()
+    send(res, 202, { ok: true } as unknown as Json)
     return
   }
 

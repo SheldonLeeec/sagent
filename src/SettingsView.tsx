@@ -8,13 +8,14 @@ import type { Account } from './Accounts'
 import { api } from './api'
 import type { MemoryEntryView, MemoryKind } from '../shared/protocol'
 
-export type SettingsSection = 'account' | 'roles' | 'memory' | 'api' | 'appearance' | 'update' | 'about'
+export type SettingsSection = 'account' | 'roles' | 'memory' | 'api' | 'tools' | 'appearance' | 'update' | 'about'
 type Section = SettingsSection
 const navItems: { id: Section; label: string }[] = [
   { id: 'account', label: '账户与工作区' },
   { id: 'roles', label: '角色库' },
   { id: 'memory', label: '记忆' },
   { id: 'api', label: 'API 与模型' },
+  { id: 'tools', label: '连接器' },
   { id: 'appearance', label: '外观' },
   { id: 'update', label: '更新' },
   { id: 'about', label: '关于' },
@@ -61,6 +62,7 @@ export function SettingsView({ onClose, initialSection = 'account', theme, onThe
         {section === 'roles' && <RolesPane roles={roles} onPatchRole={onPatchRole} onAddRole={onAddRole} providers={providers} groups={groups} onChangeGroups={onChangeGroups} />}
         {section === 'memory' && <MemoryPane workspace={workspace} />}
         {section === 'api' && <ApiPane providers={providers} error={providerError} onRefresh={onRefreshProviders} />}
+        {section === 'tools' && <ConnectorsPane />}
         {section === 'appearance' && <AppearancePane theme={theme} onTheme={onTheme} />}
         {section === 'update' && <UpdatePane />}
         {section === 'about' && <AboutPane />}
@@ -626,6 +628,102 @@ function MemoryPane({ workspace }: { workspace: Workspace }) {
           <Refresh size={14} />{busy ? '读取中…' : '刷新'}
         </button>
       </div>
+    </>
+  )
+}
+
+/**
+ * 连接器（MCP）：配置文件里写了什么、每个服务器能不能起来、为什么起不来。
+ *
+ * 以前这块只有一行 console.warn —— 配置写错一个字母，界面上看不出任何异常，
+ * 只是「工具好像少了」。这里把探测结果摆出来。
+ */
+type McpServerInfo = { name: string; command: string }
+type McpProbeResult = { name: string; command: string; ok: boolean; tools: number; ms: number; error?: string }
+
+function ConnectorsPane() {
+  const [servers, setServers] = useState<McpServerInfo[]>([])
+  const [configPath, setConfigPath] = useState('')
+  const [results, setResults] = useState<McpProbeResult[] | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState('')
+
+  const load = () => {
+    void fetch('/api/mcp')
+      .then((response) => (response.ok ? response.json() : Promise.reject(new Error(`HTTP ${response.status}`))))
+      .then((data: { servers?: McpServerInfo[]; configPath?: string }) => {
+        setServers(data.servers ?? [])
+        setConfigPath(data.configPath ?? '')
+      })
+      .catch(() => setNotice('读不到连接器配置'))
+  }
+
+  useEffect(load, [])
+
+  const probe = () => {
+    setBusy(true)
+    setNotice('正在逐个启动，npx 首次拉包可能要几十秒…')
+    void fetch('/api/mcp/probe', { method: 'POST' })
+      .then((response) => (response.ok ? response.json() : Promise.reject(new Error(`HTTP ${response.status}`))))
+      .then((data: { results?: McpProbeResult[] }) => {
+        setResults(data.results ?? [])
+        setNotice('')
+      })
+      .catch(() => setNotice('检测失败：服务端没有响应'))
+      .finally(() => setBusy(false))
+  }
+
+  const reload = () => {
+    setBusy(true)
+    void fetch('/api/mcp/reload', { method: 'POST' })
+      .then(() => {
+        setNotice('已重新加载 —— 新工具从下一条消息开始可用')
+        load()
+      })
+      .catch(() => setNotice('重新加载失败'))
+      .finally(() => setBusy(false))
+  }
+
+  return (
+    <>
+      <header>
+        <h3>连接器</h3>
+        <p>MCP 服务器。工具在服务启动时加载一次；改完配置点「重新加载」即可，不用重启。</p>
+      </header>
+
+      {!servers.length && (
+        <p className="mcp-empty">
+          还没有配置。在 <code>{configPath || '.data/mcp.json'}</code> 里写上 mcpServers 即可。
+        </p>
+      )}
+
+      {servers.length > 0 && (
+        <div className="mcp-list">
+          {servers.map((server) => {
+            const hit = results?.find((item) => item.name === server.name)
+            return (
+              <div className="mcp-row" key={server.name}>
+                <div className="mcp-main">
+                  <span className="mcp-name">{server.name}</span>
+                  <code className="mcp-cmd">{server.command}</code>
+                </div>
+                <span className={`mcp-state ${hit ? (hit.ok ? 'ok' : 'bad') : ''}`}>
+                  {hit
+                    ? (hit.ok ? `${hit.tools} 个工具 · ${hit.ms}ms` : (hit.error ?? '起不来'))
+                    : '未检测'}
+                </span>
+              </div>
+            )
+          })}
+        </div>
+      )}
+
+      <div className="mcp-actions">
+        <button className="primary" onClick={probe} disabled={busy}>{busy ? '处理中…' : '检测'}</button>
+        <button onClick={reload} disabled={busy}>重新加载</button>
+        <button onClick={load} disabled={busy}>刷新列表</button>
+      </div>
+      {notice && <p className="settings-notice">{notice}</p>}
     </>
   )
 }

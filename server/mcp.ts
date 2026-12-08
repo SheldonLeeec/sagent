@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Tool, ToolContext, ToolResult } from './tools/index.ts'
+import { killTree } from './sandbox.ts'
 
 /**
  * MCP 客户端：stdio + JSON-RPC 2.0。
@@ -39,6 +40,37 @@ export function closeMcp() {
   connections.clear()
 }
 
+/**
+ * Windows 上 npx / node_modules/.bin 里的东西其实是 .cmd 包装器，
+ * Node 不能直接 spawn 它们（EINVAL），必须经 cmd.exe 转一层。
+ *
+ * 但**不能对全部命令都开 shell**：`shell: true` 会把 args 重新拼成一行命令行，
+ * 路径里有空格就被拆成两个参数（实测 `"C:/Program Files/mcp/index.js"` 起不来），
+ * 也顺带把命令注入的口子开给配置。
+ *
+ * 走 cmd 时的引号有个坑：Node 给 cmd.exe 传参时会自己加一层引号并把内部 `"`
+ * 转义成 `\"`，而 cmd 不认这种转义（实测报 `Cannot find module 'D:\...\"D:\...'`）。
+ * 所以用 cross-spawn 那套办法：整条命令行外面再包一层引号，
+ * 并开 windowsVerbatimArguments 让 Node 原样传递、不做任何 quoting。
+ */
+function spawnTarget(command: string, args: string[]): { file: string; args: string[]; verbatim: boolean } {
+  if (process.platform !== 'win32') return { file: command, args, verbatim: false }
+
+  const lower = command.toLowerCase()
+  const needsCmd = lower.endsWith('.cmd') || lower.endsWith('.bat')
+  /* 裸名字（npx / npm / node）在 PATH 里解析到的也可能是 .cmd，一并走 cmd */
+  const isBare = !command.includes('/') && !command.includes('\\')
+  if (!needsCmd && !isBare) return { file: command, args, verbatim: false }
+
+  const quote = (part: string) => (/[\s&|<>^()"]/.test(part) ? `"${part.replace(/"/g, '""')}"` : part)
+  const inner = [command, ...args].map(quote).join(' ')
+  return {
+    file: process.env.comspec || 'cmd.exe',
+    args: ['/d', '/s', '/c', `"${inner}"`],
+    verbatim: true,
+  }
+}
+
 class Connection {
   private child: ChildProcessWithoutNullStreams
   private name: string
@@ -46,23 +78,34 @@ class Connection {
   private nextId = 1
   private pending = new Map<number, Pending>()
   private ready: Promise<void>
+  private dead = false
 
   /* 注意：Node 的 strip-only 模式不支持 TS 的参数属性（constructor(private x)），
      必须显式声明字段再赋值，否则 tsc 过、运行时直接抛 ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX */
   constructor(name: string, config: ServerConfig) {
     this.name = name
-    this.child = spawn(config.command, config.args ?? [], {
+    const target = spawnTarget(config.command, config.args ?? [])
+    this.child = spawn(target.file, target.args, {
       env: { ...process.env, ...(config.env ?? {}) },
       stdio: ['pipe', 'pipe', 'pipe'],
-      /* Windows 上 npx 是 .cmd，不套 shell 起不来 */
-      shell: process.platform === 'win32',
       windowsHide: true,
+      windowsVerbatimArguments: target.verbatim,
     })
 
     this.child.stdout.setEncoding('utf8')
     this.child.stdout.on('data', (chunk: string) => this.onData(chunk))
     this.child.stderr.on('data', () => { /* 服务器日志不往用户界面抛 */ })
-    this.child.on('exit', () => this.failAll(new Error(`${this.name} 已退出`)))
+
+    /* spawn 失败（命令不存在、没有执行权限）走 error 事件，不是抛异常。
+       没有这个监听器，一个拼错的命令名就能把整个服务进程带崩。 */
+    this.child.on('error', (error: Error) => {
+      this.dead = true
+      this.failAll(new Error(`${this.name} 启动失败：${error.message}`))
+    })
+    this.child.on('exit', () => {
+      this.dead = true
+      this.failAll(new Error(`${this.name} 已退出`))
+    })
 
     this.ready = this.initialize()
   }
@@ -103,6 +146,7 @@ class Connection {
   }
 
   private send(method: string, params?: unknown, timeoutMs = REQUEST_TIMEOUT): Promise<unknown> {
+    if (this.dead) return Promise.reject(new Error(`${this.name} 已退出`))
     const id = this.nextId++
     const payload = JSON.stringify({ jsonrpc: '2.0', id, method, params })
     return new Promise((resolve, reject) => {
@@ -111,7 +155,14 @@ class Connection {
         reject(new Error(`${this.name} 响应超时（${method}）`))
       }, timeoutMs)
       this.pending.set(id, { resolve, reject, timer })
-      this.child.stdin.write(`${payload}\n`)
+      /* 进程刚死时写管道会 EPIPE：不接住就是一个 uncaught，整个服务跟着挂 */
+      try {
+        this.child.stdin.write(`${payload}\n`)
+      } catch (error) {
+        clearTimeout(timer)
+        this.pending.delete(id)
+        reject(error instanceof Error ? error : new Error(String(error)))
+      }
     })
   }
 
@@ -149,6 +200,9 @@ class Connection {
   }
 
   close() {
+    this.dead = true
+    /* 走 cmd.exe 时只 kill 它自己，真正的 node 进程会变孤儿一直挂着 */
+    killTree(this.child.pid)
     this.child.kill()
   }
 }
@@ -197,3 +251,58 @@ export async function loadMcpTools(path = configFile): Promise<Tool[]> {
 }
 
 export type { ServerConfig }
+
+/**
+ * 探测每个服务器能不能起来。
+ *
+ * 为什么不复用 loadMcpTools：那个会顺手注册工具，探测只想「问一句怎么样」，
+ * 失败了要在界面上给人看原因 —— 而不是只留一行 console.warn 让人去翻日志。
+ */
+export type McpProbe = {
+  name: string
+  command: string
+  ok: boolean
+  tools: number
+  ms: number
+  error?: string
+}
+
+export async function probeMcpServers(path = configFile): Promise<McpProbe[]> {
+  const config = await readMcpConfig(path)
+  const servers = Object.entries(config.mcpServers ?? {})
+  if (!servers.length) return []
+
+  return Promise.all(servers.map(async ([name, server]) => {
+    const startedAt = Date.now()
+    const command = [server.command, ...(server.args ?? [])].join(' ')
+    const connection = new Connection(name, server)
+    connections.add(connection)
+    try {
+      const list = await connection.listTools()
+      return { name, command, ok: true, tools: list.length, ms: Date.now() - startedAt }
+    } catch (error) {
+      return {
+        name,
+        command,
+        ok: false,
+        tools: 0,
+        ms: Date.now() - startedAt,
+        error: error instanceof Error ? error.message : String(error),
+      }
+    } finally {
+      connection.close()
+      connections.delete(connection)
+    }
+  }))
+}
+
+/** 配置里有哪些服务器（不启动进程，纯读文件） */
+export async function listMcpServers(path = configFile): Promise<{ name: string; command: string }[]> {
+  const config = await readMcpConfig(path)
+  return Object.entries(config.mcpServers ?? {}).map(([name, server]) => ({
+    name,
+    command: [server.command, ...(server.args ?? [])].join(' '),
+  }))
+}
+
+export const mcpConfigPath = configFile

@@ -1993,34 +1993,41 @@ label { display: grid; gap: 5px; color: var(--text); font-size: 12px; }
 }
 .proposal-actions .proposal-go:hover { color: #0b1210; filter: brightness(1.08); }
 
-/* 提议卡：模型说「该开个会 / 该跑个工作流」，等人点确认 */
-.proposal {
-  margin: 10px 0 6px; padding: 12px 14px; display: grid; gap: 8px;
-  border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
-  border-radius: 12px; background: var(--sunken);
+/* 连接器（MCP）：每个服务器一行，状态右对齐 ——
+   配置写错时最想知道的就是「哪个起不来、为什么」 */
+.mcp-list { display: grid; gap: 8px; margin-bottom: 14px; }
+.mcp-row {
+  display: flex; align-items: center; gap: 12px;
+  border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px;
+  background: var(--sunken);
 }
-.proposal-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
-.proposal-kind {
-  font-size: 10.5px; padding: 1px 7px; border-radius: 5px; white-space: nowrap;
-  background: var(--accent-dim); color: var(--accent);
-  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+/* flex: 1 + min-width: 0 —— 让左侧命令行先收缩截断，右侧状态保持完整 */
+.mcp-main { min-width: 0; flex: 1; display: grid; gap: 2px; }
+.mcp-name { font-size: 12.5px; font-weight: 550; color: var(--text); }
+.mcp-cmd {
+  font-size: 10.5px; color: var(--muted-2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.proposal-topic { font-size: 13px; color: var(--text); font-weight: 550; }
-.proposal-reason { margin: 0; font-size: 12px; color: var(--muted); line-height: 1.6; }
-.proposal-gaps {
-  margin: 0; padding-inline-start: 16px; display: grid; gap: 3px;
-  font-size: 11.5px; color: var(--muted-2); line-height: 1.5;
-}
-.proposal-gaps strong { color: var(--text); font-weight: 550; }
-.proposal-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.proposal-estimate { font-size: 11px; color: var(--muted-2); margin-inline-end: auto; }
-.proposal-actions { display: flex; gap: 6px; }
-.proposal-actions button {
-  font-size: 12px; padding: 4px 12px; border-radius: 7px; cursor: pointer;
+/* nowrap：容器窄的时候「未检测」会被挤成竖排的三个字 */
+.mcp-state { flex: none; font-size: 11px; color: var(--muted-2); text-align: end; white-space: nowrap; }
+.mcp-state.ok { color: var(--accent); }
+/* 错误信息可以换行：要说清原因，截断就没用了 */
+.mcp-state.bad { color: #e0705f; white-space: normal; }
+/* flex: none：容器窄的时候按钮会被压扁，字被切掉一半 */
+.mcp-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.mcp-actions button {
+  flex: none; font-size: 12px; padding: 5px 13px; border-radius: 7px; cursor: pointer;
   border: 1px solid var(--line-strong); background: transparent; color: var(--muted);
 }
-.proposal-actions button:hover { color: var(--text); border-color: var(--muted-2); }
-.proposal-actions .proposal-go {
+.mcp-actions button:hover:not(:disabled) { color: var(--text); border-color: var(--muted-2); }
+.mcp-actions .primary {
   background: var(--accent); border-color: var(--accent); color: #0b1210; font-weight: 600;
 }
-.proposal-actions .proposal-go:hover { color: #0b1210; filter: brightness(1.08); }
+.mcp-actions .primary:hover:not(:disabled) { color: #0b1210; filter: brightness(1.08); }
+.mcp-actions button:disabled { opacity: .5; cursor: default; }
+.mcp-empty { font-size: 12px; color: var(--muted-2); line-height: 1.7; }
+.mcp-empty code {
+  padding: 1px 5px; border-radius: 4px; background: var(--sunken);
+  font-size: 11px; color: var(--muted);
+}
