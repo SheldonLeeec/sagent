@@ -4,10 +4,11 @@ import { spawn } from 'node:child_process'
 import { openSecure, readAll } from '../egress.ts'
 import { globToRegExp, PathDenied, realPathInRoot, relPath, resolveInRoot, walk } from './paths.ts'
 import { captionOf, fetchAndSaveImage, pruneImages } from '../images.ts'
+import { verifyImage } from '../imageVerify.ts'
 import { appendAudit, assessCommand, killTree, sandboxEnv } from '../sandbox.ts'
 import { recordChange } from '../changes.ts'
 import type { SessionProposal } from '../../shared/contracts.ts'
-import { searchImages } from '../imageSearch.ts'
+import { queryHasModel, searchImages, titleMatchesQuery } from '../imageSearch.ts'
 
 /**
  * 内置工具集：对齐 Claude Code 的最小集（Read / Write / Edit / Bash / Glob / Grep）
@@ -475,7 +476,7 @@ export const builtinTools: Tool[] = [
 
   {
     name: 'fetch_images',
-    description: '看图首选：给一个关键词，自动检索并下载 2–4 张可用的图，直接返回能显示的 markdown 行（自动跳过占位图、403、证书过期）。只读权限也能用，不需要「完全访问」。要精确指定某一张时才用 search_images + fetch_image。',
+    description: '看图首选：给一个关键词，自动检索、下载并**用视觉模型核对画面**（是不是同一对象、产品图还是实拍），跳过不相关的，返回能直接显示的 markdown 行。图注里带真实画面描述。只读权限也能用。要精确指定某一张时才用 search_images + fetch_image。',
     parameters: {
       type: 'object',
       properties: {
@@ -489,17 +490,37 @@ export const builtinTools: Tool[] = [
         const query = str(args.query)
         if (!query.trim()) return { ok: false, content: '搜索词不能为空' }
         const want = Math.min(4, Math.max(1, num(args.count, 3)))
-        const hits = await searchImages(query, 12, ctx.signal)
+        /* 多取一些候选：要留出被「核对」淘汰的余量 */
+        const hits = await searchImages(query, 16, ctx.signal)
         if (!hits.length) {
           return { ok: false, content: `没有搜到「${query}」的图片。换个更具体的词（人物 + 作品 / 型号 + 场景），或改用 web_fetch 抓图集页。` }
         }
 
-        const lines: string[] = []
         const failures: string[] = []
+        const picked: { saved: Awaited<ReturnType<typeof fetchAndSaveImage>>; hit: typeof hits[number]; verdict: Awaited<ReturnType<typeof verifyImage>> }[] = []
+
+        /* 先用标题筛：型号对不上的（腾龙洞 vs 腾龙 28-200）根本不进候选池。
+           带型号的查询不做兜底 —— 没有匹配就是没搜到，宁可让模型换词，
+           也不要把别的镜头/无关风景拿来凑数。 */
+        const titled = hits.filter((hit) => titleMatchesQuery(hit.title, query))
+        const pool = titled.length ? titled : (queryHasModel(query) ? [] : hits)
+        if (!pool.length) {
+          return {
+            ok: false,
+            content: [
+              `搜「${query}」返回的 ${hits.length} 条标题里，没有一条对得上这个型号——`,
+              '它们是别的镜头或无关页面，下载下来只会是错图。',
+              '',
+              '换一次再搜：型号写全（含品牌英文名，如 Tamron 28-200mm F2.8-5.6 Di III RXD sample），',
+              '或改成查产品外观（去掉「样片」，加「外观 / 镜头」）。不要用这批图凑数。',
+            ].join('\n'),
+          }
+        }
+
         /* 串行下载：并发容易被图床当成爬虫。失败（403 / 证书 / 占位图）返回很快，不会拖住整轮 */
-        for (const hit of hits) {
-          if (lines.length >= want) break
-          if (failures.length >= want * 2) break
+        for (const hit of pool.slice(0, 9)) {
+          if (picked.length >= Math.max(want * 2, want + 2)) break
+          if (failures.length >= want * 3) break
 
           /* 原图挂了要退到缩略图：很多站对 original 防盗链、对 thumb 放行。
              以前只试一个地址，等于把这些本来能拿的图直接判死。 */
@@ -521,7 +542,48 @@ export const builtinTools: Tool[] = [
             failures.push(`${hit.title.slice(0, 24)} — ${lastError instanceof Error ? lastError.message : '下载失败'}`)
             continue
           }
+          picked.push({ saved, hit, verdict: null })
+        }
 
+        /* 看图核对：最多 6 张、3 并发。核不出来就返回 null，退回「未核对」，绝不假装核过 */
+        const verifyList = picked.slice(0, 6)
+        let cursor = 0
+        await Promise.all(Array.from({ length: Math.min(3, verifyList.length) }, async () => {
+          while (cursor < verifyList.length) {
+            const index = cursor
+            cursor += 1
+            const item = verifyList[index]
+            item.verdict = await verifyImage(item.saved, query, ctx.signal).catch(() => null)
+          }
+        }))
+
+        const verified = picked.filter((item) => item.verdict)
+        const order: Record<string, number> = { sample: 0, product: 1, unrelated: 2 }
+        const chosen = verified.length
+          ? verified
+            .filter((item) => item.verdict?.match)
+            .sort((left, right) => (order[left.verdict!.kind] ?? 2) - (order[right.verdict!.kind] ?? 2))
+            .slice(0, want)
+          /* 核对不可用（没配视觉模型 / 网络失败）：退回原来的顺序，并在图注里标明未核对 */
+          : picked.slice(0, want)
+
+        if (!chosen.length) {
+          const seen = picked
+            .filter((item) => item.verdict && !item.verdict.match)
+            .map((item) => `- ${item.hit.title.slice(0, 24)}：${item.verdict!.caption}`)
+          return {
+            ok: false,
+            content: [
+              `「${query}」搜到 ${hits.length} 条，下载了 ${picked.length} 张，但**核对后没有一张是你要找的东西**：`,
+              ...seen.slice(0, 5),
+              '',
+              '不要退而求其次贴这些图（用户一眼就能看出不对）。换更具体的词再搜一次：',
+              '型号写全（腾龙 28-200mm F2.8-5.6 Di III RXD）、场景写清（实拍样片 / 产品外观 / 官方图）。',
+            ].join('\n'),
+          }
+        }
+
+        const lines: string[] = chosen.map(({ saved, hit, verdict }) => {
           const caption = captionOf(saved)
           /* alt 里不能出现 ] 和换行，否则 markdown 会截断；标题里的括号套娃也去掉 */
           const title = hit.title
@@ -529,9 +591,12 @@ export const builtinTools: Tool[] = [
             .replace(/[[\]\r\n]/g, ' ')
             .trim()
             .slice(0, 30) || '图片'
-          const alt = `${title}${saved.source ? `（来源：${saved.source}）` : ''}${caption ? ` · ${caption}` : ''}`
-          lines.push(`![${alt}](/api/file/${saved.id})`)
-        }
+          const head = `${title}${saved.source ? `（来源：${saved.source}）` : ''}${caption ? ` · ${caption}` : ''}`
+          const look = verdict
+            ? `｜${verdict.kind === 'product' ? '产品图' : '画面'}：${verdict.caption}`
+            : '｜未核对画面'
+          return `![${head}${look}](/api/file/${saved.id})`
+        })
 
         if (!lines.length) {
           return {
@@ -547,6 +612,9 @@ export const builtinTools: Tool[] = [
         const tail = failures.length
           ? `\n另有 ${failures.length} 张候选不可用（不要贴）：\n${failures.slice(0, 5).map((item) => `- ${item}`).join('\n')}`
           : ''
+        const checked = verified.length
+          ? `已核对画面 ${verified.length} 张，其中 ${chosen.length} 张相关（${chosen.map((item) => item.verdict!.kind).join('、')}）。`
+          : '没有可用的视觉模型，这批图**没有核对画面**，图注里已标明。'
 
         /* 在返回之前把这些行交出去：模型一个都没贴时，收尾要拿它兜底 */
         if (lines.length && ctx.onImages) ctx.onImages(lines)
@@ -554,18 +622,18 @@ export const builtinTools: Tool[] = [
         return {
           ok: true,
           content: [
-            `检索「${query}」命中 ${hits.length} 条，成功下载 ${lines.length} 张（文件已落盘，贴出来就能显示）：`,
+            `检索「${query}」命中 ${hits.length} 条，下载 ${picked.length} 张，交付 ${lines.length} 张。`,
+            checked,
             '',
             ...lines,
             tail,
             '',
-            '**这 N 张都要贴**：有产品图、宣传图、低分辨率图也照贴，只在图注里写清它是什么',
-            '（「产品外观图，非实拍」「评测配图，分辨率 750px」）。不要把「不完美」当「不能用」，',
-            '一张都不给是最差的结果 —— 用户宁可看一张带说明的产品图。',
+            '**这些图注里的「画面」是视觉模型真的看过的结果**，原样贴出去，不要再自己描述画面，',
+            '也不要补「未经核对」—— 核对过了。只有写着「未核对画面」的才需要向用户说明没核对。',
             '禁止自己改写这些地址或另编 /api/file/<id>，编出来的地址在界面里是破图。',
             '也不要用 [图] 这类占位符代替地址 —— 那等于没给。',
           ].join('\n'),
-          summary: `${lines.length} 张可用`,
+          summary: `${lines.length} 张可用（${verified.length ? '已核对' : '未核对'}）`,
         }
       }) as Promise<ToolResult>
     },

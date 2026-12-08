@@ -26,7 +26,8 @@ import { describeCall, parseArgs } from './execute.ts'
  * 每个节点只做自己那一步，不替下游做决定 —— 这是它和单 agent 对话的区别。
  */
 
-const DEFAULT_MAX_TOKENS = 200_000
+/* 一条三到四节点的流水线实测要 20–25 万：默认 20 万会在最后一个节点前停住 */
+const DEFAULT_MAX_TOKENS = 300_000
 const DEFAULT_WALL_CLOCK = 10 * 60 * 1000
 const NODE_TEMPERATURE = 0.4
 /* 上游产出给下游多少字：给少了下游判断会基于残缺输入，给多了挤爆上下文 */

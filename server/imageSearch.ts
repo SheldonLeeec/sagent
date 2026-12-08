@@ -360,3 +360,47 @@ export async function searchImages(query: string, limit = 6, signal?: AbortSigna
   if (!responded && lastError) throw lastError instanceof Error ? lastError : new EgressError('图片检索失败')
   return []
 }
+
+/**
+ * 标题相关性：视觉模型只能看画面，认不出「腾龙洞」不是「腾龙镜头」。
+ *
+ * 实测搜「腾龙 28-200 样片」时，360 返回过「恩施大峡谷-腾龙洞」和 24-70 的镜头图 ——
+ * 画面本身都是照片，模型会照单全收。所以下载前先用标题筛一道：
+ * 型号对不上、品牌对不上的直接不进候选池。
+ */
+const BRANDS: [RegExp, RegExp][] = [
+  [/腾龙|tamron/i, /腾龙|tamron/i],
+  [/索尼|sony/i, /索尼|sony/i],
+  [/佳能|canon/i, /佳能|canon/i],
+  [/尼康|nikon/i, /尼康|nikon/i],
+  [/富士|fujifilm|fuji/i, /富士|fujifilm|fuji/i],
+  [/适马|sigma/i, /适马|sigma/i],
+  [/松下|panasonic|lumix/i, /松下|panasonic|lumix/i],
+]
+
+/** 查询里带了具体型号（28-200 / 50mm）时，标题必须对上，否则宁可说没找到 */
+export function queryHasModel(query: string): boolean {
+  return /\d{2,3}\s*-\s*\d{2,3}|\d{2,3}\s*mm/i.test(query)
+}
+
+export function titleMatchesQuery(title: string, query: string): boolean {
+  const norm = (value: string) => value
+    .toLowerCase()
+    .replace(/[\s_—–－~～]/g, '-')
+    .replace(/-{2,}/g, '-')
+  const t = norm(title)
+  const q = norm(query)
+
+  /* 型号优先：28-200 / 50mm 这类。标题里必须出现，否则就是另一支镜头 */
+  const models = q.match(/\d{2,3}-\d{2,3}/g) ?? q.match(/\d{2,3}mm/g) ?? []
+  if (models.length) {
+    return models.some((model) => t.includes(model) || t.includes(model.replace('-', '')))
+  }
+
+  /* 没有型号时看品牌：中英文名互认（腾龙 ↔ Tamron） */
+  for (const [queryName, titleName] of BRANDS) {
+    if (queryName.test(q)) return titleName.test(t)
+  }
+
+  return true
+}

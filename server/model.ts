@@ -8,9 +8,14 @@ import { openSecure, readAll } from './egress.ts'
  * 真正的地址与密钥由调用方（runs）从服务端配置解析后传进来，这里不读配置。
  */
 
+/** 用户消息可以只发文字，也可以图文混排 —— 图片核对要靠这个 */
+export type ContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } }
+
 export type ChatMessage =
   | { role: 'system'; content: string }
-  | { role: 'user'; content: string }
+  | { role: 'user'; content: string | ContentPart[] }
   | { role: 'assistant'; content: string; toolCalls?: ToolCall[] }
   | { role: 'tool'; toolCallId: string; content: string }
 
@@ -30,6 +35,8 @@ export type ModelRequest = {
   tools?: ToolSchema[]
   temperature?: number
   maxTokens?: number
+  /** 视觉模型默认会先思考，核对这种判断题关掉能省一半 token */
+  reasoningEffort?: 'none' | 'low' | 'medium' | 'high'
   signal?: AbortSignal
   timeoutMs?: number
 }
@@ -185,6 +192,7 @@ export const openAICompatClient: ModelClient = {
       ...(request.tools?.length ? { tools: request.tools.map(toWireTool) } : {}),
       ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
       ...(request.maxTokens !== undefined ? { max_tokens: request.maxTokens } : {}),
+      ...(request.reasoningEffort ? { reasoning_effort: request.reasoningEffort } : {}),
     })
 
     let response: IncomingMessage
