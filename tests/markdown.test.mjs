@@ -119,3 +119,13 @@ test('残缺围栏：:::gal 没闭合且认不出时整段吞掉，不在正文�
   assert.ok(!text.includes(':::foo'), '指令不该出现在任何块里')
   assert.ok(text.includes('正常一段'))
 })
+
+test('围栏写在句子末尾：…结果如下。:::product 要拆成段落 + 组件', () => {
+  const blocks = parseBlocks(['我先查了样片，结果如下。:::product', '名称: 腾龙 28-200', ':::'].join('\n'))
+  assert.equal(blocks.length, 2)
+  assert.equal(blocks[0].kind, 'p')
+  assert.match(blocks[0].text, /结果如下/)
+  assert.ok(!blocks[0].text.includes(':::'), '段落里不该留指令')
+  assert.equal(blocks[1].kind, 'component')
+  assert.equal(blocks[1].name, 'product')
+})

@@ -385,7 +385,7 @@ export const builtinTools: Tool[] = [
 
   {
     name: 'fetch_images',
-    description: '看图首选：给一个关键词，自动检索并下载 2–4 张可用的图，直接返回能显示的 markdown 行（自动跳过占位图、403、证书过期）。要精确指定某一张时才用 search_images + fetch_image。',
+    description: '看图首选：给一个关键词，自动检索并下载 2–4 张可用的图，直接返回能显示的 markdown 行（自动跳过占位图、403、证书过期）。只读权限也能用，不需要「完全访问」。要精确指定某一张时才用 search_images + fetch_image。',
     parameters: {
       type: 'object',
       properties: {
@@ -410,23 +410,37 @@ export const builtinTools: Tool[] = [
         for (const hit of hits) {
           if (lines.length >= want) break
           if (failures.length >= want * 2) break
-          const url = hit.original ?? hit.thumb
-          if (!url) continue
 
-          try {
-            const saved = await fetchAndSaveImage(url, undefined, ctx.signal)
-            const caption = captionOf(saved)
-            /* alt 里不能出现 ] 和换行，否则 markdown 会截断；标题里的括号套娃也去掉 */
-            const title = hit.title
-              .replace(/[（(\[【][^）)\]】]*[）)\]】]/g, '')
-              .replace(/[[\]\r\n]/g, ' ')
-              .trim()
-              .slice(0, 30) || '图片'
-            const alt = `${title}${saved.source ? `（来源：${saved.source}）` : ''}${caption ? ` · ${caption}` : ''}`
-            lines.push(`![${alt}](/api/file/${saved.id})`)
-          } catch (error) {
-            failures.push(`${hit.title.slice(0, 24)} — ${error instanceof Error ? error.message : '下载失败'}`)
+          /* 原图挂了要退到缩略图：很多站对 original 防盗链、对 thumb 放行。
+             以前只试一个地址，等于把这些本来能拿的图直接判死。 */
+          const candidates = [hit.original, hit.thumb].filter((url): url is string => Boolean(url))
+          if (!candidates.length) continue
+
+          let saved: Awaited<ReturnType<typeof fetchAndSaveImage>> | null = null
+          let lastError: unknown = null
+          for (const url of candidates) {
+            try {
+              saved = await fetchAndSaveImage(url, undefined, ctx.signal)
+              break
+            } catch (error) {
+              lastError = error
+            }
           }
+
+          if (!saved) {
+            failures.push(`${hit.title.slice(0, 24)} — ${lastError instanceof Error ? lastError.message : '下载失败'}`)
+            continue
+          }
+
+          const caption = captionOf(saved)
+          /* alt 里不能出现 ] 和换行，否则 markdown 会截断；标题里的括号套娃也去掉 */
+          const title = hit.title
+            .replace(/[（(\[【][^）)\]】]*[）)\]】]/g, '')
+            .replace(/[[\]\r\n]/g, ' ')
+            .trim()
+            .slice(0, 30) || '图片'
+          const alt = `${title}${saved.source ? `（来源：${saved.source}）` : ''}${caption ? ` · ${caption}` : ''}`
+          lines.push(`![${alt}](/api/file/${saved.id})`)
         }
 
         if (!lines.length) {
@@ -447,11 +461,14 @@ export const builtinTools: Tool[] = [
         return {
           ok: true,
           content: [
-            `「${query}」可用 ${lines.length} 张。把下面每行**原样**放进最终回复（界面会渲染成图片）：`,
+            `检索「${query}」命中 ${hits.length} 条，成功下载 ${lines.length} 张（文件已落盘，贴出来就能显示）：`,
             '',
             ...lines,
             tail,
             '',
+            '**这 N 张都要贴**：有产品图、宣传图、低分辨率图也照贴，只在图注里写清它是什么',
+            '（「产品外观图，非实拍」「评测配图，分辨率 750px」）。不要把「不完美」当「不能用」，',
+            '一张都不给是最差的结果 —— 用户宁可看一张带说明的产品图。',
             '禁止自己改写这些地址或另编 /api/file/<id>，编出来的地址在界面里是破图。',
           ].join('\n'),
           summary: `${lines.length} 张可用`,

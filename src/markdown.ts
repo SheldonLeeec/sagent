@@ -193,6 +193,15 @@ export function parseBlocks(text: string): Block[] {
       if (!current) break
       /* 围栏也要让位：`:::` 夹在正文中间时，不能被前面的段落吞掉 */
       if (/^(#{1,6}\s|```|:::|\s*[-*+]\s|\d+[.)]\s|>)/.test(current)) break
+      /* 模型会把围栏写进句子末尾（`…结果如下。:::product`）。把它拆成两行：
+         前半截留在段落里，后半截改成行首 `:::`，下一轮按围栏处理。 */
+      const inlineFence = /^(.+?)(:::[a-z][\w-]*.*)$/.exec(current)
+      if (inlineFence) {
+        const head = inlineFence[1].trim()
+        if (head) para.push(head)
+        lines[index] = inlineFence[2]
+        break
+      }
       /* 只有真正的表格（下一行是分隔行）才让位；孤立的竖线当普通文本 */
       if (isTableRow(lines[index]) && index + 1 < lines.length && isTableDivider(lines[index + 1])) break
       para.push(current)

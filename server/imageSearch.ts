@@ -118,12 +118,19 @@ export function simplifyQuery(query: string): string | null {
   return tokens.slice(0, 2).join(' ')
 }
 
-/** 至少有一条命中核心词，才算这个源可用。全不命中就当它没搜到，别把垃圾图交给模型 */
-function relevant(hits: ImageHit[], tokens: string[]): boolean {
-  if (!tokens.length) return hits.length > 0
-  return hits.some((hit) => {
+/**
+ * 按标题过滤掉不相关的条目。
+ *
+ * 之前是「整组里有一条命中就全收」，太松：实测搜「腾龙 28-200」会混进
+ * 「腾龙 28-75mm」——品牌词对了、型号不对，用户看到的就是错图。
+ * 现在按条目算命中率：词多的时候要求命中一半以上，词少时至少一个。
+ */
+function filterRelevant(hits: ImageHit[], tokens: string[]): ImageHit[] {
+  if (!tokens.length) return hits
+  const need = tokens.length >= 3 ? Math.max(2, Math.ceil(tokens.length / 2)) : 1
+  return hits.filter((hit) => {
     const haystack = `${hit.title} ${hit.page ?? ''}`.toLowerCase()
-    return tokens.some((token) => haystack.includes(token))
+    return tokens.filter((token) => haystack.includes(token)).length >= need
   })
 }
 
@@ -317,8 +324,8 @@ export async function searchImages(query: string, limit = 6, signal?: AbortSigna
       try {
         const payload = await fetchHits(attempt, limit, signal)
         responded = true
-        const hits = shape(parseImageSearch(payload, limit))
-        if (hits.length && relevant(hits, tokens)) return hits
+        const hits = filterRelevant(shape(parseImageSearch(payload, limit)), tokens)
+        if (hits.length) return hits
         break
       } catch (error) {
         lastError = error
@@ -329,9 +336,9 @@ export async function searchImages(query: string, limit = 6, signal?: AbortSigna
 
     /* 备源一：百度。免费源里最稳，360 限流时它常照常可用 */
     try {
-      const hits = shape(await fetchBaiduHits(attempt, limit, signal))
+      const hits = filterRelevant(shape(await fetchBaiduHits(attempt, limit, signal)), tokens)
       responded = true
-      if (hits.length && relevant(hits, tokens)) return hits
+      if (hits.length) return hits
     } catch (error) {
       lastError = lastError ?? error
       if (signal?.aborted) throw error
@@ -340,9 +347,9 @@ export async function searchImages(query: string, limit = 6, signal?: AbortSigna
     /* 备源二：Bing。它对中文生僻型号覆盖很差（实测回环球影城、赛博朋克），
        所以只在「结果确实命中核心词」时才采信，否则当它没搜到。 */
     try {
-      const hits = shape(await fetchBingHits(attempt, limit, signal))
+      const hits = filterRelevant(shape(await fetchBingHits(attempt, limit, signal)), tokens)
       responded = true
-      if (hits.length && relevant(hits, tokens)) return hits
+      if (hits.length) return hits
     } catch (error) {
       lastError = lastError ?? error
       if (signal?.aborted) throw error
