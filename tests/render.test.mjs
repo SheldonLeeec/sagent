@@ -1,0 +1,149 @@
+/**
+ * 渲染冒烟：把「解析出来的块」真的渲染成 HTML，断言结构对不对。
+ *
+ * 为什么需要这一层：解析层测试只能证明 parseBlocks 认出了 `:::gallery`，
+ * 证明不了 Component 那个 switch 真的把它渲染成了图组 —— 这中间隔着一个
+ * 分发表，之前「::: 跟在正文后面被吞掉」就是在这条缝里漏了几轮才发现。
+ *
+ * 用 Vite 的 SSR 加载 .tsx（Node 的 strip-only 不支持 JSX），
+ * 用 react-dom/server 渲染成字符串。不需要浏览器，跑得比 e2e 快，也不会
+ * 受内置浏览器 CDP 超时的影响。
+ *
+ * 它测不到的：CSS 布局、点击与灯箱翻页、图片真正的加载。
+ * 那些留给真浏览器（scripts/smoke-ui.mjs，手动跑）。
+ */
+import assert from 'node:assert/strict'
+import test, { after, before } from 'node:test'
+import { createServer } from 'vite'
+import React from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+
+let server
+let Markdown
+
+const img = (id) => `/api/file/${id}`
+
+before(async () => {
+  server = await createServer({
+    server: { middlewareMode: true },
+    appType: 'custom',
+    logLevel: 'error',
+  })
+  const mod = await server.ssrLoadModule('/src/MarkdownView.tsx')
+  Markdown = mod.Markdown
+}, { timeout: 120_000 })
+
+after(async () => {
+  await server?.close()
+})
+
+const html = (text) => renderToStaticMarkup(React.createElement(Markdown, { text }))
+
+test('普通段落与强调：最基本的不能崩', () => {
+  const out = html('hello **world**')
+  assert.match(out, /<p>/)
+  assert.match(out, /<strong>world<\/strong>/)
+})
+
+test('图片渲染成 figure + img，地址是本地代理', () => {
+  const id = 'a'.repeat(20)
+  const out = html(`![图注（来源：x.com） · 1024×684](${img(id)})`)
+  assert.match(out, /<figure class="md-figure">/)
+  assert.match(out, new RegExp(`<img[^>]+src="${img(id)}"`))
+  assert.match(out, /<figcaption class="md-figure-cap">/)
+})
+
+test('图片带尺寸时写进 width/height（加载前占位，不推正文）', () => {
+  const id = 'b'.repeat(20)
+  const out = html(`![某图（来源：x.com） · 1024×684](${img(id)})`)
+  assert.match(out, /width="1024"/)
+  assert.match(out, /height="684"/)
+})
+
+test('图组渲染成网格，每张一个 figure，带标签', () => {
+  const out = html([
+    ':::gallery 不同焦段拍风景',
+    `- 20mm | 广阔山川 | ${img('c'.repeat(20))}`,
+    `- 50mm | 局部风景 | ${img('d'.repeat(20))}`,
+    ':::',
+  ].join('\n'))
+  assert.match(out, /class="cb cb-gallery"/)
+  assert.match(out, /cb-gallery-grid/)
+  assert.equal((out.match(/<figure class="md-figure">/g) ?? []).length, 2)
+  assert.match(out, /cb-gallery-title.*不同焦段拍风景/)
+  assert.match(out, /md-figure-lead[^>]*>20mm/)
+})
+
+test('图组没有合法图片时整块不渲染（别把模型的道歉话摊成代码）', () => {
+  const out = html([':::gallery', '这节没有合适的图，抱歉。', ':::'].join('\n'))
+  assert.ok(!out.includes('抱歉'), '不该把说明文字直接摊出来')
+  assert.ok(!out.includes('cb-gallery'))
+})
+
+test('callout 渲染成提示块，语气词进 class', () => {
+  const out = html([':::callout warn', '下载失败了 3 张。', ':::'].join('\n'))
+  assert.match(out, /cb-callout/)
+  assert.match(out, /cb-callout-warn|warn/)
+  assert.match(out, /下载失败了 3 张/)
+})
+
+test('product 卡片：名称/参数/价格/判断各就各位', () => {
+  const out = html([
+    ':::product',
+    `图: ${img('e'.repeat(20))}`,
+    '名称: 唯卓仕 AF 50mm F2.0 Air',
+    '参数: 全画幅 | 自动对焦',
+    '价格: 989 元',
+    '判断: 千元档性价比高',
+    ':::',
+  ].join('\n'))
+  assert.match(out, /cb-product/)
+  assert.match(out, /唯卓仕 AF 50mm F2\.0 Air/)
+  assert.match(out, /cb-product-price.*989 元/)
+})
+
+test('围栏没闭合时渲染骨架，不把半截内容漏出来', () => {
+  const out = html([':::steps', '1. 第一步'].join('\n'))
+  assert.match(out, /cb-skeleton/)
+  assert.ok(!out.includes('第一步'))
+})
+
+test('围栏跟在正文后面也能渲染（被段落吞掉的老 bug）', () => {
+  const out = html(['结论如下。:::callout info', '这是一句提醒。', ':::'].join('\n'))
+  assert.match(out, /结论如下/)
+  assert.match(out, /cb-callout/)
+  assert.ok(!out.includes(':::'), '正文里不该留指令')
+})
+
+test('流式中未闭合的图片语法不露出来', () => {
+  const out = html('前一句 ![正在下载](/api/file/abcd')
+  assert.match(out, /前一句/)
+  assert.ok(!out.includes('!['), '半截语法不该出现在正文里')
+  assert.ok(!out.includes('/api/file/abcd'))
+})
+
+test('外链图片不加载，降级成文字（避免暴露 IP）', () => {
+  const out = html('![外链图](https://img5.pcpop.com/x.jpg)')
+  assert.match(out, /md-file-chip/)
+  assert.ok(!out.includes('<img'), '外链不该发请求')
+  assert.match(out, /外链图/)
+})
+
+test('表格与代码块：结构不能被行内样式糊掉', () => {
+  const table = html(['| a | b |', '| --- | --- |', '| 1 | 2 |'].join('\n'))
+  assert.match(table, /<table/)
+  assert.match(table, /<td/)
+
+  const code = html(['```ts', 'const x = 1', '```'].join('\n'))
+  assert.match(code, /md-codeblock/)
+  assert.match(code, /hljs|const/)
+})
+
+test('对比组件与时间线：只认自己认得的名字', () => {
+  const compare = html([':::compare', '| 方案 | 成本 |', '| --- | --- |', '| A | 高 |', ':::'].join('\n'))
+  assert.match(compare, /cb-compare/)
+
+  /* 不认识的围栏名按代码块原样显示，不猜 */
+  const unknown = html([':::nonsense', '内容', ':::'].join('\n'))
+  assert.match(unknown, /md-code/)
+})

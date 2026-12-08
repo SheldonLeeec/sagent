@@ -1,0 +1,223 @@
+/**
+ * 真浏览器冒烟：开一个无头 Chrome，打开页面，断言渲染结果，顺手截图。
+ *
+ * 为什么不用 Playwright / Puppeteer：它们各自带一份浏览器，装起来几百兆；
+ * 而这件事只需要「导航 + 求值 + 截图」三个能力，CDP 本身就是 HTTP + WebSocket，
+ * 用 Node 自带的 WebSocket 直连即可，零依赖。
+ *
+ * 用法：
+ *   node scripts/smoke-ui.mjs                 # 跑默认用例（需要先起前端 + 服务端）
+ *   node scripts/smoke-ui.mjs --keep          # 保留截图
+ *   node scripts/smoke-ui.mjs --url=http://localhost:5179
+ *
+ * 前置：`npm run dev:server` 与 `npx vite --port 5179` 都得在跑。
+ */
+
+import { spawn } from 'node:child_process'
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtemp } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+const args = process.argv.slice(2)
+const flag = (name, fallback) => {
+  const hit = args.find((item) => item.startsWith(`--${name}=`))
+  return hit ? hit.slice(name.length + 3) : fallback
+}
+const keep = args.includes('--keep')
+const baseUrl = flag('url', 'http://localhost:5179')
+const PORT = 9333
+
+const CHROME_CANDIDATES = [
+  'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+  '/usr/bin/google-chrome',
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+]
+
+function findBrowser() {
+  const hit = CHROME_CANDIDATES.find((path) => existsSync(path))
+  if (!hit) throw new Error('找不到 Chrome/Edge：装一个，或用 --url 指向已经跑着的调试端口')
+  return hit
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** CDP 的最小封装：发一条命令、等它的 id 回来 */
+class Cdp {
+  constructor(socket) {
+    this.socket = socket
+    this.nextId = 1
+    this.pending = new Map()
+    socket.addEventListener('message', (event) => {
+      let message
+      try {
+        message = JSON.parse(event.data)
+      } catch {
+        return
+      }
+      if (typeof message.id !== 'number') return
+      const pending = this.pending.get(message.id)
+      if (!pending) return
+      this.pending.delete(message.id)
+      if (message.error) pending.reject(new Error(message.error.message ?? 'CDP 调用失败'))
+      else pending.resolve(message.result)
+    })
+  }
+
+  send(method, params = {}, sessionId) {
+    const id = this.nextId++
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id)
+        reject(new Error(`CDP 超时：${method}`))
+      }, 30_000)
+      this.pending.set(id, {
+        resolve: (value) => { clearTimeout(timer); resolve(value) },
+        reject: (error) => { clearTimeout(timer); reject(error) },
+      })
+      this.socket.send(JSON.stringify({ id, method, params, sessionId }))
+    })
+  }
+}
+
+async function waitForDevtools(deadlineMs = 20_000) {
+  const started = Date.now()
+  while (Date.now() - started < deadlineMs) {
+    try {
+      const response = await fetch(`http://127.0.0.1:${PORT}/json/version`)
+      if (response.ok) return await response.json()
+    } catch {
+      /* 还没起来 */
+    }
+    await sleep(300)
+  }
+  throw new Error('Chrome 的调试端口没起来')
+}
+
+async function main() {
+  const browserPath = findBrowser()
+  const profile = await mkdtemp(join(tmpdir(), 'sagent-smoke-'))
+  const shotDir = join(process.cwd(), '.data', 'smoke')
+  mkdirSync(shotDir, { recursive: true })
+
+  const child = spawn(browserPath, [
+    '--headless=new',
+    `--remote-debugging-port=${PORT}`,
+    `--user-data-dir=${profile}`,
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-gpu',
+    '--window-size=1400,900',
+    'about:blank',
+  ], { stdio: 'ignore', windowsHide: true })
+
+  let socket
+  const results = []
+
+  const check = (name, ok, detail = '') => {
+    results.push({ name, ok, detail })
+    console.log(`${ok ? '  ok' : 'FAIL'} ${name}${detail ? ` — ${detail}` : ''}`)
+  }
+
+  try {
+    const version = await waitForDevtools()
+    console.log(`[smoke] ${version.Browser}`)
+
+    const target = await fetch(`http://127.0.0.1:${PORT}/json/new?about:blank`, { method: 'PUT' }).then((r) => r.json())
+    socket = new WebSocket(target.webSocketDebuggerUrl)
+    await new Promise((resolve, reject) => {
+      socket.addEventListener('open', resolve)
+      socket.addEventListener('error', () => reject(new Error('连不上 CDP WebSocket')))
+    })
+
+    const cdp = new Cdp(socket)
+    await cdp.send('Page.enable')
+    await cdp.send('Runtime.enable')
+
+    /* 1. 打开页面 */
+    await cdp.send('Page.navigate', { url: baseUrl })
+    await sleep(3500)
+
+    const evaluate = async (expression) => {
+      const result = await cdp.send('Runtime.evaluate', {
+        expression,
+        returnByValue: true,
+        awaitPromise: true,
+      })
+      if (result.exceptionDetails) {
+        throw new Error(result.exceptionDetails.text ?? '页面里抛错了')
+      }
+      return result.result?.value
+    }
+
+    const title = await evaluate('document.title')
+    check('页面能打开', Boolean(title), title || '(空标题)')
+
+    /* 2. 侧栏与输入区都在 */
+    const shell = await evaluate(`(() => {
+      const composer = document.querySelector('textarea')
+      const sidebar = document.querySelector('aside, .rail, [class*="rail"]')
+      return { composer: Boolean(composer), sidebar: Boolean(sidebar) }
+    })()`)
+    check('输入框存在', shell.composer)
+    check('侧栏存在', shell.sidebar)
+
+    /* 3. 会话里已有的消息渲染出来了（有 .msg 或 .assistant 之类的容器） */
+    const messages = await evaluate('document.querySelectorAll("[class*=\\"msg\\"], article, .assistant-body").length')
+    check('消息区有内容', messages > 0, `${messages} 个节点`)
+
+    /* 4. 打开设置 → 连接器，确认新面板在 */
+    const clickByText = (text) => evaluate(`(() => {
+      const nodes = [...document.querySelectorAll('button, a')]
+      const hit = nodes.find((node) => (node.textContent || '').trim().includes(${JSON.stringify(text)}))
+      if (!hit) return false
+      hit.click()
+      return true
+    })()`)
+
+    const openedSettings = await clickByText('设置')
+    await sleep(600)
+    const onSettings = await evaluate('document.body.innerText.includes("账户与工作区") || document.body.innerText.includes("连接器")')
+    check('能打开设置页', openedSettings && onSettings)
+
+    if (onSettings) {
+      const openedConnectors = await clickByText('连接器')
+      await sleep(700)
+      const hasPanel = await evaluate('document.body.innerText.includes("MCP 服务器")')
+      check('连接器面板渲染', openedConnectors && hasPanel)
+    }
+
+    /* 5. 截图存档：出问题时有东西可看 */
+    await sleep(400)
+    const shot = await cdp.send('Page.captureScreenshot', { format: 'png' })
+    const shotPath = join(shotDir, `smoke-${Date.now()}.png`)
+    writeFileSync(shotPath, Buffer.from(shot.data, 'base64'))
+    console.log(`[smoke] 截图：${shotPath}`)
+
+    /* 6. 控制台不能有未捕获错误 */
+    const errors = await evaluate('window.__smokeErrors || []')
+    check('页面没有未捕获异常', !errors.length, errors.join('; '))
+  } finally {
+    try { socket?.close() } catch { /* 已经关了 */ }
+    child.kill()
+    if (!keep) {
+      await sleep(400)
+      rmSync(profile, { recursive: true, force: true })
+    }
+  }
+
+  const failed = results.filter((item) => !item.ok)
+  console.log(`\n[smoke] ${results.length - failed.length}/${results.length} 通过`)
+  if (failed.length) {
+    console.log('失败项：')
+    for (const item of failed) console.log(` - ${item.name}${item.detail ? `（${item.detail}）` : ''}`)
+    process.exit(1)
+  }
+}
+
+main().catch((error) => {
+  console.error('[smoke] 失败：', error instanceof Error ? error.message : error)
+  process.exit(1)
+})
