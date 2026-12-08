@@ -26,6 +26,7 @@ import { localCheckpoints } from './checkpoint.ts'
 import type { MemoryKind } from '../shared/protocol.ts'
 import { createMeetingRegistry, driveMeeting } from './meeting/index.ts'
 import { generatePlan } from './meeting/plan.ts'
+import { pickDirectory } from './pickDirectory.ts'
 import { executeWorkflow } from './workflow.ts'
 import { openAICompatClient } from './model.ts'
 import { closeMcp, listMcpServers, loadMcpTools, mcpConfigPath, probeMcpServers } from './mcp.ts'
@@ -659,6 +660,21 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   }
 
   /* ───────────────────────── 会议室 ───────────────────────── */
+
+  /* 新建工作区时选目录：网页拿不到绝对路径，只能让本机服务弹原生对话框 */
+  if (method === 'POST' && path === '/api/pick-directory') {
+    const body = await readBody(req, 4 * 1024) as { initial?: unknown }
+    try {
+      const picked = await pickDirectory(typeof body.initial === 'string' ? body.initial : undefined)
+      send(res, 200, { path: picked })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      if (message === 'busy') fail(res, 409, '已经有一个选择框打开了，先完成它')
+      else if (message === 'unsupported') fail(res, 501, '这个系统没有原生选择框，请手动填路径')
+      else fail(res, 500, message)
+    }
+    return
+  }
 
   if (method === 'POST' && path === '/api/meetings') {
     const body = (await readBody(req, 1024 * 1024)) as unknown as MeetingRequest

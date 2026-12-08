@@ -2222,3 +2222,15 @@ label { display: grid; gap: 5px; color: var(--text); font-size: 12px; }
 }
 .result-actions .meta { color: var(--muted-2); font-size: 10.5px; }
 .result-actions .meta.warn { color: var(--danger); }
+
+/* ---------- 新建工作区：选目录 ---------- */
+.ws-dir-row { display: flex; align-items: center; gap: 6px; }
+.ws-dir-row input { flex: 1; min-width: 0; }
+.ws-dir-row button { white-space: nowrap; flex: none; }
+.ws-warn { margin: 0; color: var(--danger); font-size: 11px; line-height: 1.6; }
+
+/* ---------- 新建工作区：选目录 ---------- */
+.ws-dir-row { display: flex; align-items: center; gap: 6px; }
+.ws-dir-row input { flex: 1; min-width: 0; }
+.ws-dir-row button { white-space: nowrap; flex: none; }
+.ws-warn { margin: 0; color: var(--danger); font-size: 11px; line-height: 1.6; }

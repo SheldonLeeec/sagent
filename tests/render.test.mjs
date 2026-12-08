@@ -229,3 +229,17 @@ test('会议条目：结论、纪要路径、「按结论开工」都出现在�
   assert.match(out, /docs\/会议纪要-2026-12-08-2031\.md/)
   assert.match(out, /6 次发言/)
 })
+
+test('新建工作区：有「浏览…」，目录没选时不给创建', async () => {
+  const { WorkspaceDialog } = await server.ssrLoadModule('/src/WorkspaceDialog.tsx')
+  const out = renderToStaticMarkup(React.createElement(WorkspaceDialog, {
+    onClose() {},
+    onCreate() {},
+  }))
+
+  assert.match(out, /浏览…/)
+  assert.match(out, /agent 的读写和执行都只在这个目录下/)
+  /* 目录为空时「创建」必须是禁用态：空目录会被服务当成自己的启动目录 */
+  const create = out.match(/<button[^>]*class="primary"[^>]*>/)?.[0] ?? ''
+  assert.match(create, /disabled/)
+})

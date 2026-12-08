@@ -64,6 +64,12 @@ export const api = {
 
   health: () => request<{ ok: boolean; version: string; protocol: number }>('/api/health'),
 
+  /** 打开本机原生文件夹选择框；取消时 path 为 null */
+  pickDirectory: (initial?: string) => request<{ path: string | null }>('/api/pick-directory', {
+    method: 'POST',
+    body: JSON.stringify({ initial }),
+  }),
+
   /** 把会议结论排成一条能跑的流水线；服务端排不出来时抛错 */
   planMeeting: (meetingId: string) => request<MeetingFlowDraft>(
     `/api/meetings/${encodeURIComponent(meetingId)}/plan`,
