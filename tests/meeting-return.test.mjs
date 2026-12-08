@@ -50,7 +50,8 @@ test('完全访问：纪要写进工作区 docs/，返回相对路径', async ()
   try {
     const rel = await writeMinutes({
       meetingId: 'm2',
-      topic: '闲鱼雷达',
+      /* 议题里带冒号：文件名只取前半段，别把半句话写进路径 */
+      topic: '闲鱼雷达：要求随时搜索好物',
       kind: 'decision',
       round: 3,
       seats,

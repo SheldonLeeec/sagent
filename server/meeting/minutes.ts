@@ -67,9 +67,12 @@ export function renderMinutes(input: MinutesInput): string {
   ].join('\n')
 }
 
-/** 文件名里不能出现这些字符；议题只用来做后缀，截短到 16 字 */
+/**
+ * 议题只用来做文件名后缀：取第一个冒号之前的部分（「要不要拆包：因为…」只要前半），
+ * 去掉路径非法字符，截短到 16 字。
+ */
 function safeTopic(topic: string): string {
-  return topic
+  return (topic.split(/[：:]/)[0] ?? topic)
     .replace(/[\\/:*?"<>|\r\n]/g, ' ')
     .replace(/\s+/g, '')
     .slice(0, 16)
