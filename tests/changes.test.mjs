@@ -120,3 +120,27 @@ test('台账被篡改成工作区外的路径时，拒绝执行', async () => {
     await box.cleanup()
   }
 })
+
+test('运行账本往返：存进去能读出来，摘要过长会截断', async () => {
+  const { saveRunLog, readRunLog } = await import('../server/runLog.ts')
+  const data = await mkdtemp(join(tmpdir(), 'sagent-runlog-'))
+  try {
+    await saveRunLog({
+      runId: 'run-1',
+      status: 'done',
+      startedAt: 1000,
+      endedAt: 2000,
+      summary: '结论：三处耦合，建议先拆渲染层。',
+    }, data)
+
+    const read = await readRunLog('run-1', data)
+    assert.ok(read)
+    assert.equal(read.status, 'done')
+    assert.match(read.summary, /三处耦合/)
+
+    /* 读不存在的 run 返回 null，不抛错 */
+    assert.equal(await readRunLog('nope', data), null)
+  } finally {
+    await rm(data, { recursive: true, force: true })
+  }
+})

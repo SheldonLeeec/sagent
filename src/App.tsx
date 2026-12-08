@@ -74,6 +74,55 @@ export function App() {
   const [draft, setDraft] = useState('')
   const [settings, setSettings] = useState(false)
   const [spaces, setSpaces] = useState<Workspace[]>(() => reviveWorkspaces(boot.workspaces ?? workspaces))
+
+  /**
+   * 刷新后校准：reviveWorkspaces 先把「还在跑」的标成已停止（避免永久占着输入区），
+   * 但那是猜的。服务端有账本 —— 问一下它到底跑完没有，跑完了就把结论填回去。
+   */
+  useEffect(() => {
+    const pending = (boot.workspaces ?? workspaces)
+      .flatMap((space) => space.conversations)
+      .flatMap((chat) => chat.entries)
+      .filter((entry) => entry.running)
+      .map((entry) => entry.id)
+
+    if (!pending.length) return
+
+    void Promise.all(pending.map(async (runId) => {
+      try {
+        const response = await fetch(`/api/runs/${encodeURIComponent(runId)}`)
+        if (!response.ok) return null
+        const data = await response.json() as { run?: { status?: string; summary?: string } }
+        return data.run?.status ? { runId, run: data.run } : null
+      } catch {
+        return null
+      }
+    })).then((results) => {
+      const found = results.filter((item): item is { runId: string; run: { status?: string; summary?: string } } => Boolean(item))
+      if (!found.length) return
+
+      setSpaces((current) => current.map((space) => ({
+        ...space,
+        conversations: space.conversations.map((chat) => ({
+          ...chat,
+          entries: chat.entries.map((entry) => {
+            const hit = found.find((item) => item.runId === entry.id)
+            if (!hit) return entry
+            const status = hit.run.status
+            return {
+              ...entry,
+              running: false,
+              stopped: status !== 'done',
+              failed: status === 'failed',
+              text: hit.run.summary || entry.text,
+            }
+          }),
+        })),
+      })))
+    })
+    /* 只在首屏跑一次：boot 是初始快照，不需要跟着 state 变 */
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   /* 窄窗口里侧栏是抽屉，默认收起；宽屏才默认展开，免得一进来就盖住画布 */
   const [inspector, setInspector] = useState(() => window.innerWidth > 1180)
   const [roleList, setRoleList] = useState<Role[]>(() => boot.roles ?? seedRoles)

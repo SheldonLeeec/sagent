@@ -21,6 +21,7 @@ import { executeRun } from './execute.ts'
 import { localMemory } from './memory.ts'
 import { readImage } from './images.ts'
 import { listChanges, undoChanges } from './changes.ts'
+import { pruneRunLogs, readRunLog, saveRunLog } from './runLog.ts'
 import { localCheckpoints } from './checkpoint.ts'
 import type { MemoryKind } from '../shared/protocol.ts'
 import { createMeetingRegistry, driveMeeting } from './meeting/index.ts'
@@ -144,7 +145,22 @@ const server = createServer((req, res) => {
   })
 })
 
-const registry = createRunRegistry()
+/**
+ * 终态落盘：刷新页面或重启服务后，前端先来这里确认那个 run 到底怎么样了，
+ * 而不是靠「本地还在 running 就当已停止」猜。
+ */
+const registry = createRunRegistry({
+  onFinish: ({ runId, status, startedAt, endedAt, outcome }) => {
+    const summary = outcome.type === 'success'
+      ? outcome.result.summary
+      : outcome.type === 'failed'
+        ? `失败：${outcome.message}`
+        : outcome.type === 'cancelled'
+          ? `已停止${outcome.reason ? `：${outcome.reason}` : ''}`
+          : '等待你回答'
+    void saveRunLog({ runId, status, startedAt, endedAt, summary }).then(() => pruneRunLogs())
+  },
+})
 const meetings = createMeetingRegistry()
 
 async function handle(req: IncomingMessage, res: ServerResponse) {
@@ -185,6 +201,24 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       'cache-control': 'public, max-age=31536000, immutable',
     })
     res.end(found.buffer)
+    return
+  }
+
+  /* 运行账本：内存里没有时，回落到磁盘（刷新、重启后的校准） */
+  const runLogMatch = /^\/api\/runs\/([\w.-]+)$/.exec(path)
+  if (runLogMatch && method === 'GET') {
+    const runId = decodeURIComponent(runLogMatch[1])
+    const live = registry.snapshot(runId)
+    if (live) {
+      send(res, 200, { run: live, source: 'live' } as unknown as Json)
+      return
+    }
+    const saved = await readRunLog(runId)
+    if (!saved) {
+      fail(res, 404, '这个运行没有记录')
+      return
+    }
+    send(res, 200, { run: saved, source: 'disk' } as unknown as Json)
     return
   }
 

@@ -41,7 +41,19 @@ type Run = {
 
 const MAX_EVENTS = 2000
 
-export function createRunRegistry() {
+export type FinishHook = (info: {
+  runId: string
+  status: RunStatus
+  startedAt: number
+  endedAt: number
+  outcome: RunOutcome
+}) => void
+
+/**
+ * @param options.onFinish 终态回调。服务端用它把结果落盘（刷新/重启后能查），
+ *   测试不传就什么都不做。
+ */
+export function createRunRegistry(options: { onFinish?: FinishHook } = {}) {
   const runs = new Map<string, Run>()
 
   const get = (id: string): Run | undefined => runs.get(id)
@@ -94,6 +106,19 @@ export function createRunRegistry() {
     run.events.push({ seq: run.lastSeq, frame })
     run.subscribers.forEach((send) => send(frame))
     run.subscribers.clear()
+
+    /* 落盘放在广播之后：先让界面拿到终态，再写文件 */
+    try {
+      options.onFinish?.({
+        runId: id,
+        status: run.status,
+        startedAt: run.startedAt,
+        endedAt: run.endedAt ?? Date.now(),
+        outcome,
+      })
+    } catch {
+      /* 回调失败不影响终态 */
+    }
   }
 
   const fail = (id: string, code: 'auth' | 'rate_limit' | 'context_overflow' | 'timeout' | 'upstream' | 'cancelled' | 'internal', message: string) => {
