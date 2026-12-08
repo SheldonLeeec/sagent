@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { parseBlocks } from '../src/markdown.ts'
+import { parseBlocks, sizeOf, trimOpenImage } from '../src/markdown.ts'
 
 test('表格：表头 + 分隔行 + 数据行', () => {
   const blocks = parseBlocks([
@@ -128,4 +128,26 @@ test('围栏写在句子末尾：…结果如下。:::product 要拆成段落 + 
   assert.ok(!blocks[0].text.includes(':::'), '段落里不该留指令')
   assert.equal(blocks[1].kind, 'component')
   assert.equal(blocks[1].name, 'product')
+})
+
+test('流式中未闭合的图片语法不露出来，闭合后才显示', () => {
+  /* 生成到一半：只写出了一半地址 */
+  assert.equal(trimOpenImage('前一句 ![图注](/api/file/aaaa'), '前一句 ')
+  /* 已经闭合：原样保留 */
+  const done = '前一句 ![图注](/api/file/' + 'a'.repeat(20) + ')'
+  assert.equal(trimOpenImage(done), done)
+  /* 前面有完整的、后面是半截：只剪后半截 */
+  const mixed = `![甲](/api/file/${'b'.repeat(20)}) ![乙](/api/file/cc`
+  assert.equal(trimOpenImage(mixed), `![甲](/api/file/${'b'.repeat(20)}) `)
+  /* 没有图片语法就原样返回 */
+  assert.equal(trimOpenImage('普通一句话'), '普通一句话')
+})
+
+test('从图注里取尺寸：只认「数字×数字」这种明确写法', () => {
+  assert.deepEqual(sizeOf('上羚羊谷（来源：photo.tuchong.com） · 1024×684'), { width: 1024, height: 684 })
+  /* 全角 ×、小写 x、空格都认 */
+  assert.deepEqual(sizeOf('x 800 x 600'), { width: 800, height: 600 })
+  /* 没有尺寸就别瞎猜，否则占位比例是错的，比不占位更难看 */
+  assert.equal(sizeOf('一张没有尺寸的图'), null)
+  assert.equal(sizeOf('价格 2025 元'), null)
 })

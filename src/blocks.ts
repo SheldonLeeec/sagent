@@ -179,9 +179,18 @@ export function parseGallery(body: string): { title: string; items: GalleryItem[
 
     const row = line.replace(/^[-*+]\s+/, '')
     if (!row.includes('|')) continue
-    const [label, caption, src] = row.split('|').map((cell) => cell.trim())
-    if (!src || !/^\/api\/file\/[a-f0-9]{20}$/.test(src)) continue
-    items.push({ label: label || undefined, caption: caption || label || '图片', src })
+    const [label, caption, rawSrc] = row.split('|').map((cell) => cell.trim())
+    if (!rawSrc) continue
+
+    /* 第三列可能是裸地址，也可能是完整的 markdown 图片（模型两种都写过）。
+       后者要把地址取出来，别因为多了一层 ![alt](…) 就把整行判成非法 */
+    const wrapped = /^!\[([^\]]*)\]\(([^)]+)\)$/.exec(rawSrc)
+    const src = wrapped ? wrapped[2].trim() : rawSrc
+    if (!/^\/api\/file\/[a-f0-9]{20}$/.test(src)) continue
+
+    /* 说明为空时用图片 alt 顶上（alt 里通常有来源与尺寸） */
+    const alt = wrapped ? wrapped[1].trim() : ''
+    items.push({ label: label || undefined, caption: caption || alt || label || '图片', src })
   }
 
   return { title, items: items.slice(0, 6) }

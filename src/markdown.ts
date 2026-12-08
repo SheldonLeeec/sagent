@@ -217,3 +217,34 @@ export function parseBlocks(text: string): Block[] {
 
   return blocks
 }
+
+/**
+ * 从 alt 里读出尺寸占位。
+ *
+ * 图注格式是「标题（来源：x） · 1024×684」，那个尺寸不只是给人看的：
+ * 写进 <img width height> 后，浏览器在图片到达之前就能按比例留出空间，
+ * 否则每张图加载完都会把下面的正文往下推一次（图组四张就跳四次）。
+ */
+export function sizeOf(alt: string): { width: number; height: number } | null {
+  const hit = /(\d{2,5})\s*[×x]\s*(\d{2,5})/.exec(alt)
+  if (!hit) return null
+  const width = Number(hit[1])
+  const height = Number(hit[2])
+  if (!width || !height) return null
+  return { width, height }
+}
+
+/**
+ * 流式输出时把「还没写完的图片语法」剪掉。
+ *
+ * 生成过程中 `![图注](/api/file/ab` 会出现几百毫秒，直接渲染就是正文里
+ * 闪一串原始 markdown。等右括号到了才让它出现，肉眼看是「图突然长出来」，
+ * 比先闪一下语法要好。
+ */
+export function trimOpenImage(text: string): string {
+  const start = text.lastIndexOf('![')
+  if (start < 0) return text
+  const tail = text.slice(start)
+  return tail.includes(')') ? text : text.slice(0, start)
+}
+

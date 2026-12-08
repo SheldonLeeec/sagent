@@ -156,3 +156,22 @@ test('parseProduct：图字段写成完整 markdown 图片也要认', () => {
   assert.ok(card)
   assert.equal(card.image, '/api/file/' + id)
 })
+
+test('parseGallery：第三列写成完整 markdown 图片也要认', () => {
+  const id = 'f'.repeat(20)
+  const g = parseGallery([
+    '两组对比',
+    `- 20mm | 广阔 | ![广阔（来源：a.com） · 1024×684](/api/file/${id})`,
+  ].join('\n'))
+  assert.equal(g.items.length, 1)
+  assert.equal(g.items[0].label, '20mm')
+  assert.equal(g.items[0].caption, '广阔')
+  assert.equal(g.items[0].src, `/api/file/${id}`)
+})
+
+test('parseGallery：说明为空时用图片 alt 顶上', () => {
+  const id = 'e'.repeat(20)
+  const g = parseGallery(`- 200mm |  | ![200mm 压得很紧（来源：b.com） · 800×600](/api/file/${id})`)
+  assert.equal(g.items.length, 1)
+  assert.match(g.items[0].caption, /200mm 压得很紧/)
+})

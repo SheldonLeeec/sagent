@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { CSSProperties } from 'react'
 import hljs from 'highlight.js/lib/core'
 import bash from 'highlight.js/lib/languages/bash'
@@ -10,7 +10,7 @@ import typescript from 'highlight.js/lib/languages/typescript'
 import xml from 'highlight.js/lib/languages/xml'
 import katex from 'katex'
 import 'katex/dist/katex.min.css'
-import { parseBlocks } from './markdown'
+import { parseBlocks, sizeOf, trimOpenImage } from './markdown'
 import type { Block } from './markdown'
 import { parseCallout, parseCompare, parseGallery, parseMetrics, parseProduct, parseSteps, parseTimeline } from './blocks'
 import { Sandbox } from './Sandbox'
@@ -68,10 +68,57 @@ function Link({ href, text }: { href: string; text: string }) {
   )
 }
 
-function Image({ src, alt, label }: { src: string; alt: string; label?: string }) {
+/**
+ * 图组的翻页灯箱。
+ *
+ * 散图点开放大就够了；图组是要「比」的 —— 看完第 1 张要能直接切到第 2 张，
+ * 关掉再点一次很打断比较的动作。左右键与 Esc 也一起接上。
+ */
+function GalleryLightbox({ items, index, onIndex, onClose }: {
+  items: { src: string; caption: string; label?: string }[]
+  index: number
+  onIndex: (next: number) => void
+  onClose: () => void
+}) {
+  const step = (delta: number) => onIndex((index + delta + items.length) % items.length)
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose()
+      else if (event.key === 'ArrowLeft') step(-1)
+      else if (event.key === 'ArrowRight') step(1)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  })
+
+  const item = items[index]
+  if (!item) return null
+
+  return (
+    <div className="md-lightbox" role="dialog" aria-modal="true" onClick={onClose}>
+      {items.length > 1 && (
+        <button className="md-lightbox-nav prev" type="button" aria-label="上一张"
+          onClick={(event) => { event.stopPropagation(); step(-1) }}>‹</button>
+      )}
+      <img src={item.src} alt={item.caption} onClick={(event) => event.stopPropagation()} />
+      {items.length > 1 && (
+        <button className="md-lightbox-nav next" type="button" aria-label="下一张"
+          onClick={(event) => { event.stopPropagation(); step(1) }}>›</button>
+      )}
+      <span className="md-lightbox-hint">
+        {item.label ? `${item.label} · ` : ''}{item.caption}
+        {items.length > 1 ? ` · ${index + 1}/${items.length} · ← → 切换` : ''}
+      </span>
+    </div>
+  )
+}
+
+function Image({ src, alt, label, onOpen }: { src: string; alt: string; label?: string; onOpen?: () => void }) {
   const [open, setOpen] = useState(false)
   const [failed, setFailed] = useState(false)
   const kind = imageKind(src)
+  const size = sizeOf(alt)
 
   /* 外链默认不加载：浏览器直连会把 IP 与阅读行为交出去。
      要显示外图，让 agent 用 fetch_image 下载后给 /api/file/<id> */
@@ -86,8 +133,19 @@ function Image({ src, alt, label }: { src: string; alt: string; label?: string }
 
   return (
     <figure className="md-figure">
-      <button className="md-figure-btn" onClick={() => setOpen(true)} type="button" aria-label={alt || '放大图片'}>
-        <img className="md-img" src={src} alt={alt} loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(true)} />
+      <button className="md-figure-btn" onClick={() => (onOpen ? onOpen() : setOpen(true))} type="button" aria-label={alt || '放大图片'}>
+        <img
+          className="md-img"
+          src={src}
+          alt={alt}
+          /* 有尺寸就写死比例：加载前先占位，别把正文推来推去 */
+          width={size?.width}
+          height={size?.height}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onError={() => setFailed(true)}
+        />
       </button>
       {(alt || label) && (
         <figcaption className="md-figure-cap">
@@ -106,7 +164,8 @@ function Image({ src, alt, label }: { src: string; alt: string; label?: string }
 }
 
 function inline(text: string) {
-  const parts = text.split(/(\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`|!\[[^\]]*\]\([^)]+\)|\[[^\]]+\]\([^)]+\)|\$[^$\n]+\$)/g)
+  const safe = trimOpenImage(text)
+  const parts = safe.split(/(\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`|!\[[^\]]*\]\([^)]+\)|\[[^\]]+\]\([^)]+\)|\$[^$\n]+\$)/g)
   return parts.map((part, index) => {
     if (!part) return null
     if (part.startsWith('**') && part.endsWith('**')) return <strong key={index}>{part.slice(2, -2)}</strong>
@@ -168,6 +227,32 @@ function CodeBlock({ lang, text }: { lang: string; text: string }) {
 
 
 /** 围栏组件的渲染。每个组件只认一种结构，读不出来就退回原文，不硬套。 */
+/**
+ * 图组。单独一个组件是因为要持有「当前放大到第几张」的 state ——
+ * Component 在 hooks 之前就有 early return（未闭合骨架），state 放不进去。
+ */
+function GalleryBlock({ data }: { data: ReturnType<typeof parseGallery> }) {
+  const [lightbox, setLightbox] = useState<number | null>(null)
+  return (
+    <div className="cb cb-gallery">
+      {data.title && <div className="cb-gallery-title">{inline(data.title)}</div>}
+      <div className={`cb-gallery-grid${data.items.length === 3 ? ' three' : ''}`}>
+        {data.items.map((item, i) => (
+          <Image key={i} src={item.src} alt={item.caption} label={item.label} onOpen={() => setLightbox(i)} />
+        ))}
+      </div>
+      {lightbox !== null && (
+        <GalleryLightbox
+          items={data.items}
+          index={Math.min(lightbox, data.items.length - 1)}
+          onIndex={setLightbox}
+          onClose={() => setLightbox(null)}
+        />
+      )}
+    </div>
+  )
+}
+
 function Component({ name, body, closed }: { name: string; body: string; closed: boolean }) {
   /* 流式未闭合：先画骨架，等收尾再填内容 —— 避免整块突然蹦出来 */
   if (!closed) {
@@ -253,16 +338,7 @@ function Component({ name, body, closed }: { name: string; body: string; closed:
     /* 没有一张合法图就什么都不画：body 里往往是模型「这节没图可配」的说明，
        把它当代码块摊开比不显示更难看 */
     if (!data.items.length) return null
-    return (
-      <div className="cb cb-gallery">
-        {data.title && <div className="cb-gallery-title">{inline(data.title)}</div>}
-        <div className={`cb-gallery-grid${data.items.length === 3 ? ' three' : ''}`}>
-          {data.items.map((item, i) => (
-            <Image key={i} src={item.src} alt={item.caption} label={item.label} />
-          ))}
-        </div>
-      </div>
-    )
+    return <GalleryBlock data={data} />
   }
 
   if (name === 'product') {
