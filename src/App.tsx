@@ -917,6 +917,7 @@ export function App() {
               {mode === 'flow' && (
                 <FlowView state={flow} onChange={updateFlow} roles={roleList}
                   canUndo={canUndo()} onUndo={undoFlow}
+                  readOnly={!workspace.fullAccess}
                   onOpenLibrary={() => setInspector(true)}
                   onRun={() => startWorkflow(draft || '按画布结构执行')}
                   onStop={stopWorkflow}

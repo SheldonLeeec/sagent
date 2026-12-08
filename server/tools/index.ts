@@ -324,7 +324,9 @@ export const builtinTools: Tool[] = [
 
   {
     name: 'run_command',
-    description: '在工作区里执行 shell 命令（需要完全访问权限）。返回 stdout/stderr，最多 20KB。',
+    description: process.platform === 'win32'
+      ? '在工作区里执行命令，Windows 走 cmd.exe（需要完全访问权限）。用 dir / type / findstr，不要用 ls / head / grep / $?。返回 stdout/stderr，最多 20KB。'
+      : '在工作区里执行 shell 命令（bash，需要完全访问权限）。返回 stdout/stderr，最多 20KB。',
     parameters: {
       type: 'object',
       properties: {
@@ -415,9 +417,17 @@ export const builtinTools: Tool[] = [
             const trimmed = output.length > 20_000 ? `${output.slice(0, 20_000)}\n…（已截断）` : output
             /* 有副作用的命令要留一句提醒，模型和用户都该知道刚才动了什么 */
             const note = risk.level === 'caution' ? `\n（有副作用：${risk.hits.join('、')}）` : ''
+            /* 模型最容易犯的错：在 cmd 里写 bash 语法。它看到「不是内部或外部命令」
+               往往会换一条同样错的写法，直接把正确写法告诉它 */
+            const posixHint = isWindows
+              && /不是内部或外部命令|is not recognized as an internal/i.test(trimmed)
+              && /(^|[\s;&|])(ls|head|tail|cat|grep|sed|awk|which|export|test)\b/.test(command)
+              ? '\n提示：当前是 Windows cmd.exe，不是 bash —— 用 dir / type / findstr，不要用 ls / head / grep / $?。'
+              : ''
+
             resolvePromise({
               ok: code === 0,
-              content: `exit ${code}${note}\n${trimmed || '(无输出)'}`,
+              content: `exit ${code}${note}${posixHint}\n${trimmed || '(无输出)'}`,
               summary: `${basename(command.split(' ')[0])} → exit ${code}`,
             })
           })

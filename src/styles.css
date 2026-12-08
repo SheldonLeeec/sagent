@@ -2318,3 +2318,10 @@ label { display: grid; gap: 5px; color: var(--text); font-size: 12px; }
 /* 查证状态：让「凭记忆说」和「查过再说」在会上一眼能分 */
 .mline-tag.verified { border-color: var(--ok, #3f9a6a); color: var(--ok, #3f9a6a); }
 .mline-tag.unverified { border-style: dashed; }
+
+/* 只读工作区的提醒：别等跑完才发现节点写不了文件 */
+.flow-warn {
+  padding: 3px 8px; border-radius: 6px;
+  border: 1px dashed var(--danger); color: var(--danger);
+  font-size: 10.5px; white-space: nowrap;
+}

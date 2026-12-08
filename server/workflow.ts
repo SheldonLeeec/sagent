@@ -485,7 +485,7 @@ async function runNode(
   const role = block.roleId ? ctx.roles.get(block.roleId) : undefined
   /* 节点能用工具时，提示词里要说明白 —— 否则它不知道可以自己去看 */
   const toolEnabled = block.kind === 'agent' || block.kind === 'review'
-  const messages: ChatMessage[] = buildNodeMessages(ctx.request, block, role, upstream, retryNote, rework, toolEnabled)
+  const messages: ChatMessage[] = buildNodeMessages(ctx.request, block, role, upstream, retryNote, rework, toolEnabled, ctx.request.fullAccess)
 
   try {
     const allowed = toolEnabled
@@ -529,6 +529,7 @@ async function runNode(
         text: summaryText,
         /* 把工具记录交给验收员：它才能发现「说测试通过、实际退出码 1」 */
         evidence: toolRuns,
+        fullAccess: ctx.request.fullAccess,
       },
       ctx.signal,
     )
@@ -627,7 +628,7 @@ function rejectNode(
   }
 }
 
-function buildNodeMessages(
+export function buildNodeMessages(
   request: WorkflowRequest,
   block: { id: string; kind: string; label: string },
   role: WorkflowSeat | undefined,
@@ -637,15 +638,20 @@ function buildNodeMessages(
   rework?: string,
   /* 这个节点能不能调用工具：能的话要告诉它「可以自己去看」 */
   withTools?: boolean,
+  /* 只读还是完全访问：节点得知道自己能不能写，否则会交一份「假装已写入」的代码 */
+  fullAccess?: boolean,
 ): { role: 'system' | 'user'; content: string }[] {
   const isInput = block.kind === 'input'
   const isOutput = block.kind === 'output'
+  const writable = Boolean(fullAccess)
 
   const system = [
     nodeIdentity(block.label),
     role ? `你的职责：${role.brief ?? role.name}` : '',
     '',
     `整个工作流的目标：${request.goal}`,
+    '',
+    `权限：${writable ? '完全访问（可以写文件、执行命令）' : '只读（不能写文件、不能执行命令）'}`,
     '',
     '要求：',
     '- 只做这一步，不要替下游做决定，也不要复述上游说过的话',
@@ -654,6 +660,9 @@ function buildNodeMessages(
     isOutput ? '- 这是最后一步：把前面所有产出收敛成最终交付，不要再提出新问题' : '',
     isInput ? '- 这是第一步：把目标拆成这一层要处理的要点，不要展开细节' : '',
     withTools ? '- 你可以用工具查证：读文件、搜代码、看目录。**先看清事实再写结论**，不要凭上游的描述猜文件内容。' : '',
+    !writable ? '- 只读模式下不要声称「已写入 / 已运行 / 测试通过」—— 你做不到，写了就是编造。' : '',
+    !writable ? '- 交付写方案、设计或审查意见，需要落地的部分标明「需要完全访问才能执行」，不要贴一整份假装已保存的代码。' : '',
+    withTools && writable ? '- 命令环境是 Windows cmd.exe：用 dir / type / findstr / del；不要用 ls / head / grep / $?。' : '',
     withTools ? '- 工具调用要克制：读你真正需要的几个文件就够，不要为了「看得全」把整个仓库翻一遍。' : '',
   ].filter(Boolean).join('\n')
 

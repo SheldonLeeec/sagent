@@ -277,3 +277,22 @@ test('会议记录：查过的标「已查证」，没查的标「未查证」',
   assert.match(out, /已查证 1/)
   assert.match(out, /未查证/)
 })
+
+test('画布：只读工作区在工具栏给出提醒', async () => {
+  const { FlowView } = await server.ssrLoadModule('/src/FlowView.tsx')
+  const state = {
+    blocks: [{ id: 'b1', kind: 'agent', roleId: 'implementer', label: '实现', x: 80, y: 160 }],
+    edges: [], zoom: 1, panX: 0, panY: 0, running: false,
+    activeIds: [], doneIds: [], startId: 'b1', log: [], progress: '', outputs: {},
+  }
+  const base = {
+    state, onChange() {}, roles: [], canUndo: false,
+    onUndo() {}, onOpenLibrary() {}, onRun() {}, onStop() {},
+  }
+
+  const blocked = renderToStaticMarkup(React.createElement(FlowView, { ...base, readOnly: true }))
+  assert.match(blocked, /只读工作区 · 节点不能写文件/)
+
+  const writable = renderToStaticMarkup(React.createElement(FlowView, { ...base, readOnly: false }))
+  assert.doesNotMatch(writable, /只读工作区/)
+})

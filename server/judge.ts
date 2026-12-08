@@ -50,6 +50,8 @@ export function buildJudgeMessages(input: {
    * 说测试通过但退出码是 1，这里能一眼看出来。
    */
   evidence?: { name: string; ok: boolean; summary: string }[]
+  /** 这次执行有没有写权限：只读时不能拿「没写文件」当拒收理由，但拿「已写入」当证据就是编造 */
+  fullAccess?: boolean
 }): { role: 'system' | 'user'; content: string }[] {
   const clipped = input.text.length > 6000 ? `${input.text.slice(0, 6000)}\n…（后有截断）` : input.text
 
@@ -63,6 +65,14 @@ export function buildJudgeMessages(input: {
         `- ${criteriaFor(input.kind)}`,
         '- 有具体依据才判通过；只有结论、没有依据的，判拒收',
         '',
+        ...(input.fullAccess === false
+          ? [
+            '- 本次是**只读执行**：节点没有写文件、执行命令的权限。交付可以是方案、设计、审查意见，',
+            '  **不要因为它「没有写文件」而拒收** —— 那是权限决定的，不是它偷懒。',
+            '- 但只读模式下声称「已写入 / 已运行 / 测试通过」= 编造，直接拒收并指出矛盾。',
+            '',
+          ]
+          : []),
         ...(input.evidence?.length
           ? [
             '- 下面会给出这个节点执行期间的工具调用记录，**它是事实来源**；',
@@ -152,7 +162,7 @@ export async function judgeDelivery(
   provider: ProviderRecord,
   apiKey: string,
   model: string,
-  input: { label: string; kind: string; goal: string; text: string; evidence?: { name: string; ok: boolean; summary: string }[] },
+  input: { label: string; kind: string; goal: string; text: string; evidence?: { name: string; ok: boolean; summary: string }[]; fullAccess?: boolean },
   signal: AbortSignal,
 ): Promise<JudgeResult> {
   let raw = ''

@@ -238,6 +238,9 @@ export function buildSystemPrompt(input: {
       : `本次任务以角色「${input.roleId}」的身份执行。`,
     `现在：${nowText()}（GMT+8）。涉及「今天/本周/最近」时以这个为准，不要跑命令去查，也不要猜。`,
     `工作区：${input.workspaceDir}`,
+    process.platform === 'win32'
+      ? '命令环境：Windows cmd.exe —— 用 dir / type / findstr；不要用 ls / head / grep / $?（实测这些会直接报「不是内部或外部命令」）。'
+      : '命令环境：bash。',
     input.fullAccess
       ? '权限：完全访问（可以写文件、建目录、执行命令）。'
       : '权限：只读（不能写文件、建目录或执行命令；需要时请让用户在输入区开启「完全访问」）。',

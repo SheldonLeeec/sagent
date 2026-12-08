@@ -136,7 +136,7 @@ function FlowLogRow({ entry }: { entry: FlowLogEntry }) {
   )
 }
 
-export function FlowView({ state, onChange, roles, canUndo, onUndo, onOpenLibrary, onRun, onStop, resume, onResume }: {
+export function FlowView({ state, onChange, roles, canUndo, onUndo, onOpenLibrary, onRun, onStop, resume, onResume, readOnly }: {
   state: FlowState
   onChange: (next: FlowState | ((current: FlowState) => FlowState)) => void
   roles: Role[]
@@ -150,6 +150,8 @@ export function FlowView({ state, onChange, roles, canUndo, onUndo, onOpenLibrar
   /** 上次跑挂了但还有检查点：已完成节点数与续跑入口 */
   resume?: { id: string; done: number } | null
   onResume?: () => void
+  /** 工作区只读：节点能读不能写，交付只会是方案 —— 得提前说清，别等跑完才发现 */
+  readOnly?: boolean
 }) {
   const canvas = useRef<HTMLDivElement>(null)
   const [pending, setPending] = useState<string | null>(null)
@@ -363,6 +365,11 @@ export function FlowView({ state, onChange, roles, canUndo, onUndo, onOpenLibrar
           )}
         <button onClick={onUndo} disabled={!canUndo || state.running} title="撤销上一步（Ctrl/Cmd + Z）">撤销</button>
         <span className="flow-count">{state.blocks.length} 个积木 · {state.edges.length} 条连线</span>
+        {readOnly && (
+          <span className="flow-warn" title="工作区是只读的：节点不能写文件、不能跑命令，交付只会是方案">
+            只读工作区 · 节点不能写文件
+          </span>
+        )}
         <div className="flow-zoom">
           <button className="icon-btn" onClick={() => onChange((item) => ({ ...item, zoom: Math.max(0.15, Number((item.zoom - 0.1).toFixed(2))) }))} title="缩小">−</button>
           <button className="flow-zoom-value" title="复位视图"
