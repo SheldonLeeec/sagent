@@ -29,7 +29,8 @@ const CASES = [
   },
   {
     name: '写文件',
-    goal: '在工作区建 notes/today.md，里面写三行今天的待办事项，用中文。',
+    /* 写到 .data/ 下面：那里已在 .gitignore 里，跑测试不会污染工作区 */
+    goal: '在工作区建 .data/journey/today.md，里面写三行今天的待办事项，用中文。',
     fullAccess: true,
     expect: { tools: ['write_file'] },
   },
