@@ -78,6 +78,36 @@ Windows 上大小写与分隔符归一后再比较。写入类工具在未授权
 **权限模型**：复用界面上已有的「完全访问」开关（`workspace.fullAccess`），
 由客户端随请求带给服务端。以后上线上服务时，这个开关要换成服务端签发的权限票据。
 
+### 命令预检（2026-12-08）
+
+`run_command` 在执行前会过一遍 `assessCommand`（`server/sandbox.ts`），分三档：
+
+| 档位 | 处理 | 例子 |
+| --- | --- | --- |
+| danger | **直接拒绝**，给替代做法 | `rm -rf /`、`format c:`、`dd of=/dev/sda`、`curl … \| sh`、`powershell -enc`、`sudo`、写 `/etc/` |
+| caution | 放行，但结果里标一句「有副作用」，并记审计 | `npm install`、`curl`、`git push --force`、`git reset --hard`、`rm` |
+| safe | 正常执行 | `npm test`、`git status`、`ls`、`grep` |
+
+规则故意写得窄：只匹配「明确要命」的形态。`rm -rf ./dist` 是 caution 不是 danger ——
+把正常清理也拦掉，工具就没人用了。
+
+**子进程环境**用白名单（`sandboxEnv`），不继承 `process.env`。原因很实在：那里面有模型密钥，
+一条 `printenv` 就抄走了，配合出网就送出去了。
+
+超时与取消会调 `killTree` 杀**进程树**：只杀 shell 的话，它起的子进程会变孤儿继续跑。
+
+每条命令（含被拦下的）写一行到 `.data/audit/commands.jsonl`，只记规则名和前 200 字命令，
+不记输出 —— 审计本身不该成为新的泄露面。
+
+**这一层挡不住什么**，要说清楚：
+
+- **编码绕过**：`echo cm0gLXJmIC8= | base64 -d | sh` 这类拼装不匹配规则，会放行；
+- **脚本内部行为**：`npm run build` 里如果有个脚本在删东西，预检看不到；
+- **网络出口**：能 `curl` 就能传数据出去，这层只管「明显危险」，不管「数据外流」。
+
+所以它是「防手滑和防模型犯浑」，**不是系统级隔离**。真正的边界要靠容器或 WSL 命名空间
+（P0-4.1 的后半段），规则只负责决定「什么时候该问人」。
+
 ## 2. MCP：生态工具即插即用
 
 MCP（Model Context Protocol）是工具接入的事实标准。官方参考实现可以直接 `npx` 起：

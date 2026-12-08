@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process'
 import { openSecure, readAll } from '../egress.ts'
 import { globToRegExp, PathDenied, realPathInRoot, relPath, resolveInRoot, walk } from './paths.ts'
 import { captionOf, fetchAndSaveImage, pruneImages } from '../images.ts'
+import { appendAudit, assessCommand, killTree, sandboxEnv } from '../sandbox.ts'
 import { searchImages } from '../imageSearch.ts'
 
 /**
@@ -298,6 +299,20 @@ export const builtinTools: Tool[] = [
         const isWindows = process.platform === 'win32'
         const cwd = resolve(ctx.workspaceDir)
 
+        /* 执行前先看一眼：会毁系统或整个仓库的命令不进去 */
+        const risk = assessCommand(command)
+        if (risk.level === 'danger') {
+          void appendAudit({ at: Date.now(), command, level: risk.level, hits: risk.hits, blocked: true })
+          return {
+            ok: false,
+            content: [
+              `这条命令被拦下了：${risk.hits.join('、')}。`,
+              risk.advice ? `更好的做法：${risk.advice}。` : '',
+              '这类操作不会自动执行。如果确实要做，请你自己在终端里跑，或者在对话里说明理由、改用工作区内的具体路径。',
+            ].filter(Boolean).join('\n'),
+          }
+        }
+
         /* 工作区目录可能还不存在（新建工作区后第一件事就是跑命令）。
            spawn 的 cwd 不存在时只会给一句 "spawn cmd ENOENT"，
            模型与用户都读不出「其实是目录没建」，所以先建好。 */
@@ -307,6 +322,10 @@ export const builtinTools: Tool[] = [
           const child = spawn(isWindows ? 'cmd' : 'bash', isWindows ? ['/c', command] : ['-lc', command], {
             cwd,
             windowsHide: true,
+            /* 不继承全量环境：那里面有模型密钥，一条 env 就抄走了 */
+            env: sandboxEnv(),
+            /* POSIX 上开新进程组，超时才能按组杀干净 */
+            detached: !isWindows,
           })
 
           let output = ''
@@ -316,8 +335,9 @@ export const builtinTools: Tool[] = [
           child.stdout.on('data', push)
           child.stderr.on('data', push)
 
-          const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs)
-          const onAbort = () => child.kill('SIGKILL')
+          /* 杀进程树：只杀 shell 的话，它起的子进程会变孤儿继续跑 */
+          const timer = setTimeout(() => { killTree(child.pid); child.kill('SIGKILL') }, timeoutMs)
+          const onAbort = () => { killTree(child.pid); child.kill('SIGKILL') }
           ctx.signal.addEventListener('abort', onAbort, { once: true })
 
           child.on('error', (error) => {
@@ -334,10 +354,13 @@ export const builtinTools: Tool[] = [
           child.on('close', (code) => {
             clearTimeout(timer)
             ctx.signal.removeEventListener('abort', onAbort)
+            void appendAudit({ at: Date.now(), command, level: risk.level, hits: risk.hits, exit: code })
             const trimmed = output.length > 20_000 ? `${output.slice(0, 20_000)}\n…（已截断）` : output
+            /* 有副作用的命令要留一句提醒，模型和用户都该知道刚才动了什么 */
+            const note = risk.level === 'caution' ? `\n（有副作用：${risk.hits.join('、')}）` : ''
             resolvePromise({
               ok: code === 0,
-              content: `exit ${code}\n${trimmed || '(无输出)'}`,
+              content: `exit ${code}${note}\n${trimmed || '(无输出)'}`,
               summary: `${basename(command.split(' ')[0])} → exit ${code}`,
             })
           })
