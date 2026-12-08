@@ -253,6 +253,25 @@ function GalleryBlock({ data }: { data: ReturnType<typeof parseGallery> }) {
   )
 }
 
+/**
+ * 组件认不出来时的降级：把 body 当普通正文渲染。
+ *
+ * 原来的做法是 `return null` —— 整块消失。可 body 里往往就有用户要的东西
+ * （比如产品卡里的那张图），一并吞掉的结果是：模型明明贴了图，
+ * 用户却只看到「就是这张」四个字，然后反复要求「贴出来」。
+ *
+ * 宁可样子难看，也不要让内容凭空消失。
+ */
+function ComponentFallback({ body }: { body: string }) {
+  const lines = body.split('\n').map((line) => line.trimEnd()).filter((line) => line.trim())
+  if (!lines.length) return null
+  return (
+    <div className="cb cb-fallback">
+      {lines.map((line, index) => <div key={index}>{inline(line)}</div>)}
+    </div>
+  )
+}
+
 function Component({ name, body, closed }: { name: string; body: string; closed: boolean }) {
   /* 流式未闭合：先画骨架，等收尾再填内容 —— 避免整块突然蹦出来 */
   if (!closed) {
@@ -335,15 +354,17 @@ function Component({ name, body, closed }: { name: string; body: string; closed:
 
   if (name === 'gallery') {
     const data = parseGallery(body)
-    /* 没有一张合法图就什么都不画：body 里往往是模型「这节没图可配」的说明，
-       把它当代码块摊开比不显示更难看 */
-    if (!data.items.length) return null
+    /* 解析不出图组就当普通正文渲染：body 里只要有图片语法，用户就还能看到图。
+       （只有整段是「这节没图可配」这种说明时才什么都不画） */
+    if (!data.items.length) return /!\[[^\]]*\]\(/.test(body) ? <ComponentFallback body={body} /> : null
     return <GalleryBlock data={data} />
   }
 
   if (name === 'product') {
     const card = parseProduct(body)
-    if (!card) return null
+    /* 卡片字段不全（比如模型把名称写在围栏行上、body 里只剩图）时，
+       降级成普通正文 —— 至少让那张图显示出来 */
+    if (!card) return <ComponentFallback body={body} />
     return (
       <div className="cb cb-product">
         {card.image && (

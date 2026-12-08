@@ -254,5 +254,15 @@ export function parseProduct(body: string): ProductCard | null {
     }
   }
 
+  /* 没有「名称:」字段时，用第一行不是键值对的话当名称。
+     实测模型会把标题直接写在围栏那一行（`:::product 马头星云 Barnard 33`），
+     body 里只剩「图: …」—— 那时如果返回 null，整块连同图片一起消失，
+     用户看到「就是这张」但什么都没有。 */
+  if (!card.name) {
+    const firstPlain = body.split('\n').map((line) => line.trim())
+      .find((line) => line && !/^[^:：]{1,6}[:：]/.test(line))
+    if (firstPlain) card.name = firstPlain.replace(/\s+/g, ' ').slice(0, 60)
+  }
+
   return card.name ? card : null
 }

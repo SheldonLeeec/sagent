@@ -128,7 +128,7 @@ test('parseGallery：非法地址与空行不会造出坏项', () => {
   assert.equal(g.items.length, 0)
 })
 
-test('parseProduct：键值对收成卡片，缺名称返回 null', () => {
+test('parseProduct：键值对收成卡片', () => {
   const card = parseProduct([
     '图: /api/file/' + 'd'.repeat(20),
     '名称: 唯卓仕 AF 50mm F2.0 Air',
@@ -144,7 +144,12 @@ test('parseProduct：键值对收成卡片，缺名称返回 null', () => {
   assert.equal(card.price, '首发 989 元 · 二手 600–750 元')
   assert.match(card.verdict, /24mm/)
 
-  assert.equal(parseProduct('只有一段没有键值的话'), null)
+  /* 只有一段没有键值的话：把它当名称，返回一张「只有标题」的卡片。
+     以前这里返回 null，结果是整块被丢掉 —— 而 body 里往往带着用户要的那张图。 */
+  const plain = parseProduct('只有一段没有键值的话')
+  assert.ok(plain, '不该返回 null：整块消失比卡片难看更糟')
+  assert.equal(plain.name, '只有一段没有键值的话')
+  assert.equal(plain.image, undefined)
 })
 
 test('parseProduct：图字段写成完整 markdown 图片也要认', () => {

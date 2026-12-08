@@ -147,3 +147,41 @@ test('对比组件与时间线：只认自己认得的名字', () => {
   const unknown = html([':::nonsense', '内容', ':::'].join('\n'))
   assert.match(unknown, /md-code/)
 })
+
+test('产品卡：名称写在围栏行上，也要把图显示出来', () => {
+  const id = 'a'.repeat(20)
+  const out = html([
+    ':::product 马头星云 Barnard 33（IC 434）',
+    `图: ![马头星云（来源：img1.baidu.com） · 800×1000](/api/file/${id})`,
+    ':::',
+    '',
+    '就是这张，800×1000。',
+  ].join('\n'))
+  /* 实测就是这么消失的：模型把标题写在围栏行，body 里只剩图，
+     parseProduct 拿不到 name 返回 null → 整块连图一起没了，
+     用户只看到「就是这张」，然后反复要求「贴出来」 */
+  assert.match(out, new RegExp(`<img[^>]+src="/api/file/${id}"`), '图必须显示')
+  assert.match(out, /马头星云/)
+})
+
+test('产品卡：连名称都解析不出来时降级成正文，不许整块吞掉', () => {
+  const id = 'c'.repeat(20)
+  /* body 全是键值行 → parseProduct 必然返回 null，走的是降级分支 */
+  const out = html([
+    ':::product',
+    `图: ![只剩一张图（来源：x.com） · 800×1000](/api/file/${id})`,
+    ':::',
+  ].join('\n'))
+  assert.match(out, new RegExp(`<img[^>]+src="/api/file/${id}"`), '降级后图仍要显示')
+  assert.match(out, /cb-fallback/)
+})
+
+test('图组：解析不出条目但 body 里有图，降级成正文也不许吞掉', () => {
+  const id = 'b'.repeat(20)
+  const out = html([
+    ':::gallery',
+    `随便写点什么 ![一张图（来源：x.com） · 800×600](/api/file/${id})`,
+    ':::',
+  ].join('\n'))
+  assert.match(out, new RegExp(`<img[^>]+src="/api/file/${id}"`))
+})
