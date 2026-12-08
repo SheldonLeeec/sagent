@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { parseBlocks, sizeOf, trimOpenImage } from '../src/markdown.ts'
+import { normalizeImageSyntax, parseBlocks, sizeOf, trimOpenImage } from '../src/markdown.ts'
 
 test('表格：表头 + 分隔行 + 数据行', () => {
   const blocks = parseBlocks([
@@ -150,4 +150,17 @@ test('从图注里取尺寸：只认「数字×数字」这种明确写法', () 
   /* 没有尺寸就别瞎猜，否则占位比例是错的，比不占位更难看 */
   assert.equal(sizeOf('一张没有尺寸的图'), null)
   assert.equal(sizeOf('价格 2025 元'), null)
+})
+
+test('图片语法容错：模型写成「! [alt] (url)」也要能认', () => {
+  const id = 'a'.repeat(20)
+  /* 实测出现过的写法：感叹号后、右括号后各多一个空格 */
+  assert.equal(
+    normalizeImageSyntax(`! [北京故宫雪景] (/api/file/${id})`),
+    `![北京故宫雪景](/api/file/${id})`,
+  )
+  /* 正常的不能被动 */
+  assert.equal(normalizeImageSyntax(`![图注](/api/file/${id})`), `![图注](/api/file/${id})`)
+  /* 普通文本里的「] (」不能被改坏 */
+  assert.equal(normalizeImageSyntax('他说 [这件事] (后来证实) 是错的'), '他说 [这件事] (后来证实) 是错的')
 })

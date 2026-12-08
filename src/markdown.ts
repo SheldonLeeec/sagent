@@ -248,3 +248,16 @@ export function trimOpenImage(text: string): string {
   return tail.includes(')') ? text : text.slice(0, start)
 }
 
+/**
+ * 容错：把「! [alt] (url)」这种带空格的图片语法拉直。
+ *
+ * 模型输出图片时偶尔会在感叹号和方括号之间、右括号和左括号之间塞空格
+ * （实测出现的是 `! [北京故宫雪景] (/api/file/xxx)`）。markdown 里这就不算
+ * 图片了，整行原样显示成一串字 —— 用户看到的是「它又没给图」。
+ *
+ * 只认「叹号 + 方括号 + 圆括号」这个完整形状，不动普通文本里的 `] (`。
+ */
+export function normalizeImageSyntax(text: string): string {
+  if (!text.includes('!')) return text
+  return text.replace(/!\s*\[([^\]]*)\]\s*\(\s*([^)\s]+)\s*\)/g, '![$1]($2)')
+}

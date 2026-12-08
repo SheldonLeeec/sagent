@@ -10,7 +10,7 @@ import typescript from 'highlight.js/lib/languages/typescript'
 import xml from 'highlight.js/lib/languages/xml'
 import katex from 'katex'
 import 'katex/dist/katex.min.css'
-import { parseBlocks, sizeOf, trimOpenImage } from './markdown'
+import { normalizeImageSyntax, parseBlocks, sizeOf, trimOpenImage } from './markdown'
 import type { Block } from './markdown'
 import { parseCallout, parseCompare, parseGallery, parseMetrics, parseProduct, parseSteps, parseTimeline } from './blocks'
 import { Sandbox } from './Sandbox'
@@ -164,7 +164,7 @@ function Image({ src, alt, label, onOpen }: { src: string; alt: string; label?: 
 }
 
 function inline(text: string) {
-  const safe = trimOpenImage(text)
+  const safe = trimOpenImage(normalizeImageSyntax(text))
   const parts = safe.split(/(\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`|!\[[^\]]*\]\([^)]+\)|\[[^\]]+\]\([^)]+\)|\$[^$\n]+\$)/g)
   return parts.map((part, index) => {
     if (!part) return null

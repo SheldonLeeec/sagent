@@ -344,3 +344,19 @@ export async function pruneImages(root = dataRoot): Promise<number> {
     return 0
   }
 }
+
+/**
+ * 最后一道保险：这一轮确实取到过图，但正文里一个有效地址都没有时，把行补在末尾。
+ *
+ * 为什么要这层：提示词、工具返回、清洗逻辑都已经反复强调「原样复制」，
+ * 但实测仍然出现连续多轮「写 [图] 占位」或「自己编地址」—— 用户连一张图都看不到。
+ * 与其继续加提示词强度，不如让「至少能看到图」这条成为服务端保证。
+ *
+ * 只在完全没有有效地址时补：模型已经贴对的地方不动，避免重复铺图。
+ */
+export function appendDeliveredImages(text: string, lines: string[]): string {
+  if (!lines.length) return text
+  /* 清洗之后还留着的地址就是有效的（无效的已经被换成说明文字） */
+  if (/\/api\/file\/[a-f0-9]{20}/.test(text)) return text
+  return `${text.trim()}\n\n---\n\n图在这里（取到 ${lines.length} 张）：\n${lines.join('\n')}`
+}

@@ -32,6 +32,14 @@ export type ToolContext = {
   emit?: (event: { type: 'session.proposed'; taskId: string; proposal: SessionProposal }) => void
   /** 当前 run 的 taskId，发事件时要带 */
   taskId?: string
+  /**
+   * 取图工具把「已落盘、可直接显示」的 markdown 行交出来。
+   *
+   * 为的是最后一道保险：模型看完工具结果却一个都没贴（或者贴了自己编的），
+   * 收尾时由服务端把这些行补进回复 —— 用户至少能看到图，
+   * 而不是读一段「这次真的取到了」然后什么都没有。
+   */
+  onImages?: (lines: string[]) => void
 }
 
 export type Tool = {
@@ -519,6 +527,9 @@ export const builtinTools: Tool[] = [
           ? `\n另有 ${failures.length} 张候选不可用（不要贴）：\n${failures.slice(0, 5).map((item) => `- ${item}`).join('\n')}`
           : ''
 
+        /* 在返回之前把这些行交出去：模型一个都没贴时，收尾要拿它兜底 */
+        if (lines.length && ctx.onImages) ctx.onImages(lines)
+
         return {
           ok: true,
           content: [
@@ -531,6 +542,7 @@ export const builtinTools: Tool[] = [
             '（「产品外观图，非实拍」「评测配图，分辨率 750px」）。不要把「不完美」当「不能用」，',
             '一张都不给是最差的结果 —— 用户宁可看一张带说明的产品图。',
             '禁止自己改写这些地址或另编 /api/file/<id>，编出来的地址在界面里是破图。',
+            '也不要用 [图] 这类占位符代替地址 —— 那等于没给。',
           ].join('\n'),
           summary: `${lines.length} 张可用`,
         }

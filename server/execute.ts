@@ -10,7 +10,7 @@ import { scrub } from './config.ts'
 import { toolRegistry, toolSchemas } from './tools/index.ts'
 import type { ToolContext } from './tools/index.ts'
 import { buildSystemPrompt, buildWorkspaceMap, trimHistory } from './context.ts'
-import { dropMissingImageRefs } from './images.ts'
+import { appendDeliveredImages, dropMissingImageRefs } from './images.ts'
 
 /**
  * 跑一次 run：消息 → 模型 →（工具 → 结果 → 模型）→ 终态。
@@ -122,6 +122,15 @@ export async function executeRun(
   const workspaceDir = request.workspaceDir || process.cwd()
   /* 新建的工作区目录可能还没落盘：先建出来，否则地图与 list_dir 都会撞「目录不存在」 */
   await mkdir(workspaceDir, { recursive: true }).catch(() => {})
+  /**
+   * 这一轮真的取到过的图片行。
+   *
+   * 模型有可能看完工具结果却一个都不贴（或者贴了自己编的），
+   * 那时用户读到的是一段「这次真的取到了」然后什么都没有 —— 实测连续八轮如此。
+   * 收尾时用它兜底：至少让图出现。
+   */
+  const deliveredImages: string[] = []
+
   const ctx: ToolContext = {
     workspaceDir,
     fullAccess: Boolean(request.fullAccess),
@@ -129,6 +138,11 @@ export async function executeRun(
     /* 让工具能主动发事件：目前只有「提议开会/开工」用 */
     emit: (event) => registry.emit(runId, event),
     taskId: runId,
+    onImages: (lines) => {
+      for (const line of lines) {
+        if (!deliveredImages.includes(line)) deliveredImages.push(line)
+      }
+    },
   }
 
   registry.emit(runId, {
@@ -238,7 +252,13 @@ export async function executeRun(
       if (reason !== 'tool_calls' || !calls.length) {
         /* 正文里可能引用了磁盘上不存在的图片（模型没调工具时照着编）。
            流式已经发出去了，这里核对后发一次整段替换，别让用户对着破图猜。 */
-        const safe = await dropMissingImageRefs(text).catch(() => ({ text, dropped: [] as string[] }))
+        let safe = await dropMissingImageRefs(text).catch(() => ({ text, dropped: [] as string[] }))
+
+        /* 兜底：这一轮确实取到过图，但正文里一个有效地址都没有 ——
+           不管是写了 [图] 占位、还是自己编了地址被上面清掉，都不该让用户空手而归。
+           补在末尾，并且明确标出这是「图在这里」，不是替他写正文。 */
+        safe = { text: appendDeliveredImages(safe.text, deliveredImages), dropped: safe.dropped }
+
         if (safe.text !== text) {
           registry.emit(runId, { type: 'text.replace', taskId: runId, text: safe.text, dropped: safe.dropped.length })
         }

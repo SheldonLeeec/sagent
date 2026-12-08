@@ -177,3 +177,29 @@ test('PNG/WebP 没有 EXIF，也要能从文件头补出尺寸（图注要能显
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+const imagesModule = await import('../server/images.ts')
+
+test('兜底：取到过图但正文一个有效地址都没有，就补在末尾', () => {
+  const { appendDeliveredImages } = imagesModule
+  const lines = [
+    `![故宫雪景（来源：a.com） · 1280×853](/api/file/${'a'.repeat(20)})`,
+    `![角楼（来源：b.com） · 1280×853](/api/file/${'b'.repeat(20)})`,
+  ]
+
+  /* 模型写了占位符：补 */
+  const placeholder = appendDeliveredImages('图在这里：\n[图]\n[图]', lines)
+  assert.match(placeholder, /图在这里（取到 2 张）/)
+  assert.match(placeholder, new RegExp(`/api/file/${'a'.repeat(20)}`))
+
+  /* 模型自己编了地址、被清洗成说明文字：也补 */
+  const cleaned = appendDeliveredImages('（图片未取到：猎户座大星云）', lines)
+  assert.match(cleaned, /取到 2 张/)
+
+  /* 模型贴对了：一个字都不动（不能重复铺图） */
+  const good = `已经贴好了：\n${lines[0]}`
+  assert.equal(appendDeliveredImages(good, lines), good)
+
+  /* 这轮没取到图：不补 */
+  assert.equal(appendDeliveredImages('没找到合适的图。', []), '没找到合适的图。')
+})
