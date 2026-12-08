@@ -133,6 +133,8 @@ export async function executeWorkflow(
      续跑沿用检查点里的旧额度时，那个值也是有的 */
   const freshBudget = Boolean(options.freshBudget)
   const outcomes: NodeOutcome[] = resumed?.outcomes ? [...resumed.outcomes] : []
+  /* 被验收拒收、但按缺口继续的节点：最后要在结果里显式列出来 */
+  const degraded: { label: string; reason: string }[] = []
 
   /* 恢复：把上次已完成的产出灌回去，这几步不会再跑，也就不会再花钱 */
   if (resumed) {
@@ -255,19 +257,51 @@ export async function executeWorkflow(
           registry.fail(runId, 'internal', `token 预算用尽：已用 ${ctx.spent.tokens.toLocaleString('en-US')} / 上限 ${tokenBudget.toLocaleString('en-US')}${detail}。进度已保存 —— 继续时给一个新的额度才能接着跑`)
           return
         }
+        /* 验收拒收不是「程序崩了」：把缺口写进产出交给下游，整条继续跑。
+           以前这里直接 fail 整条流水线，用户拿到的是「什么也没有」；
+           现在拿到的是「大部分做完了，这两处没过验收，缺口写在这」。
+           输入节点和交付节点仍然硬停 —— 它们的失败会让整条结果失去意义。 */
+        const failedBlock = byId.get(failed.nodeId)
+        /* 只有「验收拒收」才降级继续；节点抛错、模型调用失败仍然整条停 ——
+           那种情况下游拿不到任何可信输入，继续跑只会产出更差的东西 */
+        const rejected = failed.summary.startsWith('派发者拒收')
+        const soft = rejected && failedBlock && (failedBlock.kind === 'agent' || failedBlock.kind === 'review')
+        if (soft) {
+          degraded.push({ label: failedBlock.label, reason: failed.summary })
+          ctx.outputs.set(
+            `${failed.nodeId}@${failed.round ?? 1}`,
+            `（「${failedBlock.label}」未通过验收：${failed.summary}\n下游请按现有信息继续，并在交付里写明这个缺口。）`,
+          )
+          registry.emit(runId, {
+            type: 'task.note',
+            taskId: runId,
+            text: `「${failedBlock.label}」未通过验收，按缺口继续下游 —— 最终结果会标为部分完成`,
+          })
+          continue
+        }
+
         await persist('failed', index)
         registry.fail(runId, 'upstream', `节点「${byId.get(failed.nodeId)?.label ?? failed.nodeId}」失败：${failed.summary}`)
         return
       }
     }
 
-    const summary = outcomes
+    const done = outcomes
       .filter((outcome) => outcome.status === 'done')
       .map((outcome) => {
         const label = byId.get(outcome.nodeId)?.label ?? outcome.nodeId
         return `- ${label}${outcome.round > 1 ? `（第 ${outcome.round} 轮）` : ''}：${outcome.summary}`
       })
       .join('\n')
+
+    const summary = degraded.length
+      ? [
+        `部分完成：${degraded.length} 个节点未通过验收（下游已按缺口继续）。`,
+        ...degraded.map((item) => `- 缺口 · ${item.label}：${item.reason}`),
+        '',
+        done,
+      ].join('\n')
+      : done
 
     await persist('done', waves.length)
 

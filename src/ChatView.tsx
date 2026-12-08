@@ -342,7 +342,16 @@ function UserEntry({ entry, onEdit, onRewind }: {
           </div>
         </div>
       ) : (
-        <div className="bubble">{entry.text}</div>
+        <div className="bubble">
+          {entry.images?.length ? (
+            <div className="bubble-images">
+              {entry.images.map((id) => (
+                <img key={id} src={`/api/file/${id}`} alt="附件图片" loading="lazy" />
+              ))}
+            </div>
+          ) : null}
+          {entry.text}
+        </div>
       )}
 
       {!editing && (

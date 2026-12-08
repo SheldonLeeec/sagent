@@ -15,7 +15,7 @@ export type { ErrorCode }
 
 export const PROTOCOL_VERSION = 1
 
-export type ChatTurn = { role: 'user' | 'assistant'; text: string }
+export type ChatTurn = { role: 'user' | 'assistant'; text: string; images?: string[] }
 
 export type AttachmentRef = { id: string; name: string; kind: 'image' | 'file' }
 
@@ -55,6 +55,8 @@ export type RunRequest = {
   /** 角色花名册：模型据此判断「这次讨论缺不缺人」 */
   roster?: { id: string; name: string; group: string }[]
   history: ChatTurn[]
+  /** 这一条消息附带的图片（/api/uploads 返回的 id）；模型看不到图，服务端会转成描述 */
+  images?: string[]
   /** 恢复：指向被中断的那个 run；必须与 resume 同时出现或同时缺席 */
   resumeOf?: string
   /** 回答上一次的 interrupt，interruptId 一次性消费 */

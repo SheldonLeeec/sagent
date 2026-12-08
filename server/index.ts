@@ -19,13 +19,14 @@ import { openSecure, readAll } from './egress.ts'
 import { createRunRegistry } from './runs.ts'
 import { executeRun } from './execute.ts'
 import { localMemory } from './memory.ts'
-import { readImage } from './images.ts'
+import { readImage, saveImage } from './images.ts'
 import { listChangeDetails, listChanges, undoChanges } from './changes.ts'
 import { pruneRunLogs, readRunLog, saveRunLog } from './runLog.ts'
 import { localCheckpoints } from './checkpoint.ts'
 import type { MemoryKind } from '../shared/protocol.ts'
 import { createMeetingRegistry, driveMeeting } from './meeting/index.ts'
 import { generatePlan } from './meeting/plan.ts'
+import { generateWorkflowPlan } from './workflowPlan.ts'
 import { cancelPick, pickDirectory } from './pickDirectory.ts'
 import { browseDirectory } from './browse.ts'
 import { executeWorkflow } from './workflow.ts'
@@ -573,6 +574,77 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       tokens: checkpoint.tokens,
       budget: checkpoint.request.budget?.maxTokens,
     } as unknown as Json)
+    return
+  }
+
+  /* 用户贴图：前端把 dataUrl 发上来，落盘成 /api/file/<id> 可显示的资源 */
+  if (method === 'POST' && path === '/api/uploads') {
+    const body = await readBody(req, 12 * 1024 * 1024) as { dataUrl?: unknown }
+    const dataUrl = typeof body.dataUrl === 'string' ? body.dataUrl : ''
+    const matched = /^data:image\/(png|jpeg|webp|gif);base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl)
+    if (!matched) {
+      fail(res, 400, '需要一个图片 dataUrl（png/jpeg/webp/gif）')
+      return
+    }
+    try {
+      const saved = await saveImage(Buffer.from(matched[2], 'base64'))
+      send(res, 200, { id: saved.id, width: saved.width, height: saved.height })
+    } catch (error) {
+      fail(res, 400, error instanceof Error ? error.message : String(error))
+    }
+    return
+  }
+
+  /* 按目标拆画布：一次性调用，不影响正在跑的任务 */
+  if (method === 'POST' && path === '/api/workflows/plan') {
+    const body = await readBody(req, 64 * 1024) as {
+      goal?: unknown
+      roles?: unknown
+      providerId?: unknown
+      model?: unknown
+    }
+    const goal = typeof body.goal === 'string' ? body.goal.trim() : ''
+    if (!goal) {
+      fail(res, 400, 'goal 不能为空')
+      return
+    }
+    const roles = Array.isArray(body.roles)
+      ? (body.roles as unknown[])
+        .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+        .map((item) => ({
+          id: String(item.id ?? ''),
+          name: String(item.name ?? ''),
+          brief: typeof item.brief === 'string' ? item.brief : undefined,
+        }))
+        .filter((role) => role.id)
+      : []
+    if (!roles.length) {
+      fail(res, 400, '缺少角色列表：拆出来的节点要能指定负责人')
+      return
+    }
+
+    const provider = getProvider(typeof body.providerId === 'string' ? body.providerId : 'deepseek')
+    const apiKey = provider ? resolveKey(provider.id) : null
+    if (!provider || !apiKey) {
+      fail(res, 400, '还没有配置密钥')
+      return
+    }
+
+    const model = typeof body.model === 'string' && body.model ? body.model : provider.defaultModel
+    const generated = await generateWorkflowPlan({
+      client: openAICompatClient,
+      provider,
+      apiKey,
+      model,
+      goal,
+      roles,
+    }).catch(() => null)
+
+    if (!generated?.plan) {
+      fail(res, 422, '没能把目标拆成能跑的画布 —— 可以重试，或手工搭')
+      return
+    }
+    send(res, 200, { plan: generated.plan, tokens: generated.tokens })
     return
   }
 

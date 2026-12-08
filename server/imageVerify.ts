@@ -171,3 +171,65 @@ export async function verifyImage(
   if (verdict) void writeCache(hash, verdict)
   return verdict
 }
+
+/**
+ * 图片描述：给「看不到图」的对话模型用。
+ *
+ * 用户贴一张图，模型本身没有视觉能力；这里先用视觉模型把图讲清楚
+ * （主体、场景、画面文字、构图），再把描述拼进对话。比让模型猜可靠得多。
+ * 同一张图按内容哈希缓存，反复提到不会重复花钱。
+ */
+
+const DESCRIBE_PROMPT = [
+  '用中文详细描述这张图，供一个看不到图的助手理解。',
+  '写清：主体是什么、场景在哪、画面里出现的文字（原样抄下来）、构图与风格。',
+  '不要猜测型号、身份或拍摄地点；看不清就说看不清。200 字以内。',
+].join('\n')
+
+export async function describeImage(imageId: string, signal?: AbortSignal): Promise<string> {
+  const target = pickVision()
+  if (!target) return ''
+
+  const file = await readImage(imageId).catch(() => null)
+  if (!file) return ''
+
+  const hash = createHash('sha256').update(file.buffer).digest('hex')
+  const cachePath = join(cacheDir(), `desc-${hash}.json`)
+  try {
+    const cached = JSON.parse(await readFile(cachePath, 'utf8')) as { text?: string; at?: number }
+    if (cached.text && cached.at && Date.now() - cached.at < CACHE_DAYS * 86_400_000) return cached.text
+  } catch { /* 没缓存 */ }
+
+  let text = ''
+  try {
+    for await (const chunk of openAICompatClient.stream({
+      baseUrl: target.baseUrl,
+      apiKey: target.apiKey,
+      model: target.model,
+      messages: [{
+        role: 'user',
+        content: [
+          { type: 'text', text: DESCRIBE_PROMPT },
+          { type: 'image_url', image_url: { url: `data:${file.mime};base64,${file.buffer.toString('base64')}` } },
+        ],
+      }],
+      temperature: 0.2,
+      maxTokens: 400,
+      reasoningEffort: 'none',
+      signal,
+    })) {
+      if (chunk.type === 'text') text += chunk.text
+    }
+  } catch {
+    return ''
+  }
+
+  const cleaned = text.trim().slice(0, 800)
+  if (cleaned) {
+    try {
+      await mkdir(cacheDir(), { recursive: true })
+      await writeFile(cachePath, JSON.stringify({ text: cleaned, at: Date.now() }), 'utf8')
+    } catch { /* 缓存失败不影响本次 */ }
+  }
+  return cleaned
+}

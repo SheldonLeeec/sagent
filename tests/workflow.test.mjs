@@ -400,3 +400,43 @@ test('步数用尽：过场话不能当交付，要补一次收口调用', async
   assert.match(returned.result.summary, /收口/)
   assert.doesNotMatch(returned.result.summary, /我先看一下工作区/)
 })
+
+test('节点被拒收：按缺口继续下游，结果标为部分完成', async () => {
+  /* b 节点的交付永远不合格；验收拒两次后应该带缺口继续，而不是整条中止 */
+  const client = {
+    async *stream(request) {
+      const system = request.messages[0]?.content ?? ''
+      const prompt = request.messages.find((message) => message.role === 'user')?.content ?? ''
+
+      if (system.includes('验收员')) {
+        const bad = prompt.includes('BAD')
+        /* 证据必须是产出里真实出现的片段，否则验收侧会判「没有可核对依据」 */
+        const quote = (prompt.split('---')[1] ?? prompt).trim().slice(0, 24)
+        yield { type: 'text', text: JSON.stringify({ accepted: !bad, reason: bad ? '缺关键内容' : '有依据', evidence: bad ? [] : [quote], missing: bad ? '补上关键内容' : '' }) }
+        yield { type: 'done', reason: 'stop' }
+        return
+      }
+
+      /* 只认最后一行「请完成「X」这一步」——上游里也会出现「实现」，不能全文匹配 */
+      const step = /请完成「([^」]+)」这一步/.exec(prompt)?.[1] ?? ''
+      const text = step === '实现' ? fill('BAD 交付') : fill('正常产出')
+      yield { type: 'text', text }
+      yield { type: 'usage', inputTokens: 10, outputTokens: 20 }
+      yield { type: 'done', reason: 'stop' }
+    },
+  }
+
+  const request = makeRequest({
+    blocks: [block('a', 'input', undefined, '需求'), block('b', 'agent', 'implementer', '实现'), block('c', 'output', undefined, '交付')],
+    edges: [edge('a', 'b'), edge('b', 'c')],
+    startId: 'a',
+  })
+
+  const { snapshot, frames } = await run(request, client)
+  assert.equal(snapshot.outcome?.type, 'success')
+  assert.match(snapshot.outcome.result.summary, /部分完成/)
+  assert.match(snapshot.outcome.result.summary, /缺口 · 实现/)
+  assert.ok(frames.some((frame) => frame.event?.type === 'task.note' && /按缺口继续下游/.test(frame.event.text)))
+  /* 交付节点仍然跑了，并且拿到了「上游缺口」的说明 */
+  assert.ok(snapshot.outcome.result.artifacts.some((item) => item.id.startsWith('c@')))
+})

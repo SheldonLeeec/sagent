@@ -12,6 +12,8 @@ import type { ToolContext } from './tools/index.ts'
 import { buildSystemPrompt, buildWorkspaceMap, trimHistory } from './context.ts'
 import { appendDeliveredImages, dropMissingImageRefs } from './images.ts'
 import { listMeetingBriefs } from './meetingStore.ts'
+import { SUMMARY_MIN_CHARS, summarizeTurns } from './summarize.ts'
+import { describeImage } from './imageVerify.ts'
 
 /**
  * 跑一次 run：消息 → 模型 →（工具 → 结果 → 模型）→ 终态。
@@ -162,15 +164,54 @@ export async function executeRun(
   /* 上下文：地图常驻 + 历史裁剪。裁剪要留痕，否则用户以为模型失忆 */
   const map = await buildWorkspaceMap(workspaceDir).catch(() => ({ text: '', files: 0, truncated: false }))
   const trimmed = trimHistory(request.history, 24_000)
+  let historySummary = ''
   if (trimmed.dropped > 0) {
+    /* 丢得多就先压成摘要再丢：直接丢会让模型突然不记得开头定过的约束 */
+    if (trimmed.droppedChars >= SUMMARY_MIN_CHARS) {
+      historySummary = await summarizeTurns({
+        turns: trimmed.droppedTurns,
+        client,
+        provider,
+        apiKey,
+        model: request.model,
+        signal,
+      }).catch(() => '')
+    }
     registry.emit(runId, {
       type: 'context.compacted',
       taskId: runId,
       dropped: trimmed.dropped,
-      summary: `省略了 ${trimmed.dropped} 条较早消息（约 ${Math.round(trimmed.droppedChars / 1000)}k 字符）`,
+      summary: historySummary
+        ? `较早的 ${trimmed.dropped} 条（约 ${Math.round(trimmed.droppedChars / 1000)}k 字符）已压成摘要，没有直接丢`
+        : `省略了 ${trimmed.dropped} 条较早消息（约 ${Math.round(trimmed.droppedChars / 1000)}k 字符）`,
     })
   }
 
+  /* 用户贴的图：模型看不到像素，先用视觉模型讲清楚再拼进对话。
+     同一张图按内容哈希缓存，反复提到只花一次钱。 */
+  const described = new Map<string, string>()
+  const describeIds = async (ids?: string[]): Promise<string[]> => {
+    const out: string[] = []
+    for (const id of (ids ?? []).slice(0, 4)) {
+      if (!described.has(id)) described.set(id, await describeImage(id, signal).catch(() => ''))
+      const text = described.get(id) ?? ''
+      if (text) out.push(text)
+    }
+    return out
+  }
+
+  const historyMessages: ChatMessage[] = []
+  for (const turn of trimmed.turns) {
+    const looks = await describeIds(turn.images)
+    historyMessages.push({
+      role: turn.role,
+      content: looks.length
+        ? `${turn.text}\n\n[这条消息附带的图片：${looks.map((text, index) => `图 ${index + 1}——${text}`).join('；')}]`
+        : turn.text,
+    })
+  }
+
+  const goalLooks = await describeIds(request.images)
   const messages: ChatMessage[] = [
     {
       role: 'system',
@@ -180,14 +221,20 @@ export async function executeRun(
         roleBrief: request.roleBrief,
         memory: remembered,
         meetings,
+        historySummary,
         workspaceDir,
         map,
         fullAccess: Boolean(request.fullAccess),
         roster: request.roster,
       }),
     },
-    ...trimmed.turns.map((turn): ChatMessage => ({ role: turn.role, content: turn.text })),
-    { role: 'user', content: request.goal },
+    ...historyMessages,
+    {
+      role: 'user',
+      content: goalLooks.length
+        ? `${request.goal}\n\n[用户附带的图片：${goalLooks.map((text, index) => `图 ${index + 1}——${text}`).join('；')}]`
+        : request.goal,
+    },
   ]
 
   const writes: string[] = []

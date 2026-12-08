@@ -75,12 +75,14 @@ export async function buildWorkspaceMap(root: string, maxChars = 4000): Promise<
 /** 粗略 token 估算：中文按 1 字 ≈ 1 token，英文按 4 字符 ≈ 1 token，取折中 */
 export const estimateTokens = (text: string) => Math.ceil(text.length / 2.5)
 
-export type Turn = { role: 'user' | 'assistant'; text: string }
+export type Turn = { role: 'user' | 'assistant'; text: string; images?: string[] }
 
 export type TrimResult = {
   turns: Turn[]
   dropped: number
   droppedChars: number
+  /** 被丢掉的那些：调用方要拿它们压成摘要，不能直接扔 */
+  droppedTurns: Turn[]
 }
 
 /**
@@ -105,7 +107,7 @@ export function trimHistory(history: Turn[], maxChars = 24_000): TrimResult {
     used += size
   }
 
-  return { turns: kept, dropped, droppedChars }
+  return { turns: kept, dropped, droppedChars, droppedTurns: history.slice(0, dropped) }
 }
 
 /**
@@ -230,6 +232,8 @@ export function buildSystemPrompt(input: {
   roster?: { id: string; name: string; group: string }[]
   /** 这条对话开过的会：结论要在对话里可用 */
   meetings?: { topic: string; result: string; minutesPath?: string; endedAt: number; turns: number }[]
+  /** 较早对话的摘要：比直接丢弃温和，长对话不至于突然失忆 */
+  historySummary?: string
 }): string {
   const blocks = [
     identityBlock(),
@@ -249,6 +253,7 @@ export function buildSystemPrompt(input: {
       ? `可用角色（id — 名字 — 分类）：${input.roster.map((seat) => `${seat.id} — ${seat.name} — ${seat.group}`).join('；')}`
       : '可用角色：未知（提议开会时不要猜角色 id，只说明需要哪类人）。',
     input.memory ? `我们之前做过的事（只在相关时引用，不要复述）：\n${input.memory}` : '',
+    input.historySummary ? `更早的对话（已压缩；细节不确定时以这里为准，不要编当时没说过的话）：\n${input.historySummary}` : '',
     input.meetings?.length ? meetingsBlock(input.meetings) : '',
     input.map.text
       ? `文件概览（${input.map.files} 个文件${input.map.truncated ? '，已截断' : ''}）：\n${input.map.text}`

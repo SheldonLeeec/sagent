@@ -2325,3 +2325,35 @@ label { display: grid; gap: 5px; color: var(--text); font-size: 12px; }
   border: 1px dashed var(--danger); color: var(--danger);
   font-size: 10.5px; white-space: nowrap;
 }
+
+/* ---------- 用户贴图 ---------- */
+.composer-images {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  padding: 8px 10px 0;
+}
+.composer-image { position: relative; width: 52px; height: 52px; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); }
+.composer-image img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.composer-image button {
+  position: absolute; top: 1px; right: 1px; width: 16px; height: 16px; padding: 0;
+  border-radius: 50%; font-size: 12px; line-height: 1; display: grid; place-items: center;
+  background: #000a; color: #fff; border: 0; cursor: pointer;
+}
+.composer-image-hint { color: var(--muted-2); font-size: 11px; }
+.bubble-images { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+.bubble-images img { max-width: 160px; max-height: 120px; border-radius: 8px; border: 1px solid var(--line); object-fit: cover; }
+
+/* ---------- 用户贴图 ---------- */
+.composer-images {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  padding: 8px 10px 0;
+}
+.composer-image { position: relative; width: 52px; height: 52px; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); }
+.composer-image img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.composer-image button {
+  position: absolute; top: 1px; right: 1px; width: 16px; height: 16px; padding: 0;
+  border-radius: 50%; font-size: 12px; line-height: 1; display: grid; place-items: center;
+  background: #000a; color: #fff; border: 0; cursor: pointer;
+}
+.composer-image-hint { color: var(--muted-2); font-size: 11px; }
+.bubble-images { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+.bubble-images img { max-width: 160px; max-height: 120px; border-radius: 8px; border: 1px solid var(--line); object-fit: cover; }

@@ -67,3 +67,17 @@ test('必应解析：iusc 里的 JSON 能还原出原图、来源页和标题', 
   assert.equal(hits[0].site, 'post.smzdm.com')
   assert.equal(hits[0].title, '腾龙 28-200mm 评测')
 })
+
+test('查询改写：中文品牌换英文，样片补 sample', async () => {
+  const { expandQueries } = await import('../server/imageSearch.ts')
+  const list = expandQueries('腾龙 28-200mm 实拍样片')
+  assert.equal(list[0], '腾龙 28-200mm 实拍样片')
+  assert.ok(list.some((item) => item.includes('Tamron')))
+  assert.ok(list.some((item) => /sample/i.test(item)))
+  assert.ok(list.length <= 3)
+
+  /* 没有品牌可换时不要硬造 */
+  const plain = expandQueries('北京 秋天')
+  assert.equal(plain[0], '北京 秋天')
+  assert.ok(plain.length <= 3)
+})

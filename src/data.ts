@@ -24,6 +24,8 @@ export type Entry = {
   round?: number
   activities?: { id: string; title: string; detail?: string }[]
   trace?: TraceItem[]
+  /** 用户消息附带的图片 id（来自 /api/uploads） */
+  images?: string[]
   /** 会议结论回流到对话：卡片的身份与纪要位置 */
   meeting?: { id: string; topic: string; minutesPath?: string; turns?: number }
   /** 模型提议开会/开工。用户没点之前一直挂着，点了之后置为已处理 */

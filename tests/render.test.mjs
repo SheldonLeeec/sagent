@@ -296,3 +296,27 @@ test('画布：只读工作区在工具栏给出提醒', async () => {
   const writable = renderToStaticMarkup(React.createElement(FlowView, { ...base, readOnly: false }))
   assert.doesNotMatch(writable, /只读工作区/)
 })
+
+test('用户贴图：气泡里出现本地代理的缩略图', async () => {
+  const { ChatView } = await server.ssrLoadModule('/src/ChatView.tsx')
+  const conversation = {
+    id: 'c-img',
+    title: '看图',
+    updatedAt: '刚刚',
+    role: 'implementer',
+    entries: [{
+      id: 'u1', kind: 'user', title: '你', text: '这是什么？', at: '21:00', images: ['abc123def456'],
+    }],
+  }
+
+  const out = renderToStaticMarkup(React.createElement(ChatView, {
+    conversation,
+    roleName: '实现工程师',
+    onRegenerate() {}, onEditUser() {}, onRewind() {}, onPickSample() {},
+    onProposal() {}, onDismissProposal() {}, onEditRoles() {}, onUndo() {},
+    onPlanMeeting: async () => true,
+  }))
+
+  assert.match(out, /class="bubble-images"/)
+  assert.match(out, /\/api\/file\/abc123def456/)
+})

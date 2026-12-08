@@ -393,7 +393,7 @@ export function App() {
   }
 
   /** 起一次 run：任务说明书交给 runtime，事件折回界面。换 adapter 就能接真模型。 */
-  const startRun = (workspaceId: string, conversationId: string, entryId: string, goal: string, history: Entry[]) => {
+  const startRun = (workspaceId: string, conversationId: string, entryId: string, goal: string, history: Entry[], images?: string[]) => {
     const spec = chatSpec({
       id: entryId,
       goal,
@@ -418,7 +418,12 @@ export function App() {
       },
       history: history
         .filter((entry) => (entry.kind === 'user' || entry.kind === 'reply') && entry.text.trim())
-        .map((entry) => ({ role: entry.kind === 'user' ? 'user' as const : 'assistant' as const, text: entry.text })),
+        .map((entry) => ({
+          role: entry.kind === 'user' ? 'user' as const : 'assistant' as const,
+          text: entry.text,
+          ...(entry.images?.length ? { images: entry.images } : {}),
+        })),
+      ...(images?.length ? { images } : {}),
     })
     runs.start(spec, {
       onEvent: (event) => updateEntry(workspaceId, conversationId, entryId, (entry) => applyEvent(entry, event)),
@@ -611,24 +616,51 @@ export function App() {
       return
     }
 
-    const plan = {
-      blocks: [
-        { id: 'auto-1', kind: 'input' as const, label: '目标', x: 80, y: 160 },
-        { id: 'auto-2', kind: 'agent' as const, roleId: chosen[0], label: '实现', x: 320, y: 160 },
-        { id: 'auto-3', kind: 'review' as const, roleId: chosen[1] ?? chosen[0], label: '检查', x: 560, y: 160 },
-        { id: 'auto-4', kind: 'output' as const, label: '交付', x: 800, y: 160 },
-      ],
-      edges: [
-        { id: 'auto-e1', from: 'auto-1', to: 'auto-2' },
-        { id: 'auto-e2', from: 'auto-2', to: 'auto-3' },
-        { id: 'auto-e3', from: 'auto-3', to: 'auto-4' },
-      ],
-      startId: 'auto-1',
+    /* 先按目标拆：固定四段线对多步任务太粗，一个「实现」节点背不动九步。
+       拆不出来（模型没配 / 结构不合法）才退回四段线。 */
+    const fallback = () => {
+      const plan = {
+        blocks: [
+          { id: 'auto-1', kind: 'input' as const, label: '目标', x: 80, y: 160 },
+          { id: 'auto-2', kind: 'agent' as const, roleId: chosen[0], label: '实现', x: 320, y: 160 },
+          { id: 'auto-3', kind: 'review' as const, roleId: chosen[1] ?? chosen[0], label: '检查', x: 560, y: 160 },
+          { id: 'auto-4', kind: 'output' as const, label: '交付', x: 800, y: 160 },
+        ],
+        edges: [
+          { id: 'auto-e1', from: 'auto-1', to: 'auto-2' },
+          { id: 'auto-e2', from: 'auto-2', to: 'auto-3' },
+          { id: 'auto-e3', from: 'auto-3', to: 'auto-4' },
+        ],
+        startId: 'auto-1',
+      }
+
+      updateFlow((current) => ({ ...current, ...plan, log: [], outputs: {}, doneIds: [], activeIds: [] }))
+      setMode('flow')
+      startWorkflow(proposal.topic, plan)
     }
 
-    updateFlow((current) => ({ ...current, ...plan, log: [], outputs: {}, doneIds: [], activeIds: [] }))
     setMode('flow')
-    startWorkflow(proposal.topic, plan)
+    updateFlow((current) => ({ ...current, progress: '正在按目标拆解节点…' }))
+    void api.planWorkflow({
+      goal: proposal.topic,
+      roles: picked.map((seat) => ({ id: seat.id, name: seat.name, brief: seat.brief })),
+    }).then(({ plan }) => {
+      const blocks = plan.blocks.map((block, index) => ({
+        id: block.id,
+        kind: block.kind as BlockKind,
+        roleId: block.roleId,
+        label: block.label,
+        x: 80 + index * 240,
+        y: 160,
+      }))
+      const edges = plan.edges.map((edge, index) => ({ id: `e-${index}`, from: edge.from, to: edge.to, loop: edge.loop }))
+      const draft = { blocks, edges, startId: plan.startId }
+      updateFlow((current) => ({
+        ...current, ...draft, log: [], outputs: {}, doneIds: [], activeIds: [],
+        progress: `已按目标拆成 ${blocks.length} 步`,
+      }))
+      startWorkflow(proposal.topic, draft)
+    }).catch(fallback)
   }
 
   const dismissProposal = (entryId: string) => markProposal(entryId)
@@ -774,9 +806,9 @@ export function App() {
     setComposerFocus((value) => value + 1)
   }
 
-  const sendMessage = (text: string) => {
+  const sendMessage = (text: string, images?: string[]) => {
     const body = text.trim()
-    if (!body) return
+    if (!body && !images?.length) return
     if (mode === 'meeting') {
       /* 只有在等主持人提问时，输入框才是「回答」的入口；
          其余时候发出去服务端收不到，等于白打字 */
@@ -792,27 +824,29 @@ export function App() {
     }
     if (mode !== 'chat') return
     if (running) return
+    /* 只贴图不打字也允许：给一句占位，模型才知道要看图 */
+    const goal = body || '看看这几张图。'
     const startedAt = Date.now()
     const at = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
     const replyId = `r-${startedAt}`
     /* 空工作区/没有会话时，第一条消息顺手把会话建出来，不能把文字吞掉 */
     const targetId = conversation.id === 'blank' ? uid('c') : conversation.id
-    const userEntry: Entry = { id: `u-${startedAt}`, kind: 'user', title: '你', text: body, at }
+    const userEntry: Entry = { id: `u-${startedAt}`, kind: 'user', title: '你', text: goal, at, ...(images?.length ? { images } : {}) }
     const replyEntry: Entry = { id: replyId, kind: 'reply', title: role.name, at, model: role.model, text: '', running: true, startedAt, trace: [] }
     setSpaces((current) => current.map((item) => item.id !== wsId ? item : {
       ...item,
       conversations: item.conversations.some((chat) => chat.id === targetId)
         ? item.conversations.map((chat) => chat.id !== targetId ? chat : {
           ...chat,
-          title: chat.title === '新对话' ? body.slice(0, 24) : chat.title,
+          title: chat.title === '新对话' ? goal.slice(0, 24) : chat.title,
           updatedAt: '刚刚',
           entries: [...chat.entries, userEntry, replyEntry],
         })
-        : [{ id: targetId, title: body.slice(0, 24), updatedAt: '刚刚', role: roleId, entries: [userEntry, replyEntry] }, ...item.conversations],
+        : [{ id: targetId, title: goal.slice(0, 24), updatedAt: '刚刚', role: roleId, entries: [userEntry, replyEntry] }, ...item.conversations],
     }))
     if (targetId !== convId) setConvId(targetId)
     setDraft('')
-    startRun(wsId, targetId, replyId, body, conversation.entries)
+    startRun(wsId, targetId, replyId, goal, conversation.entries, images)
   }
 
   /* Ctrl/Cmd + , 打开设置；工作流里 Ctrl/Cmd + Z 撤销 */

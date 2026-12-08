@@ -38,6 +38,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T
 }
 
+export type WorkflowPlan = {
+  goal: string
+  blocks: { id: string; kind: string; roleId?: string; label: string }[]
+  edges: { from: string; to: string; loop?: boolean }[]
+  startId: string
+}
+
 export type BrowseEntry = { name: string; path: string }
 export type BrowseResult = {
   path: string
@@ -71,6 +78,19 @@ export const api = {
     request<ProviderTestResult>(`/api/providers/${encodeURIComponent(id)}/test`, { method: 'POST' }),
 
   health: () => request<{ ok: boolean; version: string; protocol: number }>('/api/health'),
+
+  /** 上传一张用户图片（dataUrl），返回可显示的 id */
+  uploadImage: (dataUrl: string) => request<{ id: string; width?: number; height?: number }>('/api/uploads', {
+    method: 'POST',
+    body: JSON.stringify({ dataUrl }),
+  }),
+
+  /** 按目标拆画布：返回节点/连边，UI 负责摆位置 */
+  planWorkflow: (input: { goal: string; roles: { id: string; name: string; brief?: string }[]; providerId?: string; model?: string }) =>
+    request<{ plan: WorkflowPlan }>('/api/workflows/plan', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
 
   /** 列目录：path 留空就是磁盘列表 */
   browse: (path?: string) => request<BrowseResult>(
