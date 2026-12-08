@@ -144,3 +144,28 @@ test('运行账本往返：存进去能读出来，摘要过长会截断', async
     await rm(data, { recursive: true, force: true })
   }
 })
+
+test('运行账本与工作流检查点不能共用目录（会互相覆盖）', async () => {
+  const { createCheckpointStore } = await import('../server/checkpoint.ts')
+  const { saveRunLog, readRunLog } = await import('../server/runLog.ts')
+  const data = await mkdtemp(join(tmpdir(), 'sagent-collide-'))
+  try {
+    const store = createCheckpointStore(join(data, 'runs'))
+    const checkpoint = {
+      runId: 'same-id', at: 1, status: 'running',
+      request: { goal: 'x', blocks: [], edges: [], startId: 'a', roles: [], rounds: 1, workspaceDir: '', fullAccess: false, providerId: 'p', model: 'm', workspaceId: '', workflowId: '' },
+      outputs: { 'a@1': '已完成节点的产出' }, outcomes: [], wavesDone: 1, tokens: 100,
+    }
+    await store.save(checkpoint)
+    await saveRunLog({ runId: 'same-id', status: 'done', startedAt: 1, endedAt: 2, summary: '跑完了' }, data)
+
+    const back = await store.load('same-id')
+    assert.ok(back, '检查点被运行账本覆盖了')
+    assert.equal(back.outputs['a@1'], '已完成节点的产出', '检查点的节点产出必须还在 —— 否则续跑白跑')
+
+    const log = await readRunLog('same-id', data)
+    assert.equal(log?.summary, '跑完了')
+  } finally {
+    await rm(data, { recursive: true, force: true })
+  }
+})

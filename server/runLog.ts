@@ -24,7 +24,14 @@ export type RunLogEntry = {
   tokens?: number
 }
 
-const dirOf = (root: string) => join(root, 'runs')
+/**
+ * 目录要和检查点分开。
+ *
+ * 两者都用 `<runId>.json` 命名，早先都落在 `.data/runs/` 里 ——
+ * 结果工作流跑到一半，终态落盘把检查点覆盖了，续跑时读到的是一份
+ * 「状态 done、但没有任何节点产出」的文件。这是数据损坏，不是显示问题。
+ */
+const dirOf = (root: string) => join(root, 'runlogs')
 const fileOf = (root: string, runId: string) => join(dirOf(root), `${runId.replace(/[^\w.-]/g, '_')}.json`)
 
 /** 正文可能很长，只留前 2000 字：这是「认得出」用的，不是归档 */

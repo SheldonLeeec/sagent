@@ -314,3 +314,48 @@ test('节点能调工具：先读文件，再基于文件内容交付', async ()
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('单个节点跑太久也会被预算拦住，不会一路烧穿', async () => {
+  const { mkdtemp, writeFile, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+
+  const dir = await mkdtemp(join(tmpdir(), 'sagent-wf-budget-'))
+  try {
+    await writeFile(join(dir, 'a.txt'), '内容', 'utf8')
+
+    /* 每轮都报 3000 用量并再要一次工具调用：不拦的话能跑满 8 轮 */
+    let rounds = 0
+    const client = {
+      async *stream(request) {
+        if ((request.messages[0]?.content ?? '').includes('验收员')) {
+          const body = (request.messages[1]?.content ?? '').split('---')[1]?.trim() ?? ''
+          yield { type: 'usage', inputTokens: 100, outputTokens: 50 }
+          yield { type: 'text', text: JSON.stringify({ accepted: true, reason: 'ok', evidence: [body.slice(0, 20)] }) }
+          yield { type: 'done', reason: 'stop' }
+          return
+        }
+        rounds += 1
+        yield { type: 'usage', inputTokens: 1800, outputTokens: 1200 }
+        yield { type: 'tool_call', index: 0, id: `c${rounds}`, name: 'read_file', argsDelta: JSON.stringify({ path: 'a.txt' }) }
+        yield { type: 'done', reason: 'tool_calls' }
+      },
+    }
+
+    const request = makeRequest({
+      blocks: [block('a', 'agent', 'implementer', '一直读文件')],
+      startId: 'a',
+      workspaceDir: dir,
+      budget: { maxTokens: 10_000 },
+    })
+
+    const { snapshot } = await run(request, client)
+    assert.equal(snapshot.status, 'failed')
+
+    assert.match(snapshot.outcome.message, /预算/, '报错要说清是预算，不是节点崩了')
+    /* 关键：不能跑到 8 轮才停。每轮 3000，上限 10000，第 4 轮就该拦 */
+    assert.ok(rounds <= 4, `应该在超限时立刻停，实际跑了 ${rounds} 轮`)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

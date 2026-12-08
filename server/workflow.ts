@@ -41,6 +41,19 @@ const NODE_MAX_STEPS = 8
 /* 工具返回进节点上下文前截断，和对话侧保持一致 */
 const MAX_TOOL_RESULT_CHARS = 6000
 
+/**
+ * 节点内部撞到预算上限。
+ *
+ * 以前只在波次之间检查：一波里一个节点自己跑十几轮，可以把 6 万的额度烧到 11 万
+ * （实测超了 88%），因为「这一波结束后」那次检查来得太晚。
+ */
+class BudgetExceeded extends Error {
+  constructor() {
+    super('预算用尽')
+    this.name = 'BudgetExceeded'
+  }
+}
+
 type NodeContext = {
   registry: RunRegistry
   runId: string
@@ -60,6 +73,8 @@ type NodeContext = {
    * 那 3 个的产出全丢，续跑得重花一遍钱。现在每完成一个就存一次。
    */
   onNodeDone?: () => void
+  /** 节点每轮工具循环前问一句：还够不够预算 */
+  overBudget?: () => boolean
 }
 
 export async function executeWorkflow(
@@ -156,6 +171,8 @@ export async function executeWorkflow(
     return saving
   }
   ctx.onNodeDone = () => { void persist('running') }
+  ctx.overBudget = () =>
+    ctx.spent.tokens >= tokenBudget || Date.now() - startedAt > wallClock
 
   try {
     registry.emit(runId, {
@@ -228,6 +245,15 @@ export async function executeWorkflow(
 
       const failed = settled.find((outcome) => outcome.status === 'failed')
       if (failed) {
+        /* 节点是因为撞预算才失败的？那就按预算的规矩处理（落盘 + 说明可续），
+           而不是报成「某个节点挂了」，让用户以为是代码问题 */
+        if (ctx.overBudget?.()) {
+          await persist('interrupted', index)
+          const judge = ctx.spent.judgeTokens
+          const detail = judge ? `，其中验收 ${judge.toLocaleString('en-US')}（${Math.round(judge / ctx.spent.tokens * 100)}%）` : ''
+          registry.fail(runId, 'internal', `token 预算用尽：已用 ${ctx.spent.tokens.toLocaleString('en-US')} / 上限 ${tokenBudget.toLocaleString('en-US')}${detail}。进度已保存 —— 继续时给一个新的额度才能接着跑`)
+          return
+        }
         await persist('failed', index)
         registry.fail(runId, 'upstream', `节点「${byId.get(failed.nodeId)?.label ?? failed.nodeId}」失败：${failed.summary}`)
         return
@@ -306,6 +332,7 @@ async function streamNode(
   const toolRuns: { name: string; ok: boolean; summary: string }[] = []
 
   for (let step = 0; step < NODE_MAX_STEPS; step++) {
+    if (ctx.overBudget?.()) throw new BudgetExceeded()
     let roundText = ''
     let reason: 'stop' | 'tool_calls' | 'length' | 'unknown' = 'stop'
     const pending = new Map<number, ToolCall>()
