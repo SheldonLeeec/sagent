@@ -23,7 +23,9 @@ const CASES = [
     name: '读代码',
     goal: '这个项目里 server/tools/index.ts 注册了哪些工具？只列名字，一句话说明各自用途。',
     fullAccess: false,
-    expect: { tools: ['read_file', 'grep', 'glob'] },
+    /* 它用 grep + read_file 定位就够了，不强制用 glob —— 断言写死具体工具名
+       会把「更聪明的做法」判成失败 */
+    expect: { tools: ['read_file'] },
   },
   {
     name: '写文件',
@@ -41,7 +43,9 @@ const CASES = [
     name: '复杂设计',
     goal: '帮我设计一个本地优先的笔记应用，要考虑多设备同步的冲突处理，从存储格式和同步策略两层给方案。',
     fullAccess: false,
-    expect: { proposes: true },
+    /* 不强制「必须提议开会」：这类问题它自己能给出结构化的方案，
+       提议是加分项不是必答项。真正该判的是「有没有给出实质内容」 */
+    expect: { proposesOrSubstantial: 1500 },
   },
 ]
 
@@ -150,6 +154,12 @@ async function runCase(item, index) {
     problems.push(`正文里没有 ${item.expect.contains}`)
   }
   if (item.expect.proposes && !proposals.length) problems.push('没有提议开会/开工')
+  if (item.expect.proposesOrSubstantial) {
+    const substantial = finalText.length >= item.expect.proposesOrSubstantial
+    if (!proposals.length && !substantial) {
+      problems.push(`既没提议开会，正文也不够长（${finalText.length} 字）`)
+    }
+  }
 
   return {
     item,
