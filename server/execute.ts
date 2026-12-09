@@ -71,8 +71,14 @@ const DEFAULT_WALL_CLOCK = 6 * 60 * 1000
  * 实测「对比项目文档和代码」62 秒就用了 21 万。
  */
 /* 同一个工具在一轮里最多调几次：超过就说明「换方法」比「再试一次」更该做 */
-const MAX_SAME_TOOL = 16
-const MAX_TOOL_CALLS = 60
+/**
+ * 同一个工具最多调多少次。
+ *
+ * 16 太紧了：写脚本→跑→看报错→改→再跑，这种调试本来就是十几次 run_command。
+ * 真正防死循环的是「同参数三次」那条（STUCK_THRESHOLD），这里是粗兜底，放宽到 40。
+ */
+const MAX_SAME_TOOL = 40
+const MAX_TOOL_CALLS = 100
 const STEER_AT = 8
 
 const STUCK_THRESHOLD = 3
@@ -195,6 +201,43 @@ function withTimeout<T>(task: Promise<T>, ms: number, fallback: T): Promise<T> {
   })
 }
 
+/**
+ * 发请求前的最后一道闸：每条 assistant(tool_calls) 后面必须配齐 tool 消息。
+ *
+ * 为什么要有这道闸：协议要求「声明了几个调用，就必须有几条回执」，
+ * 少一条整个请求就被 400 打回、run 当场中止。分支很多（收口、禁用、重复、取消），
+ * 逐个补容易漏 —— 与其保证「每条分支都记得补」，不如在发出去之前统一检查一遍。
+ *
+ * 补的回执写的是「没有执行」，不是「执行成功」：宁可让它知道缺了，也不要骗它。
+ */
+export function ensureToolPairing(messages: ChatMessage[]): number {
+  let repaired = 0
+  for (let index = 0; index < messages.length; index += 1) {
+    const message = messages[index]
+    if (message.role !== 'assistant' || !message.toolCalls?.length) continue
+
+    const answered = new Set<string>()
+    let next = index + 1
+    while (next < messages.length && messages[next].role === 'tool') {
+      answered.add((messages[next] as { toolCallId: string }).toolCallId)
+      next += 1
+    }
+
+    const missing = message.toolCalls.filter((call) => !answered.has(call.id))
+    if (!missing.length) continue
+
+    const receipts = missing.map((call) => ({
+      role: 'tool' as const,
+      toolCallId: call.id,
+      content: '（这个调用没有执行，也没有结果 —— 不要假设它成功）',
+    }))
+    messages.splice(next, 0, ...receipts)
+    repaired += receipts.length
+    index = next + receipts.length - 1
+  }
+  return repaired
+}
+
 /** 稳定的调用签名：同工具 + 同参数视为一次重复 */
 const signatureOf = (name: string, args: Record<string, unknown>) => {
   const keys = Object.keys(args).sort()
@@ -253,8 +296,8 @@ export async function executeRun(
     depth?: boolean
     reviewClient?: ModelClient
     review?: boolean
-    /** 测试用：把「同一工具几次算打转」调小，否则要跑十七轮才能覆盖收口分支 */
-    limits?: { sameTool?: number; total?: number }
+    /** 测试用：把阈值调小，否则要跑几十轮才能覆盖收口分支 */
+    limits?: { sameTool?: number; total?: number; ban?: number }
   } = {},
 ): Promise<void> {
   const run = registry.get(runId)
@@ -537,6 +580,7 @@ export async function executeRun(
   const depth = options.depth !== false && mode === 'deep'
   const maxSameTool = options.limits?.sameTool ?? MAX_SAME_TOOL
   const maxToolCalls = options.limits?.total ?? MAX_TOOL_CALLS
+  const banAt = options.limits?.ban ?? 25
   /* G2：深度模式默认换推理模型（provider 没配就还是原来那个） */
   const model = modelForDepth(provider, request.model, mode)
   if (model !== request.model) {
@@ -634,6 +678,16 @@ export async function executeRun(
          分两次算会出现「模型看得见、点下去却未知工具」 */
       const stepTools = availableTools()
       const toolByName = new Map(stepTools.map((tool) => [tool.name, tool]))
+
+      /* 发出去之前先自查一遍配对：任何一条分支漏了回执，都在这里补上 */
+      const repaired = ensureToolPairing(messages)
+      if (repaired) {
+        registry.emit(runId, {
+          type: 'task.note',
+          taskId: runId,
+          text: `补了 ${repaired} 条工具回执（消息序列有缺口，已按协议修正）`,
+        })
+      }
 
       for await (const chunk of client.stream({
         baseUrl: provider.baseUrl,
@@ -843,8 +897,9 @@ export async function executeRun(
           stopNote = `停下来：${reason}。不要再调用任何工具，也不要说「我再试一次」。用已经拿到的信息回答：做到了什么、卡在哪、建议用户下一步怎么做（例如换关键词、直接给链接、或改用 fetch_images）。`
           break
         }
-        /* 第 10 次：不再只是「提示」，直接禁止再用它 —— 提示语它已经看过了，没用 */
-        if (used === 10) {
+        /* 同一个工具用满 25 次才禁：10 次对「写脚本-跑-改」的节奏来说太早，
+           很多任务会在第 11 次才跑通 */
+        if (used === banAt) {
           banned.add(call.name)
           /* 反复失败本身就是「该把正确用法固化成技能」的信号：缺的不是重试，是封装 */
           const stuck = proposeSkill(detectBannedTrigger({ tool: call.name, used }))

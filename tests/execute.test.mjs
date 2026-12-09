@@ -270,7 +270,7 @@ test('不设 token 上限：花过 60 万也继续跑完', async () => {
   }
 })
 
-test('同一个工具换着参数刷 16 次：不再判失败，而是关掉工具逼它收口', async () => {
+test('同一个工具换着参数刷很多次：不再判失败，而是关掉工具逼它收口', async () => {
   const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
   try {
     let step = 0
@@ -294,7 +294,8 @@ test('同一个工具换着参数刷 16 次：不再判失败，而是关掉工�
       },
     }
 
-    const { snapshot, events } = await run(root, client)
+    /* 阈值调小跑得快：默认是 40 次收口、25 次禁用，这里验的是「收口」这套动作本身 */
+    const { snapshot, events } = await run(root, client, { options: { limits: { sameTool: 16, ban: 10 } } })
     assert.equal(snapshot.status, 'done', '不能只给用户一句失败')
     assert.equal(closingSawTools, false, '收口轮不能再给工具')
     assert.equal(bannedOnce, true, '第 10 次后应把工具从列表里移除')
@@ -831,7 +832,7 @@ test('第 10 次禁用工具：提示排在 tool 回执之后，不再破坏配�
     ])
     const client = recorder([...tenCalls, [{ type: 'text', text: '列不出来' }, { type: 'done', reason: 'stop' }]])
 
-    await run(root, client, { goal: '看看目录' })
+    await run(root, client, { goal: '看看目录', options: { limits: { ban: 10 } } })
 
     for (const [index, batch] of client.batches.entries()) {
       assert.equal(brokenPairing(batch), '', `第 ${index + 1} 次请求的消息序列坏了`)
@@ -901,4 +902,34 @@ test('正常说「已修复」但真的改过文件：不误伤', async () => {
   } finally {
     await rm(root, { recursive: true, force: true })
   }
+})
+
+/* ---------- 最后一道闸：发请求前修配对 ---------- */
+
+test('配对闸：缺回执的调用会被补上，且补的是「没执行」不是「成功」', async () => {
+  const { ensureToolPairing } = await import('../server/execute.ts')
+  const messages = [
+    { role: 'user', content: '开始' },
+    { role: 'assistant', content: '', toolCalls: [{ id: 'a', name: 'list_dir', args: '{}' }, { id: 'b', name: 'list_dir', args: '{}' }] },
+    { role: 'tool', toolCallId: 'a', content: '结果 a' },
+    { role: 'assistant', content: '继续' },
+  ]
+  const repaired = ensureToolPairing(messages)
+  assert.equal(repaired, 1)
+  assert.equal(messages[2].toolCallId, 'a')
+  assert.equal(messages[3].role, 'tool')
+  assert.equal(messages[3].toolCallId, 'b')
+  assert.match(messages[3].content, /没有执行/)
+  assert.equal(brokenPairing(messages), '')
+})
+
+test('配对闸：序列本来就完整时一个字都不改', async () => {
+  const { ensureToolPairing } = await import('../server/execute.ts')
+  const messages = [
+    { role: 'assistant', content: '', toolCalls: [{ id: 'a', name: 'list_dir', args: '{}' }] },
+    { role: 'tool', toolCallId: 'a', content: '结果' },
+    { role: 'user', content: '继续' },
+  ]
+  assert.equal(ensureToolPairing(messages), 0)
+  assert.equal(messages.length, 3)
 })

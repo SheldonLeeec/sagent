@@ -14,11 +14,34 @@
  */
 import { execFileSync } from 'node:child_process'
 import { cp, readdir, rm, stat } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 const args = process.argv.slice(2)
 const dirArg = args.find((item) => item.startsWith('--dir='))
 const skipBuild = args.includes('--skip-build')
+
+/**
+ * 正在运行的那个 Sagent 在哪。
+ *
+ * 为什么先看进程：应用可以从任意目录启动（拷一份到别处跑、绿色版、旧安装目录）。
+ * 补丁打到「最新的 release-app」而用户跑的是另一份，就会出现
+ * 「明明修了却没生效」—— 这件事已经发生过一次，不能再靠猜。
+ */
+function runningApp() {
+  try {
+    const exe = execFileSync('powershell', [
+      '-NoProfile',
+      '-Command',
+      '(Get-Process Sagent -ErrorAction SilentlyContinue | Select-Object -First 1).Path',
+    ], { encoding: 'utf8' }).trim()
+    if (!exe) return null
+    const root = dirname(exe)
+    const unpacked = join(root, 'resources', 'app.asar.unpacked')
+    return { root, unpacked }
+  } catch {
+    return null
+  }
+}
 
 /** 找最新的 release-appN：按目录名里的数字排，不按时间（时间会被复制/解压打乱） */
 async function newestRelease() {
@@ -36,12 +59,18 @@ async function newestRelease() {
 
 const target = dirArg
   ? { root: dirArg.slice(6), unpacked: join(dirArg.slice(6), 'win-unpacked', 'resources', 'app.asar.unpacked') }
-  : await newestRelease()
+  : runningApp() ?? await newestRelease()
 
 if (!target) {
-  console.error('[patch] 没找到 release-app*/win-unpacked，先跑一次 npm run app:dir')
+  console.error('[patch] 没找到正在运行的应用，也没有 release-app*/win-unpacked')
   process.exit(1)
 }
+
+if (await stat(target.unpacked).then(() => true).catch(() => false) === false) {
+  console.error(`[patch] ${target.root} 下没有 resources/app.asar.unpacked，不像一个装好的应用`)
+  process.exit(1)
+}
+console.log(`[patch] 目标：${target.root}`)
 
 if (!skipBuild) {
   console.log('[patch] 编译服务端与前端…')
