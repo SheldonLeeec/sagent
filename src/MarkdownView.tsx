@@ -277,9 +277,11 @@ function ComponentFallback({ body }: { body: string }) {
   )
 }
 
-function Component({ name, body, closed }: { name: string; body: string; closed: boolean }) {
-  /* 流式未闭合：先画骨架，等收尾再填内容 —— 避免整块突然蹦出来 */
-  if (!closed) {
+function Component({ name, body, closed, streaming }: { name: string; body: string; closed: boolean; streaming: boolean }) {
+  /* 流式未闭合：先画骨架，等收尾再填内容 —— 避免整块突然蹦出来。
+     但**收尾后还没闭合**就不能再画骨架了：模型忘了写结尾的 `:::` 时，
+     用户看到的是两条灰条，内容全丢。这时候按已闭合处理，能渲染多少算多少。 */
+  if (!closed && streaming) {
     return (
       <div className="cb cb-skeleton" aria-busy>
         <div className="cb-skeleton-title">{name}</div>
@@ -415,7 +417,7 @@ function Component({ name, body, closed }: { name: string; body: string; closed:
   return <pre className="md-code"><code>{body}</code></pre>
 }
 
-function renderBlock(block: Block, key: number) {
+function renderBlock(block: Block, key: number, streaming = false) {
   switch (block.kind) {
     case 'heading': {
       const Tag = (`h${Math.min(block.level + 2, 6)}`) as 'h3' | 'h4' | 'h5' | 'h6'
@@ -469,7 +471,7 @@ function renderBlock(block: Block, key: number) {
     case 'quote':
       return <blockquote className="md-quote" key={key}>{inline(block.text)}</blockquote>
     case 'component':
-      return <Component key={key} name={block.name} body={block.body} closed={block.closed} />
+      return <Component key={key} name={block.name} body={block.body} closed={block.closed || !streaming} streaming={streaming} />
     case 'hr':
       return <hr className="md-hr" key={key} />
     default:
@@ -480,6 +482,10 @@ function renderBlock(block: Block, key: number) {
   }
 }
 
-export function Markdown({ text }: { text: string }) {
-  return <>{parseBlocks(text).map(renderBlock)}</>
+/**
+ * streaming 决定「没闭合的围栏」怎么画：
+ * 流式时画骨架（内容还会长出来），结束后按已闭合解析（模型可能忘了写 `:::`）。
+ */
+export function Markdown({ text, streaming = false }: { text: string; streaming?: boolean }) {
+  return <>{parseBlocks(text).map((block, index) => renderBlock(block, index, streaming))}</>
 }

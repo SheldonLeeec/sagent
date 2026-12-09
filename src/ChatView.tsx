@@ -387,7 +387,7 @@ function AssistantEntry({ entry, onRegenerate, onProposal, onDismissProposal, on
           {entry.text
             ? (
               <div className="assistant-body streaming">
-                <Markdown text={entry.text} />
+                <Markdown text={entry.text} streaming />
                 <span className="type-caret" />
               </div>
             )

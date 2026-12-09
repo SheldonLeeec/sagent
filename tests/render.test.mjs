@@ -102,10 +102,12 @@ test('product 卡片：名称/参数/价格/判断各就各位', () => {
   assert.match(out, /cb-product-price.*989 元/)
 })
 
-test('围栏没闭合时渲染骨架，不把半截内容漏出来', () => {
+test('围栏没闭合但已收尾：按内容渲染，不画骨架', () => {
+  /* 旧策略是一律画骨架，结果模型忘了写结尾时用户只看到两条灰条、内容全丢 */
   const out = html([':::steps', '1. 第一步'].join('\n'))
-  assert.match(out, /cb-skeleton/)
-  assert.ok(!out.includes('第一步'))
+  assert.match(out, /cb-steps/)
+  assert.match(out, /第一步/)
+  assert.equal(/cb-skeleton/.test(out), false)
 })
 
 test('围栏跟在正文后面也能渲染（被段落吞掉的老 bug）', () => {
@@ -364,4 +366,24 @@ test('危险命令：对话框里出现「允许执行」，并显示原命令',
   assert.match(out, /rm -rf \//)
   assert.match(out, /允许执行/)
   assert.match(out, /拒绝/)
+})
+
+test('围栏忘了写结尾：收尾后照样渲染表格，不能只剩骨架', () => {
+  /* 模型偶尔漏掉结尾的 :::，之前会一直画灰条，内容全丢 */
+  const text = [
+    ':::compare',
+    '| 方案 | 成本 |',
+    '| --- | --- |',
+    '| A | 3 |',
+  ].join('\n')
+  const out = html(text)
+  assert.match(out, /<table>/)
+  assert.match(out, /成本/)
+  assert.equal(/cb-skeleton/.test(out), false, '收尾后不该再画骨架')
+})
+
+test('流式未闭合：仍然画骨架（内容还会长出来）', () => {
+  const text = ':::compare\n| 方案 | 成本 |'
+  const out = renderToStaticMarkup(React.createElement(Markdown, { text, streaming: true }))
+  assert.match(out, /cb-skeleton/)
 })
