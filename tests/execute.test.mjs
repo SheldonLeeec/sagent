@@ -506,7 +506,8 @@ function recorder(steps) {
     batches,
     async *stream(input) {
       models.push(input.model)
-      batches.push(input.messages)
+      /* 快照：messages 是同一个数组，边跑边改，存引用的话每条记录都会变成最终状态 */
+      batches.push(input.messages.map((message) => ({ ...message })))
       seen.push(input.messages.filter((message) => message.role !== 'system').map((message) => message.content ?? '').join('\n---\n'))
       const step = steps[Math.min(index, steps.length - 1)]
       index += 1
@@ -815,6 +816,88 @@ test('没给 id 的 tool_call：补一个稳定 id，别让 tool 消息配不上
     for (const batch of client.batches) assert.equal(brokenPairing(batch), '')
     const assistant = client.batches[1].find((message) => message.toolCalls?.length)
     assert.ok(assistant.toolCalls[0].id, '空 id 会被 API 拒')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('第 10 次禁用工具：提示排在 tool 回执之后，不再破坏配对', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    /* 参数每次都不一样：否则第 3 次就触发「同参数打转」的收口，根本走不到第 10 次 */
+    const tenCalls = Array.from({ length: 10 }, (_, index) => [
+      call('list_dir', { path: `./${index}` }, 'c1'),
+      { type: 'done', reason: 'tool_calls' },
+    ])
+    const client = recorder([...tenCalls, [{ type: 'text', text: '列不出来' }, { type: 'done', reason: 'stop' }]])
+
+    await run(root, client, { goal: '看看目录' })
+
+    for (const [index, batch] of client.batches.entries()) {
+      assert.equal(brokenPairing(batch), '', `第 ${index + 1} 次请求的消息序列坏了`)
+    }
+    /* 第 10 次调用之后才说「已移除」，而且必须排在 tool 消息之后 */
+    const last = client.batches[client.batches.length - 1]
+    const banIndex = last.findIndex((message) => message.role === 'user' && /已经从工具列表里移除/.test(message.content ?? ''))
+    assert.ok(banIndex > 0, '应该发出「已移除」的提示')
+    /* 只要排在所有 tool 回执之后就行：前面可能还夹着一条技能提议 */
+    const lastTool = last.map((message) => message.role).lastIndexOf('tool')
+    assert.ok(banIndex > lastTool, '提示必须排在 tool 回执之后')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('同参数试三次触发收口：两个调用都要有回执', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const same = () => [
+      { type: 'tool_call', index: 0, id: 'c1', name: 'list_dir', argsDelta: '{"path":"."}' },
+      { type: 'tool_call', index: 1, id: 'c2', name: 'list_dir', argsDelta: '{"path":"."}' },
+      { type: 'done', reason: 'tool_calls' },
+    ]
+    const client = recorder([same(), same(), same(), [{ type: 'text', text: '还是不行' }, { type: 'done', reason: 'stop' }]])
+
+    const { events } = await run(root, client, { goal: '看看目录' })
+    assert.ok(events.some((event) => event.type === 'task.note' && /同样的参数/.test(event.text)))
+
+    for (const [index, batch] of client.batches.entries()) {
+      assert.equal(brokenPairing(batch), '', `第 ${index + 1} 次请求的消息序列坏了`)
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('说做了却没做：没动过文件却说「已删除」，要被打回重说', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const client = recorder([
+      [{ type: 'text', text: '已删除 60 个文件，下载完成，共 31 张原图。' }, { type: 'done', reason: 'stop' }],
+    ])
+    const { events } = await run(root, client, { goal: '把旧的删掉重新下载' })
+
+    assert.ok(client.batches.length >= 2, '应该被打回一次')
+    assert.match(
+      client.batches[1].map((message) => message.content ?? '').join('\n'),
+      /没有改动任何文件/,
+    )
+    assert.ok(events.some((event) => event.type === 'run.finished'))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('正常说「已修复」但真的改过文件：不误伤', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const client = recorder([
+      [call('write_file', { path: 'a.txt', content: 'hi' }), { type: 'done', reason: 'tool_calls' }],
+      [{ type: 'text', text: '已修复 a.txt' }, { type: 'done', reason: 'stop' }],
+    ])
+    await run(root, client, { fullAccess: true, goal: '写一个 a.txt' })
+    const joined = client.batches.flat().map((message) => message.content ?? '').join('\n')
+    assert.equal(/没有改动任何文件/.test(joined), false)
   } finally {
     await rm(root, { recursive: true, force: true })
   }

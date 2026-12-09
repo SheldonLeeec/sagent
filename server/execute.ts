@@ -124,6 +124,20 @@ const reviewHint = (issues: string[]) => [
 ].join('\n')
 
 /**
+ * 「说做了」的说法。
+ *
+ * 只认「已 + 动作」和「X 完成」这两种明确句式：模型编执行记录时就是这么写的
+ * （「已删除」「下载完成」）。不认「已完成」这种泛指，否则一句「已完成分析」也会被拦。
+ */
+const ACTION_CLAIM = /已(删除|清空|下载|重下|写入|修改|修复|保存|生成|创建|移动|重命名|覆盖|上传)|(删除|下载|清空|重下|写入|修改|修复)完成/
+
+const claimHint = [
+  '（你这一轮没有改动任何文件，但回答里写了「已删除 / 已下载」这类动作。',
+  '要么现在真的执行，把工具输出拿出来；要么改成「我还没做，需要你确认」。',
+  '不要描述没有发生的事 —— 用户按你说的去目录里看，会发现东西根本没动。）',
+].join('')
+
+/**
  * 偏好候选的冷却：同一个会话十分钟内只问一次。
  *
  * 不设冷却的话，第二条消息之后的每一轮都会多一次小调用 ——
@@ -540,6 +554,15 @@ export async function executeRun(
   let verifyNudged = false
   /* F3：自查只做一次，且只在真的动过文件时做 */
   let reviewed = false
+  /* 说做了却没做：只纠正一次 */
+  let claimChecked = false
+  /**
+   * 收口时要说的话。
+   *
+   * 不能当场插进消息里：那条消息会落在 assistant(tool_calls) 与 tool 结果之间，
+   * 下一次请求就是 400。先记下来，等这一轮所有 tool 回执都补齐了再说。
+   */
+  let stopNote: string | null = null
   /* 这一轮做过的动作（给自查用）：`read_file src/a.ts` 这种 */
   const actions: string[] = []
 
@@ -694,6 +717,22 @@ export async function executeRun(
           }
         }
 
+        /**
+         * 说做了却没做：这一轮没有改动任何文件，回答里却有「已删除 / 下载完成」。
+         *
+         * 为什么要拦：模型在「要交一份报告」的压力下，会把「应该发生的结果」写成
+         * 「已经发生」，而且写得比真的做完还详细。它自己看不出问题 ——
+         * 同一个上下文里，它的「记忆」就是它自己编的那套。
+         * 这里不花一次调用，只做一件事：拿工具记录对一下，对不上就让它重说。
+         */
+        if (!closing && !claimChecked && writes.length === 0 && ACTION_CLAIM.test(text)) {
+          claimChecked = true
+          stepLimit = Math.max(stepLimit, step + 1)
+          messages.push({ role: 'assistant', content: text })
+          messages.push({ role: 'user', content: claimHint })
+          continue
+        }
+
         /* 正文里可能引用了磁盘上不存在的图片（模型没调工具时照着编）。
            流式已经发出去了，这里核对后发一次整段替换，别让用户对着破图猜。 */
         let safe = await dropMissingImageRefs(text).catch(() => ({ text, dropped: [] as string[] }))
@@ -801,11 +840,7 @@ export async function executeRun(
               content: '（已停止：本轮不再执行这个调用，改用已有信息给结论）',
             })
           }
-          flushHints()
-          messages.push({
-            role: 'user',
-            content: `停下来：${reason}。不要再调用任何工具，也不要说「我再试一次」。用已经拿到的信息回答：做到了什么、卡在哪、建议用户下一步怎么做（例如换关键词、直接给链接、或改用 fetch_images）。`,
-          })
+          stopNote = `停下来：${reason}。不要再调用任何工具，也不要说「我再试一次」。用已经拿到的信息回答：做到了什么、卡在哪、建议用户下一步怎么做（例如换关键词、直接给链接、或改用 fetch_images）。`
           break
         }
         /* 第 10 次：不再只是「提示」，直接禁止再用它 —— 提示语它已经看过了，没用 */
@@ -814,11 +849,17 @@ export async function executeRun(
           /* 反复失败本身就是「该把正确用法固化成技能」的信号：缺的不是重试，是封装 */
           const stuck = proposeSkill(detectBannedTrigger({ tool: call.name, used }))
           if (stuck) hints.push(skillHint(stuck))
-          flushHints()
-          messages.push({
-            role: 'user',
-            content: `${call.name} 已经从工具列表里移除（你试了 10 次都没解决问题）。改用别的工具（找图用 fetch_images），或者直接告诉用户卡在哪、下一步怎么办。不要再申请用它。`,
-          })
+          /**
+           * 只入队，不在这里插消息。
+           *
+           * 早先这里直接 flushHints + push user，位置就在「assistant(tool_calls)」和
+           * 这次调用的 tool 结果之间 —— 消息序列成了 assistant → user → tool，
+           * 下一次请求必被 API 以 400 拒掉（用户看到的「运行中止」）。
+           * 提示必须排在所有 tool 结果之后。
+           */
+          hints.push(
+            `${call.name} 已经从工具列表里移除（你试了 10 次都没解决问题）。改用别的工具（找图用 fetch_images），或者直接告诉用户卡在哪、下一步怎么办。不要再申请用它。`,
+          )
         }
 
         const signature = signatureOf(call.name, args)
@@ -843,11 +884,15 @@ export async function executeRun(
             taskId: runId,
             text: `「${describeCall(call.name, args)}」已经用同样的参数试了 ${repeats} 次，改为收口：不再调工具，用已有信息给结论`,
           })
-          flushHints()
-          messages.push({
-            role: 'user',
-            content: `停下来：${describeCall(call.name, args)} 已经用同样参数试了 ${repeats} 次，不会有新结果。不要再调用任何工具，用现有信息回答：做到了什么、卡在哪、建议用户下一步怎么做。`,
-          })
+          /* 和上面的收口一样：先给没执行的调用补回执，再说话 */
+          for (const rest of calls.slice(index)) {
+            messages.push({
+              role: 'tool',
+              toolCallId: rest.id,
+              content: '（已停止：本轮不再执行这个调用，改用已有信息给结论）',
+            })
+          }
+          stopNote = `停下来：${describeCall(call.name, args)} 已经用同样参数试了 ${repeats} 次，不会有新结果。不要再调用任何工具，用现有信息回答：做到了什么、卡在哪、建议用户下一步怎么做。`
           break
         }
 
@@ -903,6 +948,11 @@ export async function executeRun(
 
       /* 本轮的 tool 结果都回填完了，这时才补提示：位置错了会破坏调用配对 */
       flushHints()
+      /* 收口的话排在最后：此时所有 tool 回执都齐了，插 user 才是安全的 */
+      if (stopNote) {
+        messages.push({ role: 'user', content: stopNote })
+        stopNote = null
+      }
 
       /* 进入收口轮：下一轮不带工具，只让它把话说完 */
       if (closing) continue
