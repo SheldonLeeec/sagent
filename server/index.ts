@@ -25,7 +25,8 @@ import { isTrustedRequest, tokenOk } from './trust.ts'
 import { deleteConversation, loadState, saveConversation, saveWorkspaces } from './state.ts'
 import { executeRun } from './execute.ts'
 import { localMemory } from './memory.ts'
-import { readCalls, removeSkill, scanSkills, setSkillDisabled } from './skills/index.ts'
+import { rememberFact } from './memoryPolicy.ts'
+import { readCalls, removeSkill, scanSkills, setSkillStatus } from './skills/index.ts'
 import { readImage, readThumb, saveImage } from './images.ts'
 import { listChangeDetails, listChanges, undoChanges } from './changes.ts'
 import { pruneRunLogs, readRunLog, saveRunLog } from './runLog.ts'
@@ -377,13 +378,14 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       fail(res, 400, '内容太短：至少写两个字，否则记下来也读不出意思')
       return
     }
-    const entry = await localMemory.append({
+    /* 手动写入也走同一套策略：去重 + 说「改成…」时让旧说法失效 */
+    const saved = await rememberFact(localMemory, {
       kind,
       text,
       workspaceId: typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
       source: 'manual',
     })
-    send(res, 200, { entry } as unknown as Json)
+    send(res, 200, { entry: saved.entry, superseded: saved.superseded } as unknown as Json)
     return
   }
 
@@ -410,6 +412,21 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     return
   }
 
+  /* 失效与恢复：旧结论不删，只是不再注入。误判要能一键回头 */
+  const memoryLife = /^\/api\/memory\/([^/]+)\/(invalidate|restore)$/.exec(path)
+  if (memoryLife && method === 'POST') {
+    const id = decodeURIComponent(memoryLife[1])
+    const entry = memoryLife[2] === 'invalidate'
+      ? await localMemory.invalidate(id)
+      : await localMemory.restore(id)
+    if (!entry) {
+      fail(res, 404, '这条记忆不存在')
+      return
+    }
+    send(res, 200, { entry } as unknown as Json)
+    return
+  }
+
   /* 技能：列表 / 启停 / 删除。技能住在工作区里，所以每个请求都要带 dir */
   if (method === 'GET' && path === '/api/skills') {
     const dir = url.searchParams.get('dir') ?? ''
@@ -424,7 +441,8 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       when: skill.when,
       calls: skill.calls,
       failures: skill.failures,
-      disabled: skill.disabled,
+      status: skill.status,
+      idleRuns: skill.idleRuns,
       createdAt: skill.createdAt,
       lastUsedAt: skill.lastUsedAt,
       ...(skill.lastError ? { lastError: skill.lastError } : {}),
@@ -436,15 +454,20 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   }
 
   if (method === 'POST' && path === '/api/skills/toggle') {
-    const body = await readBody(req, 8 * 1024) as { dir?: unknown; name?: unknown; disabled?: unknown }
+    const body = await readBody(req, 8 * 1024) as { dir?: unknown; name?: unknown; status?: unknown }
     const dir = typeof body.dir === 'string' ? body.dir : ''
     const name = typeof body.name === 'string' ? body.name : ''
+    const status = body.status
     if (!dir || !name) {
       fail(res, 400, '缺少 dir 或 name')
       return
     }
+    if (status !== 'active' && status !== 'disabled' && status !== 'archived') {
+      fail(res, 400, 'status 只能是 active / disabled / archived')
+      return
+    }
     try {
-      await setSkillDisabled(dir, name, body.disabled === true)
+      await setSkillStatus(dir, name, status)
     } catch (error) {
       fail(res, 400, error instanceof Error ? error.message : String(error))
       return

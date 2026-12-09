@@ -144,3 +144,16 @@ test('memory.proposed 挂成候选卡，不自动入库', () => {
   assert.equal(entry.memoryProposal.items[0].text, '用户偏好用 pnpm')
   assert.equal(entry.memoryProposal.items[0].state, undefined, '默认是待确认')
 })
+
+test('memory.remembered 带被取代的旧说法时，一行里说清', () => {
+  const entry = applyEvent(base, {
+    type: 'memory.remembered',
+    taskId: 'r1',
+    kind: 'profile',
+    text: '项目改用 npm 管理依赖',
+    superseded: '项目用 pnpm 管理依赖',
+  })
+  assert.match(entry.trace[0].text, /已记住/)
+  assert.match(entry.trace[0].text, /旧说法/)
+  assert.match(entry.trace[0].text, /pnpm/)
+})

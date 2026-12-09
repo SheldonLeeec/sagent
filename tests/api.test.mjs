@@ -223,26 +223,26 @@ test('技能接口：列表带触发条件、次数与最近调用', async () =>
   assert.ok(skill)
   assert.equal(skill.when, '当用户要测试接口时使用')
   assert.equal(skill.calls, 0)
-  assert.equal(skill.disabled, false)
+  assert.equal(skill.status, 'active')
   assert.deepEqual(skill.recent, [])
 })
 
 test('技能接口：停用写回统计，再启用能恢复', async () => {
   const off = await json('/api/skills/toggle', {
     method: 'POST',
-    body: JSON.stringify({ dir: skillRoot, name: 'api-demo', disabled: true }),
+    body: JSON.stringify({ dir: skillRoot, name: 'api-demo', status: 'disabled' }),
   })
   assert.equal(off.status, 200)
 
   const after = await json(`/api/skills?dir=${encodeURIComponent(skillRoot)}`)
-  assert.equal(after.body.skills.find((item) => item.name === 'api-demo').disabled, true)
+  assert.equal(after.body.skills.find((item) => item.name === 'api-demo').status, 'disabled')
 
   await json('/api/skills/toggle', {
     method: 'POST',
-    body: JSON.stringify({ dir: skillRoot, name: 'api-demo', disabled: false }),
+    body: JSON.stringify({ dir: skillRoot, name: 'api-demo', status: 'active' }),
   })
   const back = await json(`/api/skills?dir=${encodeURIComponent(skillRoot)}`)
-  assert.equal(back.body.skills.find((item) => item.name === 'api-demo').disabled, false)
+  assert.equal(back.body.skills.find((item) => item.name === 'api-demo').status, 'active')
 })
 
 test('技能接口：非法名字 400，合法删除后列表里消失', async () => {
@@ -284,6 +284,31 @@ test('记忆接口：手动新增与修改，空/非法内容要挡', async () =
 
   const missing = await json('/api/memory/m-nope', { method: 'PATCH', body: JSON.stringify({ text: '改不到' }) })
   assert.equal(missing.status, 404)
+
+  /* 失效与恢复：不删，只是不再注入 */
+  const dead = await json(`/api/memory/${encodeURIComponent(id)}/invalidate`, { method: 'POST', body: '{}' })
+  assert.equal(dead.status, 200)
+  assert.ok(dead.body.entry.validTo)
+  const afterDead = await json('/api/memory?kind=profile')
+  assert.ok(afterDead.body.entries.find((entry) => entry.id === id).validTo, '列表里仍能看到，但带 validTo')
+
+  const back = await json(`/api/memory/${encodeURIComponent(id)}/restore`, { method: 'POST', body: '{}' })
+  assert.equal(back.status, 200)
+  assert.equal(back.body.entry.validTo, undefined)
+})
+
+test('记忆接口：说「改成…」时旧说法自动失效', async () => {
+  await json('/api/memory', {
+    method: 'POST',
+    body: JSON.stringify({ kind: 'project', workspaceId: 'ws-api', text: '项目用 pnpm 管理依赖' }),
+  })
+  const second = await json('/api/memory', {
+    method: 'POST',
+    body: JSON.stringify({ kind: 'project', workspaceId: 'ws-api', text: '项目改用 npm 管理依赖' }),
+  })
+  assert.equal(second.status, 200)
+  assert.ok(second.body.superseded, '旧的那条应该被标为失效')
+  assert.match(second.body.superseded.text, /pnpm/)
 })
 
 test('收尾：关服务并清临时目录', async () => {

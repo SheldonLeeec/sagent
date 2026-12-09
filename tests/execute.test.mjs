@@ -368,6 +368,18 @@ function storeMemory() {
     },
     async list(kind) { return kind ? entries.filter((entry) => entry.kind === kind) : entries },
     async update() { return null },
+    async invalidate(id) {
+      const hit = entries.find((entry) => entry.id === id)
+      if (!hit) return null
+      hit.validTo = Date.now()
+      return hit
+    },
+    async restore(id) {
+      const hit = entries.find((entry) => entry.id === id)
+      if (!hit) return null
+      delete hit.validTo
+      return hit
+    },
     async forget() { return true },
     async clear() { return 0 },
   }
@@ -456,6 +468,25 @@ test('偏好候选：已经有同样的画像就不再提', async () => {
       options: { candidateClient: candidate },
     })
     assert.equal(events.some((event) => event.type === 'memory.proposed'), false)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('「记住：改用…」：旧说法失效，事件里带上被取代的那条', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const memory = storeMemory()
+    await memory.append({ kind: 'profile', text: '项目用 pnpm 管理依赖' })
+    const client = scripted([[{ type: 'text', text: '好' }, { type: 'done', reason: 'stop' }]])
+
+    const { events } = await run(root, client, { memory, goal: '记住：项目改用 npm 管理依赖' })
+    const event = events.find((item) => item.type === 'memory.remembered')
+    assert.ok(event)
+    assert.match(event.superseded, /pnpm/, '事件里要说清顶掉了哪条')
+
+    const old = memory.entries.find((entry) => entry.text.includes('pnpm'))
+    assert.ok(old.validTo, '旧的应该标为失效')
   } finally {
     await rm(root, { recursive: true, force: true })
   }

@@ -41,6 +41,15 @@ const LOG_MAX_BYTES = 128 * 1024
 const LOG_KEEP_LINES = 200
 /** 连续失败到这个数就自动停用：一次失败是参数错，连着三次是技能本身坏了 */
 const DISABLE_AFTER = 3
+/**
+ * 连续这么多轮运行没被用到，就归档：不进工具表、不进目录，但代码留着。
+ *
+ * 20 轮是估的：一天几十条消息的工作区，大约一周会自然淘汰掉不再需要的技能。
+ * 归档不是删除，设置里点一下就能回来 —— 所以宁可早一点，别让目录被死技能占满。
+ */
+const ARCHIVE_AFTER = 20
+
+export type SkillStatus = 'active' | 'disabled' | 'archived'
 
 export type SkillHead = {
   name: string
@@ -56,8 +65,10 @@ export type SkillEntry = SkillHead & {
   failures: number
   /** 连续失败次数：成功清零 */
   streak: number
-  /** 连续失败到顶后被停用：不注入目录、不进工具表，但文件还在，设置里能恢复 */
-  disabled: boolean
+  /** active 正常；disabled 连续失败被停；archived 长期没用，降级但代码还在 */
+  status: SkillStatus
+  /** 连续多少轮运行没被调用过 */
+  idleRuns: number
   lastUsedAt: number
   lastError?: string
 }
@@ -70,12 +81,13 @@ type SkillStat = {
   calls: number
   failures: number
   streak: number
-  disabled: boolean
+  status: SkillStatus
+  idleRuns: number
   lastUsedAt: number
   lastError?: string
 }
 
-const emptyStat = (): SkillStat => ({ calls: 0, failures: 0, streak: 0, disabled: false, lastUsedAt: 0 })
+const emptyStat = (): SkillStat => ({ calls: 0, failures: 0, streak: 0, status: 'active', idleRuns: 0, lastUsedAt: 0 })
 
 const text = (value: unknown) => (typeof value === 'string' ? value : '')
 
@@ -299,11 +311,16 @@ async function readStats(root: string): Promise<Record<string, SkillStat>> {
         const number = Number(raw[key])
         return Number.isFinite(number) && number > 0 ? number : 0
       }
+      /* 老版本只有 disabled 布尔：迁移成三态，不写迁移脚本 */
+      const status: SkillStatus = raw.status === 'disabled' || raw.status === 'archived'
+        ? raw.status
+        : raw.disabled === true ? 'disabled' : 'active'
       out[name] = {
         calls: count('calls'),
         failures: count('failures'),
         streak: count('streak'),
-        disabled: raw.disabled === true,
+        status,
+        idleRuns: count('idleRuns'),
         lastUsedAt: count('lastUsedAt'),
         ...(typeof raw.lastError === 'string' && raw.lastError ? { lastError: raw.lastError.slice(0, 300) } : {}),
       }
@@ -356,14 +373,21 @@ export function skillDirOf(workspaceDir: string, name: string): string {
   return resolveInRoot(skillsRootOf(workspaceDir), name)
 }
 
-/** 启停：写统计文件。停用不删代码，用户随时能恢复 */
-export async function setSkillDisabled(workspaceDir: string, name: string, disabled: boolean): Promise<boolean> {
+/**
+ * 改状态：启用 / 停用 / 归档。
+ *
+ * 停用与归档都不删代码，用户随时能恢复 —— 这是「自动降级」敢自动的前提：
+ * 判断错了，点一下就能回来。
+ */
+export async function setSkillStatus(workspaceDir: string, name: string, status: SkillStatus): Promise<boolean> {
   skillDirOf(workspaceDir, name)
   const root = skillsRootOf(workspaceDir)
   const stats = await readStats(root)
   const current = stats[name] ?? emptyStat()
-  /* 重新启用时把连败清零，否则下一次失败会立刻又被停用 */
-  stats[name] = disabled ? { ...current, disabled: true } : { ...current, disabled: false, streak: 0 }
+  stats[name] = status === 'active'
+    /* 重新启用时把连败与缺勤清零：否则下一次失败或下一轮运行会立刻又被停用/归档 */
+    ? { ...current, status, streak: 0, idleRuns: 0 }
+    : { ...current, status }
   await mkdir(root, { recursive: true })
   await writeFile(join(root, STATS_FILE), JSON.stringify(stats), 'utf8')
   return true
@@ -428,7 +452,8 @@ export async function scanSkills(workspaceDir: string): Promise<{ skills: SkillE
         calls: stat0.calls,
         failures: stat0.failures,
         streak: stat0.streak,
-        disabled: stat0.disabled,
+        status: stat0.status,
+        idleRuns: stat0.idleRuns,
         lastUsedAt: stat0.lastUsedAt,
         ...(stat0.lastError ? { lastError: stat0.lastError } : {}),
       })
@@ -476,6 +501,8 @@ export async function createSkillLibrary(workspaceDir: string): Promise<SkillLib
     const at = Date.now()
     entry.calls += 1
     entry.lastUsedAt = at
+    /* 被用到就说明它还活着：归档倒计时归零 */
+    entry.idleRuns = 0
     if (ok) {
       entry.streak = 0
     } else {
@@ -483,9 +510,9 @@ export async function createSkillLibrary(workspaceDir: string): Promise<SkillLib
       entry.streak += 1
       entry.lastError = (error ?? '').slice(0, 300)
     }
-    const justDisabled = !ok && entry.streak >= DISABLE_AFTER && !entry.disabled
+    const justDisabled = !ok && entry.streak >= DISABLE_AFTER && entry.status === 'active'
     if (justDisabled) {
-      entry.disabled = true
+      entry.status = 'disabled'
       /* 立刻从工具表里摘掉：执行循环每一步都会重新取一次工具表，
          留着它会让「已停用」到本轮结束才生效 */
       toolMap.delete(`${TOOL_PREFIX}${name}`)
@@ -494,7 +521,8 @@ export async function createSkillLibrary(workspaceDir: string): Promise<SkillLib
       calls: entry.calls,
       failures: entry.failures,
       streak: entry.streak,
-      disabled: entry.disabled,
+      status: entry.status,
+      idleRuns: entry.idleRuns,
       lastUsedAt: entry.lastUsedAt,
       ...(entry.lastError ? { lastError: entry.lastError } : {}),
     }
@@ -551,10 +579,10 @@ export async function createSkillLibrary(workspaceDir: string): Promise<SkillLib
     },
   })
 
-  /* 停用的技能不进工具表：连续失败三次的东西还摆在模型面前，它一定会再试一次 */
+  /* 停用与归档的技能都不进工具表：连续失败三次、或者二十轮没人用的东西摆在模型面前，它一定会试 */
   const build = () => {
     toolMap = new Map(
-      entries.filter((entry) => !entry.disabled).map((entry) => [`${TOOL_PREFIX}${entry.name}`, buildTool(entry)]),
+      entries.filter((entry) => entry.status === 'active').map((entry) => [`${TOOL_PREFIX}${entry.name}`, buildTool(entry)]),
     )
   }
 
@@ -567,6 +595,40 @@ export async function createSkillLibrary(workspaceDir: string): Promise<SkillLib
   }
 
   await refresh()
+
+  /**
+   * 每轮运行给「没被用到」的技能记一次缺勤，到 ARCHIVE_AFTER 就归档。
+   *
+   * 放在建库时做（每轮一次），而不是运行结束时：结束时有多条返回路径，
+   * 漏一条就少记一次；建库只有一处。被用到的技能在 record() 里把计数清零，
+   * 所以「建库 +1、用一次归零」和「这一轮没用到」是等价的。
+   */
+  const bumpIdle = async () => {
+    if (!entries.length) return
+    let changed = false
+    for (const entry of entries) {
+      if (entry.status !== 'active') continue
+      entry.idleRuns += 1
+      changed = true
+      if (entry.idleRuns >= ARCHIVE_AFTER) entry.status = 'archived'
+      stats[entry.name] = {
+        calls: entry.calls,
+        failures: entry.failures,
+        streak: entry.streak,
+        status: entry.status,
+        idleRuns: entry.idleRuns,
+        lastUsedAt: entry.lastUsedAt,
+        ...(entry.lastError ? { lastError: entry.lastError } : {}),
+      }
+    }
+    if (!changed) return
+    build()
+    await mkdir(root, { recursive: true })
+      .then(() => writeFile(join(root, STATS_FILE), JSON.stringify(stats), 'utf8'))
+      .catch(() => {})
+  }
+
+  await bumpIdle()
 
   let createToolCache: Tool | null = null
 
@@ -685,16 +747,17 @@ export async function createSkillLibrary(workspaceDir: string): Promise<SkillLib
    * 第一条无论如何都给：目录里一个技能都不列，等于告诉模型「没有技能」。
    */
   const catalog = (charBudget = CATALOG_CHARS): string => {
-    /* 停用的不进目录：它已经进不了工具表，列出来只会让模型去调一个不存在的工具 */
-    const usable = entries.filter((entry) => !entry.disabled)
-    const off = entries.length - usable.length
+    /* 停用与归档的都不进目录：它们已经进不了工具表，列出来只会让模型去调一个不存在的工具 */
+    const usable = entries.filter((entry) => entry.status === 'active')
+    const disabled = entries.filter((entry) => entry.status === 'disabled').length
+    const archived = entries.filter((entry) => entry.status === 'archived').length
     if (!usable.length) {
-      /* 全被停用时也要说一句，否则用户以为技能没了 */
-      if (!off) return ''
+      if (!disabled && !archived) return ''
+      const why = [disabled ? `${disabled} 个连续失败被停用` : '', archived ? `${archived} 个长期没用已归档` : ''].filter(Boolean).join('、')
       return [
         '## 技能',
         '',
-        `- 现有 ${off} 个技能都因为连续失败被停用了（设置 → 技能 里可以恢复或删除）。`,
+        `- 现有技能都不可用：${why}（设置 → 技能 里可以恢复或删除）。`,
         '- 这一轮先按普通做法做；如果同类步骤反复出现，可以重新做一个。',
       ].join('\n')
     }
@@ -718,7 +781,8 @@ export async function createSkillLibrary(workspaceDir: string): Promise<SkillLib
       shown += 1
     }
     if (ranked.length > shown) lines.push(`- 还有 ${ranked.length - shown} 个没列出（list_dir ${SKILLS_DIR} 可以看全）`)
-    if (off) lines.push(`- 另有 ${off} 个技能因为连续失败被停用（设置 → 技能 里可以恢复）`)
+    if (disabled) lines.push(`- 另有 ${disabled} 个技能连续失败被停用（设置 → 技能 里可以恢复）`)
+    if (archived) lines.push(`- 另有 ${archived} 个技能长期没用到，已归档（设置 → 技能 里可以恢复）`)
     if (brokenList.length) {
       lines.push(`- 有 ${brokenList.length} 个技能读不出来（${brokenList.slice(0, 3).map((item) => item.dir).join('、')}），要修或删`)
     }

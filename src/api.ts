@@ -173,15 +173,25 @@ export const api = {
   forgetMemory: (id: string) =>
     request<{ ok: true }>(`/api/memory/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-  /* 手动记一条：kind=profile 跨工作区，project/daily 要带 workspaceId */
+  /* 手动记一条：kind=profile 跨工作区，project/daily 要带 workspaceId。
+     服务端会去重，并在「改成…」这类改口时把旧说法标为失效（superseded 回传） */
   addMemory: (input: { kind: MemoryKind; text: string; workspaceId?: string }) =>
-    request<{ entry: MemoryEntryView }>('/api/memory', { method: 'POST', body: JSON.stringify(input) }),
+    request<{ entry: MemoryEntryView; superseded?: MemoryEntryView }>('/api/memory', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
 
   updateMemory: (id: string, text: string) =>
     request<{ entry: MemoryEntryView }>(`/api/memory/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify({ text }),
     }),
+
+  invalidateMemory: (id: string) =>
+    request<{ entry: MemoryEntryView }>(`/api/memory/${encodeURIComponent(id)}/invalidate`, { method: 'POST', body: '{}' }),
+
+  restoreMemory: (id: string) =>
+    request<{ entry: MemoryEntryView }>(`/api/memory/${encodeURIComponent(id)}/restore`, { method: 'POST', body: '{}' }),
 
   clearMemory: (workspaceId?: string, kind?: MemoryKind) => {
     const query = new URLSearchParams()
@@ -195,8 +205,8 @@ export const api = {
   listSkills: (dir: string) =>
     request<{ skills: SkillView[]; broken: { dir: string; error: string }[] }>(`/api/skills?dir=${encodeURIComponent(dir)}`),
 
-  toggleSkill: (dir: string, name: string, disabled: boolean) =>
-    request<{ ok: true }>('/api/skills/toggle', { method: 'POST', body: JSON.stringify({ dir, name, disabled }) }),
+  toggleSkill: (dir: string, name: string, status: 'active' | 'disabled' | 'archived') =>
+    request<{ ok: true }>('/api/skills/toggle', { method: 'POST', body: JSON.stringify({ dir, name, status }) }),
 
   deleteSkill: (dir: string, name: string) =>
     request<{ ok: true }>(`/api/skills/${encodeURIComponent(name)}?dir=${encodeURIComponent(dir)}`, { method: 'DELETE' }),

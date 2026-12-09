@@ -238,7 +238,7 @@ export type RunEvent =
    * 要发出来是因为这件事不可见：记忆改了，提示词变了，下一轮模型的行为就不一样。
    * 不告诉用户，他既不知道记住了什么，也没机会发现记错了。
    */
-  | { type: 'memory.remembered'; taskId: string; kind: 'profile' | 'project'; text: string }
+  | { type: 'memory.remembered'; taskId: string; kind: 'profile' | 'project'; text: string; superseded?: string }
   /**
    * 提炼出的偏好候选，等用户点「记住」。
    *

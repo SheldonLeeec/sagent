@@ -299,6 +299,10 @@ export type MemoryEntryView = {
   at: number
   text: string
   source?: string
+  /** 从什么时候开始成立；默认等于 at，显式写出来是为了「这条是新说法」有据可查 */
+  validFrom?: number
+  /** 到什么时候不再成立（被新结论取代）。有值 = 已失效，注入时跳过，但不删除 */
+  validTo?: number
 }
 
 /* ───────────────────────── 技能 ───────────────────────── */
@@ -317,7 +321,10 @@ export type SkillView = {
   when: string
   calls: number
   failures: number
-  disabled: boolean
+  /** active 正常；disabled 连续失败被停；archived 长期没被用到，降级但代码还在 */
+  status: 'active' | 'disabled' | 'archived'
+  /** 连续多少轮运行没被调用过 */
+  idleRuns: number
   createdAt: number
   lastUsedAt: number
   lastError?: string

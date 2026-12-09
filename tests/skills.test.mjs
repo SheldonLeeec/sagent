@@ -12,7 +12,7 @@ import { join } from 'node:path'
 import { createRunRegistry } from '../server/runs.ts'
 import { executeRun } from '../server/execute.ts'
 import { buildSystemPrompt } from '../server/context.ts'
-import { checkName, createSkillLibrary, parseSkill, readCalls, removeSkill, renderSkill, scanSkills, setSkillDisabled } from '../server/skills/index.ts'
+import { checkName, createSkillLibrary, parseSkill, readCalls, removeSkill, renderSkill, scanSkills, setSkillStatus } from '../server/skills/index.ts'
 import { detectBannedTrigger, detectIntentTrigger, detectRepeatTrigger } from '../server/skills/trigger.ts'
 
 const provider = {
@@ -343,7 +343,7 @@ test('连续失败 3 次自动停用：工具表与目录都不再出现，但�
     assert.equal((await stat(join(dir, 'run.mjs'))).isFile(), true, '停用不删代码')
 
     const entry = library.list()[0]
-    assert.equal(entry.disabled, true)
+    assert.equal(entry.status, 'disabled')
     assert.equal(entry.streak, 3)
   })
 })
@@ -354,11 +354,11 @@ test('停用可恢复：重新启用后连败清零，工具回到表里', async
     const library = await createSkillLibrary(root)
     const tool = library.tools()[0]
     for (let i = 0; i < 3; i += 1) await tool.run({}, skillCtx(root))
-    assert.equal(library.list()[0].disabled, true)
+    assert.equal(library.list()[0].status, 'disabled')
 
-    await setSkillDisabled(root, 'recoverable', false)
+    await setSkillStatus(root, 'recoverable', 'active')
     const next = await createSkillLibrary(root)
-    assert.equal(next.list()[0].disabled, false)
+    assert.equal(next.list()[0].status, 'active')
     assert.equal(next.list()[0].streak, 0)
     assert.deepEqual(next.tools().map((item) => item.name), ['skill__recoverable'])
   })
@@ -491,5 +491,43 @@ test('执行循环：没有技能时提示词里不出现技能段', async () =>
     }
     await runOnce(root, client)
     assert.doesNotMatch(system, /已经造好的技能/)
+  })
+})
+
+/* ---------- D2：长期未用归档 ---------- */
+
+test('连续 20 轮运行没用到：归档，工具表与目录里都不再出现，代码还在', async () => {
+  await withWorkspace(async (root) => {
+    const dir = await seedSkill(root, 'dusty', 'export async function run() { return "ok" }\nexport async function selftest() {}\n')
+    let library = await createSkillLibrary(root)
+    for (let i = 1; i < 20; i += 1) library = await createSkillLibrary(root)
+
+    const entry = library.list()[0]
+    assert.equal(entry.status, 'archived')
+    assert.equal(entry.idleRuns, 20)
+    assert.equal(library.tools().length, 0, '归档的不该再进工具表')
+    assert.match(library.catalog(), /已归档/)
+    assert.equal((await stat(join(dir, 'run.mjs'))).isFile(), true, '归档不删代码')
+  })
+})
+
+test('用到一次就清零缺勤，不会被归档；归档后也能恢复', async () => {
+  await withWorkspace(async (root) => {
+    await seedSkill(root, 'used', 'export async function run() { return "ok" }\nexport async function selftest() {}\n')
+    let library = await createSkillLibrary(root)
+    for (let i = 0; i < 10; i += 1) library = await createSkillLibrary(root)
+    await library.tools()[0].run({}, skillCtx(root))
+
+    library = await createSkillLibrary(root)
+    assert.equal(library.list()[0].idleRuns, 1, '用一次就把之前的缺勤清零')
+    assert.equal(library.list()[0].status, 'active')
+
+    /* 再空转 19 轮归档，然后手动恢复 */
+    for (let i = 0; i < 20; i += 1) library = await createSkillLibrary(root)
+    assert.equal(library.list()[0].status, 'archived')
+    await setSkillStatus(root, 'used', 'active')
+    library = await createSkillLibrary(root)
+    assert.equal(library.list()[0].status, 'active')
+    assert.deepEqual(library.tools().map((tool) => tool.name), ['skill__used'])
   })
 })

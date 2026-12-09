@@ -2,6 +2,7 @@ import { ModelError, openAICompatClient } from './model.ts'
 import { mkdir } from 'node:fs/promises'
 import { localMemory, extractRemember } from './memory.ts'
 import type { MemoryPort } from './memory.ts'
+import { rememberFact } from './memoryPolicy.ts'
 import { proposeMemoryCandidates } from './memoryCandidates.ts'
 import type { ChatMessage, ModelClient, ToolCall } from './model.ts'
 import type { RunRegistry } from './runs.ts'
@@ -234,19 +235,23 @@ export async function executeRun(
    */
   const explicitMemory = extractRemember(request.goal)
   if (explicitMemory) {
-    const known = await memory.list('profile').catch(() => [])
-    const dup = known.some((entry) => entry.text === explicitMemory)
-    /* 同一句话重复说不用再存一条：记忆里堆重复项，注入预算就白花了 */
-    const saved = dup || await memory.append({
+    /* 去重与「改口覆盖」都交给记忆策略：说「记住：改用 npm」时，旧的「用 pnpm」要失效 */
+    const saved = await rememberFact(memory, {
       kind: 'profile',
       text: explicitMemory,
       workspaceId: request.workspaceId,
       source: request.runId,
-    }).then(() => true).catch(() => false)
+    }).catch(() => null)
 
     /* 写失败就说写失败：这里发一句「已记住」而实际没写，比不记更糟 */
     if (saved) {
-      registry.emit(runId, { type: 'memory.remembered', taskId: runId, kind: 'profile', text: explicitMemory })
+      registry.emit(runId, {
+        type: 'memory.remembered',
+        taskId: runId,
+        kind: 'profile',
+        text: explicitMemory,
+        ...(saved.superseded ? { superseded: saved.superseded.text } : {}),
+      })
     } else {
       registry.emit(runId, {
         type: 'task.note',
@@ -295,8 +300,9 @@ export async function executeRun(
     }
   }
 
-  /* 记忆：常驻一小段「我们之前做过什么」。预算按字符算，约 1200 tokens */
-  const remembered = await memory.digest(request.workspaceId, 3000).catch(() => '')
+  /* 记忆：常驻一小段「我们之前做过什么」。预算按字符算，约 1200 tokens。
+     带上这一轮的目标：项目事实多的时候按它挑相关的，而不是把全部塞进来 */
+  const remembered = await memory.digest(request.workspaceId, 3000, request.goal).catch(() => '')
 
   /* 这条对话开过的会：结论要能在这里直接用，而不是让用户把纪要贴回来 */
   const meetings = await listMeetingBriefs(request.conversationId, 2).catch(() => [])

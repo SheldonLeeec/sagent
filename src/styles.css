@@ -1643,6 +1643,12 @@ label { display: grid; gap: 5px; color: var(--text); font-size: 12px; }
 .mem-add-head .mem-hint { flex: 1; }
 .mem-add .api-add { align-self: flex-start; }
 .mem-row textarea { font-size: 11.8px; }
+.mem-dead { color: var(--muted-2); text-decoration: line-through; }
+.mem-link {
+  background: transparent; border: 0; padding: 0; cursor: pointer;
+  font-size: 10.5px; color: var(--muted-2); text-decoration: underline;
+}
+.mem-link:hover:not(:disabled) { color: var(--text); }
 
 /* 技能行：启停与删除放在行首右侧，和记忆的「删一条」区分开 */
 .skill-actions { display: flex; gap: 6px; margin-left: auto; }

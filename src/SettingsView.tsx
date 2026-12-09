@@ -575,14 +575,32 @@ function MemoryPane({ workspace }: { workspace: Workspace }) {
     setBusy(true)
     try {
       /* profile 跨工作区，不带 workspaceId；project/daily 必须带，否则下次注入看不到 */
-      const { entry } = await api.addMemory({
+      const { entry, superseded } = await api.addMemory({
         kind: draftKind,
         text,
         workspaceId: draftKind === 'profile' ? undefined : workspace.id,
       })
-      setEntries((current) => [...current, entry])
+      setEntries((current) => [
+        /* 被取代的那条服务端已经标了 validTo，本地也要跟上，否则界面还显示它有效 */
+        ...current.map((item) => superseded && item.id === superseded.id ? { ...item, validTo: superseded.validTo } : item),
+        entry,
+      ])
       setDraft('')
-      setNotice('已记下。下一轮对话开始就会带上它。')
+      setNotice(superseded
+        ? `已记下。旧说法「${superseded.text}」已标为失效，注入时不再出现。`
+        : '已记下。下一轮对话开始就会带上它。')
+    } catch (cause) {
+      setNotice(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const setValid = async (id: string, valid: boolean) => {
+    setBusy(true)
+    try {
+      const { entry } = valid ? await api.restoreMemory(id) : await api.invalidateMemory(id)
+      setEntries((current) => current.map((item) => item.id === id ? entry : item))
     } catch (cause) {
       setNotice(cause instanceof Error ? cause.message : String(cause))
     } finally {
@@ -690,10 +708,21 @@ function MemoryPane({ workspace }: { workspace: Workspace }) {
                     </>
                   ) : (
                     <>
-                      <div className="mem-text">{entry.text}</div>
+                      <div className={entry.validTo ? 'mem-text mem-dead' : 'mem-text'}>{entry.text}</div>
                       <div className="mem-meta">
                         <span>{new Date(entry.at).toLocaleString('zh-CN', { hour12: false })}</span>
                         {entry.source && <code>{entry.source}</code>}
+                        {entry.validTo
+                          ? (
+                            <>
+                              <span>已失效</span>
+                              <button className="mem-link" disabled={busy} onClick={() => void setValid(entry.id, true)}>恢复</button>
+                            </>
+                          )
+                          : (
+                            <button className="mem-link" disabled={busy} title="不再注入到提示词，但保留记录"
+                              onClick={() => void setValid(entry.id, false)}>标为失效</button>
+                          )}
                         <button className="icon-btn" title="改这一条" disabled={busy}
                           onClick={() => { setEditingId(entry.id); setEditText(entry.text) }}><Pencil size={12} /></button>
                         <button className="icon-btn" title="删掉这条" disabled={busy}
@@ -748,11 +777,14 @@ function SkillsPane({ workspace }: { workspace: Workspace }) {
   useEffect(() => { void load() }, [dir])
 
   const toggle = async (skill: SkillView) => {
+    const next = skill.status === 'active' ? 'disabled' : 'active'
     setBusy(true)
     try {
-      await api.toggleSkill(dir, skill.name, !skill.disabled)
-      setSkills((current) => current.map((item) => item.name === skill.name ? { ...item, disabled: !item.disabled } : item))
-      setNotice(skill.disabled ? `已启用 ${skill.name}` : `已停用 ${skill.name}：它不会再出现在工具表和技能目录里`)
+      await api.toggleSkill(dir, skill.name, next)
+      setSkills((current) => current.map((item) => item.name === skill.name ? { ...item, status: next, idleRuns: next === 'active' ? 0 : item.idleRuns } : item))
+      setNotice(next === 'active'
+        ? `已启用 ${skill.name}`
+        : `已停用 ${skill.name}：它不会再出现在工具表和技能目录里，代码还在`)
     } catch (cause) {
       setNotice(cause instanceof Error ? cause.message : String(cause))
     } finally {
@@ -793,18 +825,18 @@ function SkillsPane({ workspace }: { workspace: Workspace }) {
         )}
 
         {skills.map((skill) => (
-          <div className={skill.disabled ? 'mem-group skill-off' : 'mem-group'} key={skill.name}>
+          <div className={skill.status === 'active' ? 'mem-group' : 'mem-group skill-off'} key={skill.name}>
             <div className="mem-head">
               <strong><code>skill__{skill.name}</code></strong>
               <span className="api-models">{skill.calls} 次{skill.failures ? ` · 失败 ${skill.failures}` : ''}</span>
               <div className="skill-actions">
-                <button disabled={busy} onClick={() => void toggle(skill)}>{skill.disabled ? '启用' : '停用'}</button>
+                <button disabled={busy} onClick={() => void toggle(skill)}>{skill.status === 'active' ? '停用' : '启用'}</button>
                 <button disabled={busy} onClick={() => void remove(skill)}>删除</button>
               </div>
             </div>
             <p className="mem-hint">{skill.when}</p>
             <div className="mem-meta">
-              <span>{skill.disabled ? '已停用' : '启用中'}</span>
+              <span>{skill.status === 'active' ? '启用中' : skill.status === 'disabled' ? '已停用（连续失败）' : `已归档（${skill.idleRuns} 轮没用到）`}</span>
               <span>上次：{when(skill.lastUsedAt)}</span>
               {skill.lastError && <code title={skill.lastError}>最近一次失败</code>}
             </div>

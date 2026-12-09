@@ -24,14 +24,23 @@ export type MemoryPort = {
   append(entry: Omit<MemoryEntry, 'id' | 'at' | 'workspaceId'> & { workspaceId?: string; at?: number }): Promise<MemoryEntry>
   /** 改一条的正文：设置页手动编辑用。找不到返回 null，不静默创建 */
   update(id: string, text: string): Promise<MemoryEntry | null>
+  /** 标成失效：保留原文与来历，只是不再注入。找不到返回 null */
+  invalidate(id: string, at?: number): Promise<MemoryEntry | null>
+  /** 撤销失效：误判时的回头路 */
+  restore(id: string): Promise<MemoryEntry | null>
   forget(id: string): Promise<boolean>
   clear(kind?: MemoryKind, workspaceId?: string): Promise<number>
-  /** 开跑前注入用：画像 + 本项目 + 最近几天日志，超出预算就按优先级裁 */
-  digest(workspaceId: string, charBudget: number): Promise<string>
+  /**
+   * 开跑前注入用：画像 + 本项目 + 最近几天日志，超出预算就按优先级裁。
+   * query 是这一轮的目标：项目事实多的时候按它挑相关的，而不是把全部塞进去。
+   */
+  digest(workspaceId: string, charBudget: number, query?: string): Promise<string>
 }
 
 const MAX_ENTRIES = 400
 const MAX_TEXT = 600
+/** 项目事实最多注入几条：再多就会把画像和日志挤出去 */
+const MAX_PROJECT = 10
 
 const fileOf = (root: string) => join(root, 'memory.json')
 
@@ -55,6 +64,46 @@ function safeId(input: string): string {
 
 function dayOf(at: number): string {
   return new Date(at).toISOString().slice(0, 10)
+}
+
+/**
+ * 从一句话里取检索词：英文按词、中文按二元组。
+ *
+ * 为什么不引分词或向量：这一步只需要「这段记忆和这一轮的目标有没有交集」，
+ * 二元组对中文已经够用（「部署方案」能命中「部署」），而多一个依赖就多一份安装与启动成本。
+ */
+export function termsOf(text: string): string[] {
+  const out = new Set<string>()
+  for (const word of text.toLowerCase().match(/[a-z0-9][a-z0-9_.-]{1,}/g) ?? []) out.add(word)
+  const cjk = text.replace(/[^\u4e00-\u9fa5]/g, '')
+  for (let i = 0; i < cjk.length - 1; i += 1) out.add(cjk.slice(i, i + 2))
+  return [...out]
+}
+
+/** 命中了几个词。只数命中，不做 TF-IDF：记忆条目短，词频没有意义 */
+function scoreOf(text: string, terms: string[]): number {
+  const lower = text.toLowerCase()
+  let score = 0
+  for (const term of terms) if (lower.includes(term)) score += 1
+  return score
+}
+
+/**
+ * 项目事实多的时候按 query 挑，而不是全塞。
+ *
+ * 先取相关的（按命中数、再按新旧），不够再用最新的补齐 ——
+ * 只按相关排会把「刚定下但这一轮没提」的事实漏掉，只按新旧排又回到原来的问题。
+ */
+function selectRelevant(items: MemoryEntry[], query: string, limit: number): MemoryEntry[] {
+  if (items.length <= limit) return items
+  const terms = termsOf(query)
+  const scored = items.map((entry) => ({ entry, score: terms.length ? scoreOf(entry.text, terms) : 0 }))
+  scored.sort((left, right) => right.score - left.score || right.entry.at - left.entry.at)
+  const picked = scored.filter((item) => item.score > 0).slice(0, limit)
+  if (picked.length < limit) {
+    picked.push(...scored.filter((item) => item.score === 0).slice(0, limit - picked.length))
+  }
+  return picked.map((item) => item.entry)
 }
 
 export function createLocalMemory(root: string): MemoryPort {
@@ -102,6 +151,8 @@ export function createLocalMemory(root: string): MemoryPort {
       workspaceId: safeId(input.kind === 'profile' ? 'global' : (input.workspaceId ?? 'global')),
       day: input.kind === 'daily' ? (input.day ?? dayOf(at)) : undefined,
       at,
+      /* 成立时间与写入时间分开存：将来要记「从下个月起…」时，at 不变、validFrom 往后挪 */
+      validFrom: input.validFrom ?? at,
       text: input.text.trim().slice(0, MAX_TEXT),
       source: input.source,
     }
@@ -111,17 +162,30 @@ export function createLocalMemory(root: string): MemoryPort {
     return entry
   }
 
-  const update: MemoryPort['update'] = async (id, text) => {
-    const clean = text.trim().slice(0, MAX_TEXT)
-    if (!clean) return null
+  const patch = async (id: string, change: (entry: MemoryEntry) => MemoryEntry): Promise<MemoryEntry | null> => {
     const entries = await read()
     const target = entries.find((entry) => entry.id === id)
     if (!target) return null
-    /* 就地改正文，不动 kind / workspaceId / at：改的是措辞，不是归属 */
-    const next = entries.map((entry) => entry.id === id ? { ...entry, text: clean } : entry)
+    const next = entries.map((entry) => entry.id === id ? change(entry) : entry)
     await write(next)
-    return { ...target, text: clean }
+    return change(target)
   }
+
+  const update: MemoryPort['update'] = async (id, text) => {
+    const clean = text.trim().slice(0, MAX_TEXT)
+    if (!clean) return null
+    /* 就地改正文，不动 kind / workspaceId / at：改的是措辞，不是归属 */
+    return patch(id, (entry) => ({ ...entry, text: clean }))
+  }
+
+  const invalidate: MemoryPort['invalidate'] = async (id, at) =>
+    patch(id, (entry) => ({ ...entry, validTo: at ?? Date.now() }))
+
+  const restore: MemoryPort['restore'] = async (id) =>
+    patch(id, (entry) => {
+      const { validTo: _dropped, ...rest } = entry
+      return rest
+    })
 
   const forget = async (id: string) => {
     const entries = await read()
@@ -150,18 +214,22 @@ export function createLocalMemory(root: string): MemoryPort {
    * 用户上个月说「用 pnpm」，昨天改口说「改用 npm」，被丢掉的应该是上个月那条。
    * 日志相反，保持时间正序 —— 它是流水账，倒着读没有意义。
    */
-  const digest: MemoryPort['digest'] = async (workspaceId, charBudget) => {
+  const digest: MemoryPort['digest'] = async (workspaceId, charBudget, query = '') => {
     const entries = await read()
+    const now = Date.now()
+    /* 失效的事实不注入：旧结论还在文件里（能回看、能恢复），但不能拿来回答「现在用哪个」 */
+    const valid = (entry: MemoryEntry) => entry.validTo === undefined || entry.validTo > now
     const newestFirst = (items: MemoryEntry[]) => [...items].sort((left, right) => right.at - left.at)
-    const profile = newestFirst(entries.filter((entry) => entry.kind === 'profile'))
-    const project = newestFirst(entries.filter((entry) => entry.kind === 'project' && entry.workspaceId === safeId(workspaceId)))
+    const profile = newestFirst(entries.filter((entry) => entry.kind === 'profile' && valid(entry)))
+    const projectAll = newestFirst(entries.filter((entry) => entry.kind === 'project' && entry.workspaceId === safeId(workspaceId) && valid(entry)))
+    const project = selectRelevant(projectAll, query, MAX_PROJECT)
 
     const recentDays = [...new Set(entries
-      .filter((entry) => entry.kind === 'daily' && entry.workspaceId === safeId(workspaceId))
+      .filter((entry) => entry.kind === 'daily' && entry.workspaceId === safeId(workspaceId) && valid(entry))
       .map((entry) => entry.day ?? dayOf(entry.at)))]
       .sort()
       .slice(-3)
-    const daily = entries.filter((entry) => entry.kind === 'daily' && recentDays.includes(entry.day ?? dayOf(entry.at)))
+    const daily = entries.filter((entry) => entry.kind === 'daily' && valid(entry) && recentDays.includes(entry.day ?? dayOf(entry.at)))
 
     const blocks: string[] = []
     const push = (title: string, items: MemoryEntry[]) => {
@@ -191,7 +259,7 @@ export function createLocalMemory(root: string): MemoryPort {
     return kept.join('\n')
   }
 
-  return { list, append, update, forget, clear, digest }
+  return { list, append, update, invalidate, restore, forget, clear, digest }
 }
 
 /** 服务端默认实例：落 `.data/memory/`，和配置同一个数据根 */

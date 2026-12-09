@@ -81,7 +81,8 @@ export function applyEvent(entry: Entry, event: RunEvent): Entry {
       return withTrace(entry, {
         id: nextId(),
         kind: 'note',
-        text: `已记住（${event.kind === 'profile' ? '长期偏好' : '项目事实'}）：${event.text}`,
+        text: `已记住（${event.kind === 'profile' ? '长期偏好' : '项目事实'}）：${event.text}`
+          + (event.superseded ? `（旧说法「${event.superseded}」已失效）` : ''),
       })
 
     /* 提炼出的候选：逐条确认，不自动入库 */

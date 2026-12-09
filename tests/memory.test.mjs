@@ -156,3 +156,58 @@ test('预算只够标题：给第一条的截断版，不能只回一个标题�
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+/* ---------- C1：失效与恢复 ---------- */
+
+test('标为失效后不再注入，但记录还在；恢复后又能注入', async () => {
+  const dir = await temp()
+  try {
+    const memory = createLocalMemory(dir)
+    const entry = await memory.append({ kind: 'project', workspaceId: 'ws', text: '数据库用 MySQL' })
+
+    const dead = await memory.invalidate(entry.id)
+    assert.ok(dead.validTo)
+    assert.equal((await memory.digest('ws', 3000)).includes('MySQL'), false, '失效的不该注入')
+    assert.equal((await memory.list('project', 'ws')).length, 1, '失效不等于删除')
+
+    await memory.restore(entry.id)
+    assert.match(await memory.digest('ws', 3000), /MySQL/)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+/* ---------- D1：按需检索 ---------- */
+
+test('项目事实多时按这一轮的目标挑相关的，而不是全塞', async () => {
+  const dir = await temp()
+  try {
+    const memory = createLocalMemory(dir)
+    /* 20 条无关事实都比相关那条新：只按新旧排就会把它挤掉 */
+    for (let i = 0; i < 20; i += 1) {
+      await memory.append({ kind: 'project', workspaceId: 'ws', text: `无关事实 ${i}：界面颜色是灰的`, at: 1000 + i })
+    }
+    await memory.append({ kind: 'project', workspaceId: 'ws', text: '部署方案用 docker compose', at: 900 })
+
+    const digest = await memory.digest('ws', 3000, '这次要改部署方案')
+    assert.match(digest, /docker compose/)
+    const items = digest.split('\n').filter((line) => line.startsWith('- '))
+    assert.ok(items.length <= 10, `项目事实最多 10 条，实际 ${items.length}`)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('200 条记忆也不超预算', async () => {
+  const dir = await temp()
+  try {
+    const memory = createLocalMemory(dir)
+    for (let i = 0; i < 200; i += 1) {
+      await memory.append({ kind: 'project', workspaceId: 'ws', text: `事实 ${i}：${'细节'.repeat(30)}`, at: 1000 + i })
+    }
+    const digest = await memory.digest('ws', 3000, '')
+    assert.ok(digest.length <= 3000, `注入长度 ${digest.length}`)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
