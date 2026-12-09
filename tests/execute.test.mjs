@@ -8,7 +8,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRunRegistry } from '../server/runs.ts'
-import { executeRun, needsPlan } from '../server/execute.ts'
+import { compactToolHistory, executeRun, needsPlan } from '../server/execute.ts'
 
 const provider = {
   id: 'deepseek',
@@ -591,4 +591,110 @@ test('needsPlan：动手才要计划，纯问不问', () => {
   /* 短请求哪怕带「帮我修」，也不值得先写计划 —— 一句话能说完的事，计划就是噪音 */
   assert.equal(needsPlan('解释一下这个报错，然后帮我修一下'), false)
   assert.equal(needsPlan('解释一下这个报错的原因，然后帮我修一下这个函数里的空指针问题'), true)
+})
+
+/* ---------- F 批：证据别丢 ---------- */
+
+test('压缩：旧的工具结果保留开头和结尾，结尾的结论不能丢', () => {
+  const messages = []
+  for (let i = 0; i < 12; i += 1) {
+    messages.push({ role: 'tool', toolCallId: `c${i}`, content: `第 ${i} 条结果\n${'填充'.repeat(400)}\nTESTS ${i} PASSED` })
+  }
+  compactToolHistory(messages)
+
+  assert.match(messages[0].content, /已压缩/)
+  assert.match(messages[0].content, /TESTS 0 PASSED/, '结论在结尾，必须留住')
+  assert.match(messages[0].content, /原文 \d+ 字/)
+  assert.equal(messages[11].content.includes('已压缩'), false, '最近 8 条不动')
+
+  /* 幂等：再压一次不该套第二层 */
+  compactToolHistory(messages)
+  assert.equal((messages[0].content.match(/已压缩/g) ?? []).length, 1)
+})
+
+test('压缩：短结果原样保留，不为省几十字丢信息', () => {
+  const messages = []
+  for (let i = 0; i < 10; i += 1) messages.push({ role: 'tool', toolCallId: `c${i}`, content: `exit ${i}` })
+  compactToolHistory(messages)
+  assert.equal(messages[0].content, 'exit 0')
+})
+
+test('改过文件就摆出来：验收条件里有 verified，trace 里说清验没验', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const client = scripted([
+      [call('write_file', { path: 'a.txt', content: 'hi' }), { type: 'done', reason: 'tool_calls' }],
+      [{ type: 'text', text: '写好了' }, { type: 'done', reason: 'stop' }],
+    ])
+    const { snapshot, events } = await run(root, client, { fullAccess: true, goal: '写一个 a.txt', options: { review: false } })
+
+    const criteria = snapshot.outcome.result.criteria
+    const verified = criteria.find((item) => item.id === 'verified')
+    assert.ok(verified, '改过文件就该有 verified 这一条')
+    assert.equal(verified.met, false, '没验就是没验')
+    assert.ok(events.some((event) => event.type === 'task.note' && /改了 1 处文件，没有验证/.test(event.text)))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('自查：发现缺口就回灌给模型，只查一次', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const client = scripted([
+      [call('write_file', { path: 'a.txt', content: 'hi' }), { type: 'done', reason: 'tool_calls' }],
+      [call('read_file', { path: 'a.txt' }, 'c2'), { type: 'done', reason: 'tool_calls' }],
+      [{ type: 'text', text: '写好了，也看过了' }, { type: 'done', reason: 'stop' }],
+    ])
+    let reviewCalls = 0
+    const reviewClient = {
+      async *stream() {
+        reviewCalls += 1
+        yield { type: 'text', text: '{"issues":["回答没说清改的是哪一行"]}' }
+        yield { type: 'done', reason: 'stop' }
+      },
+    }
+    const seen = []
+    const outer = client.stream.bind(client)
+    client.stream = (input) => {
+      seen.push(input.messages.filter((message) => message.role !== 'system').map((message) => message.content ?? '').join('\n---\n'))
+      return outer(input)
+    }
+
+    await run(root, client, { fullAccess: true, goal: '写一个 a.txt', options: { reviewClient } })
+
+    assert.equal(reviewCalls, 1, '自查只做一次')
+    assert.ok(seen.some((item) => /交付前自查发现几处要处理/.test(item)), '问题要回灌给模型')
+    assert.match(seen.join('\n'), /回答没说清改的是哪一行/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('自查：没有缺口就不打扰模型；review: false 时根本不调', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const client = scripted([
+      [call('write_file', { path: 'a.txt', content: 'hi' }), { type: 'done', reason: 'tool_calls' }],
+      [call('read_file', { path: 'a.txt' }, 'c2'), { type: 'done', reason: 'tool_calls' }],
+      [{ type: 'text', text: '写好了' }, { type: 'done', reason: 'stop' }],
+    ])
+    let calls = 0
+    const clean = {
+      async *stream() {
+        calls += 1
+        yield { type: 'text', text: '{"issues":[]}' }
+        yield { type: 'done', reason: 'stop' }
+      },
+    }
+    const first = await run(root, client, { fullAccess: true, goal: '写一个 a.txt', options: { reviewClient: clean } })
+    assert.equal(calls, 1)
+    assert.equal(first.events.some((event) => event.type === 'text.delta' && /自查发现/.test(event.text)), false)
+
+    calls = 0
+    await run(root, client, { fullAccess: true, goal: '写一个 a.txt', options: { reviewClient: clean, review: false } })
+    assert.equal(calls, 0, '关掉就一次都不该调')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })

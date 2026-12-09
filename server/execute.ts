@@ -4,6 +4,7 @@ import { localMemory, extractRemember } from './memory.ts'
 import type { MemoryPort } from './memory.ts'
 import { rememberFact } from './memoryPolicy.ts'
 import { proposeMemoryCandidates } from './memoryCandidates.ts'
+import { reviewAnswer } from './selfReview.ts'
 import type { ChatMessage, ModelClient, ToolCall } from './model.ts'
 import type { RunRegistry } from './runs.ts'
 import type { RunRequest } from '../shared/protocol.ts'
@@ -98,6 +99,7 @@ export function needsPlan(goal: string): boolean {
 
 const PLAN_HINT = [
   '（这是要动手的多步任务：动手前先给 3–6 步计划，每步写清要读/改哪个文件、要跑什么命令、怎么算这一步完成。',
+  '计划后面附 2–3 条验收条件（怎么算做完），收尾时逐条对一下。',
   '写完直接开始做，不用等我确认；中途改了做法就说明为什么。计划里的步骤要和实际动作对得上。）',
 ].join('')
 
@@ -112,6 +114,13 @@ const verifyHint = (count: number) => [
   '用 read_file 看一眼改动的结果，或者跑一次相关的测试/构建。',
   '确实没法验证（缺环境、缺依赖）就在回答里写清「未验证」和原因，不要写成「已确认没问题」。）',
 ].join('')
+
+/** 自查结果回灌给模型：只给具体问题，不给「建议更仔细」这种空话 */
+const reviewHint = (issues: string[]) => [
+  '（交付前自查发现几处要处理：',
+  ...issues.map((issue, index) => `${index + 1}. ${issue}`),
+  '收尾前处理掉，或者说明为什么不用处理。不要把刚才的回答重说一遍。）',
+].join('\n')
 
 /**
  * 偏好候选的冷却：同一个会话十分钟内只问一次。
@@ -171,26 +180,43 @@ function withTimeout<T>(task: Promise<T>, ms: number, fallback: T): Promise<T> {
   })
 }
 
-/** 稳定的调用签名：同工具 + 同参数视为一次重复 */const signatureOf = (name: string, args: Record<string, unknown>) => {
+/** 稳定的调用签名：同工具 + 同参数视为一次重复 */
+const signatureOf = (name: string, args: Record<string, unknown>) => {
   const keys = Object.keys(args).sort()
   return `${name}|${keys.map((key) => `${key}=${JSON.stringify(args[key])}`).join('&')}`
 }
 
+/** 压缩时保留的开头与结尾：结论通常在后半段（exit 码、测试汇总、报错末行） */
+const KEEP_HEAD = 160
+const KEEP_TAIL = 360
+const COMPACT_MARK = '（较早的结果已压缩'
+
 /**
- * 把较早的工具结果换成占位符。
+ * 把较早的工具结果压成「开头 + 结尾」。
  *
  * 每一步都会把整段历史重新发给模型；20 多次抓取之后，光「前面抓到的东西」
- * 就有几十万 token，而且每次重发。界面和记忆里仍保留原文，只是模型不再重复读。
+ * 就有几十万 token，而且每次重发。所以旧的必须压。
+ *
+ * 为什么不只留开头：工具输出的结论几乎都在末尾 —— `exit 0`、`12 passed`、
+ * `Error: ...`。早先只留前 120 字，等于把噪声留下、把结论丢掉，
+ * 模型只能凭印象下结论。现在两头都留，并标出原文多长（免得它以为这就是全部）。
  */
-function compactToolHistory(messages: ChatMessage[]): void {
+export function compactToolHistory(messages: ChatMessage[]): void {
   const indexes = messages.map((message, index) => (message.role === 'tool' ? index : -1)).filter((index) => index >= 0)
   if (indexes.length <= 8) return
   for (const index of indexes.slice(0, indexes.length - 8)) {
     const message = messages[index]
-    if (message.role !== 'tool' || message.content.startsWith('（较早的工具结果已省略')) continue
+    if (message.role !== 'tool' || message.content.startsWith(COMPACT_MARK)) continue
+    /* 短结果本来就不占地方，压了反而丢信息 */
+    if (message.content.length <= KEEP_HEAD + KEEP_TAIL + 80) continue
     messages[index] = {
       ...message,
-      content: `（较早的工具结果已省略：${message.content.slice(0, 120).replace(/\s+/g, ' ')}…）`,
+      content: [
+        `${COMPACT_MARK}：原文 ${message.content.length} 字，只留开头和结尾）`,
+        message.content.slice(0, KEEP_HEAD),
+        '…',
+        message.content.slice(-KEEP_TAIL),
+      ].join('\n'),
     }
   }
 }
@@ -207,7 +233,7 @@ export async function executeRun(
   memory: MemoryPort = localMemory,
   /* 注入点：偏好候选提炼单独一个客户端。测试里主循环用脚本化假模型，
      两条流共用同一个实例会互相偷步数，所以必须能分开 */
-  options: { candidateClient?: ModelClient; depth?: boolean } = {},
+  options: { candidateClient?: ModelClient; depth?: boolean; reviewClient?: ModelClient; review?: boolean } = {},
 ): Promise<void> {
   const run = registry.get(runId)
   if (!run) return
@@ -496,6 +522,10 @@ export async function executeRun(
   let lastWriteSeq = 0
   let lastVerifySeq = 0
   let verifyNudged = false
+  /* F3：自查只做一次，且只在真的动过文件时做 */
+  let reviewed = false
+  /* 这一轮做过的动作（给自查用）：`read_file src/a.ts` 这种 */
+  const actions: string[] = []
 
   /**
    * 这一轮真正可用的工具 = 内置 + MCP + 已入库技能 + create_skill。
@@ -615,6 +645,33 @@ export async function executeRun(
           continue
         }
 
+        /**
+         * F3：交付前自查。只查「没验就下结论 / 漏了要求 / 绕了远路」三类。
+         *
+         * 为什么值得多花一次调用：模型看不出自己的偏差（同一个上下文里它会为结论找理由），
+         * 换一次调用、只给「要求 + 动作 + 回答」，反而更容易发现缺口。
+         * 只在动过文件时做 —— 纯问答没有「做没做完」这回事，查了也是空转。
+         */
+        if (depth && options.review !== false && writes.length && !reviewed) {
+          reviewed = true
+          const issues = await reviewAnswer({
+            client: options.reviewClient ?? client,
+            provider,
+            apiKey,
+            model: request.model,
+            goal: request.goal,
+            answer: text,
+            actions,
+            signal,
+          }).catch(() => [])
+          if (issues.length) {
+            stepLimit = Math.max(stepLimit, step + 1)
+            messages.push({ role: 'assistant', content: text })
+            messages.push({ role: 'user', content: reviewHint(issues) })
+            continue
+          }
+        }
+
         /* 正文里可能引用了磁盘上不存在的图片（模型没调工具时照着编）。
            流式已经发出去了，这里核对后发一次整段替换，别让用户对着破图猜。 */
         let safe = await dropMissingImageRefs(text).catch(() => ({ text, dropped: [] as string[] }))
@@ -630,6 +687,17 @@ export async function executeRun(
 
         /* 终态之前把偏好候选发掉：之后注册表就不收事件了 */
         await flushMemoryCandidates()
+
+        /* F2：改过东西就把「改了几处、验没验」摆出来 —— 用户不必自己数，
+           也免得模型在正文里含糊其辞时没人对账 */
+        if (writes.length) {
+          registry.emit(runId, {
+            type: 'task.note',
+            taskId: runId,
+            text: `改了 ${writes.length} 处文件，${lastVerifySeq > lastWriteSeq ? '之后验证过' : '没有验证'}`,
+          })
+        }
+
         registry.finish(runId, {
           type: 'success',
           result: {
@@ -638,7 +706,13 @@ export async function executeRun(
             summary: safe.text || '（模型没有返回内容）',
             artifacts: [],
             evidence: [],
-            criteria: [{ id: 'answer', met: Boolean(safe.text) }],
+            criteria: [
+              { id: 'answer', met: Boolean(safe.text) },
+              /* 验收条件进结果：G3 的评测要能算出「验证覆盖率」，不能只看正文说得好听 */
+              ...(writes.length
+                ? [{ id: 'verified', met: lastVerifySeq > lastWriteSeq, note: lastVerifySeq > lastWriteSeq ? '改完回读过或跑过命令' : '改了但没有验证' }]
+                : []),
+            ],
             risks: [],
             spend: { tokens: spentTokens, ms: elapsed() },
           },
@@ -771,6 +845,7 @@ export async function executeRun(
         })
 
         toolSeq += 1
+        actions.push(describeCall(call.name, args))
         /* 跑命令也算验：它至少产出了可观察的结果（exit 码、测试输出） */
         if (result.ok && (call.name === 'read_file' || call.name === 'run_command')) lastVerifySeq = toolSeq
         if (result.ok && WRITE_TOOLS.has(call.name)) {
