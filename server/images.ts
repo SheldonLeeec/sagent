@@ -360,3 +360,44 @@ export function appendDeliveredImages(text: string, lines: string[]): string {
   if (/\/api\/file\/[a-f0-9]{20}/.test(text)) return text
   return `${text.trim()}\n\n---\n\n图在这里（取到 ${lines.length} 张）：\n${lines.join('\n')}`
 }
+
+/**
+ * 缩略图：列表和正文里的图不该拉原图。
+ *
+ * 实测一屏四张 2–3MB 的原图要十几秒，纯浪费。这里按宽度分档生成 webp，
+ * 落在 .data/thumbs，之后直接命中缓存。sharp 加载失败或图片损坏就退回原图 ——
+ * 缩略图是优化，不能变成「图打不开」的新原因。
+ */
+const THUMB_WIDTHS = [160, 320, 480, 800, 1200]
+const thumbDir = (root = dataRoot) => join(root, 'thumbs')
+
+export async function readThumb(
+  id: string,
+  requested: number,
+  root = dataRoot,
+): Promise<{ buffer: Buffer; mime: string } | null> {
+  const width = THUMB_WIDTHS.find((item) => requested <= item) ?? 1600
+  const cachePath = join(thumbDir(root), `${id}-${width}.webp`)
+  try {
+    return { buffer: await readFile(cachePath), mime: 'image/webp' }
+  } catch { /* 还没生成 */ }
+
+  const found = await readImage(id, root)
+  if (!found) return null
+  /* 动图缩放会丢帧，原样返回 */
+  if (found.mime === 'image/gif') return found
+
+  try {
+    const sharp = (await import('sharp')).default
+    const buffer = await sharp(found.buffer)
+      .rotate()
+      .resize({ width, withoutEnlargement: true })
+      .webp({ quality: 78 })
+      .toBuffer()
+    await mkdir(thumbDir(root), { recursive: true }).catch(() => {})
+    await writeFile(cachePath, buffer).catch(() => {})
+    return { buffer, mime: 'image/webp' }
+  } catch {
+    return found
+  }
+}

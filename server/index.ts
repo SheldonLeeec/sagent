@@ -17,9 +17,10 @@ import {
 } from './config.ts'
 import { openSecure, readAll } from './egress.ts'
 import { createRunRegistry } from './runs.ts'
+import { isTrustedRequest, tokenOk } from './trust.ts'
 import { executeRun } from './execute.ts'
 import { localMemory } from './memory.ts'
-import { readImage, saveImage } from './images.ts'
+import { readImage, readThumb, saveImage } from './images.ts'
 import { listChangeDetails, listChanges, undoChanges } from './changes.ts'
 import { pruneRunLogs, readRunLog, saveRunLog } from './runLog.ts'
 import { localCheckpoints } from './checkpoint.ts'
@@ -27,6 +28,7 @@ import type { MemoryKind } from '../shared/protocol.ts'
 import { createMeetingRegistry, driveMeeting } from './meeting/index.ts'
 import { generatePlan } from './meeting/plan.ts'
 import { generateWorkflowPlan } from './workflowPlan.ts'
+import { createSchedule, listSchedules, removeSchedule, runSchedule, tickSchedules, updateSchedule } from './schedules.ts'
 import { cancelPick, pickDirectory } from './pickDirectory.ts'
 import { browseDirectory } from './browse.ts'
 import { executeWorkflow } from './workflow.ts'
@@ -99,16 +101,7 @@ function readBody(req: IncomingMessage, limit = MAX_BODY): Promise<Json> {
 }
 
 /** 只放行本机来源：浏览器直连时带 Origin，Vite 代理转发时不带。 */
-function isLocalOrigin(req: IncomingMessage): boolean {
-  const origin = req.headers.origin
-  if (!origin) return true
-  return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)
-}
-
-/** 鉴权占位：本地实现直接放行，线上换实现时不用改路由。 */
-function authorized(_req: IncomingMessage): boolean {
-  return true
-}
+/** 来源与鉴权：抽在 trust.ts，逻辑可单测，路由层只做拒绝。 */
 
 /**
  * 打开一条 SSE 流：先按游标补放历史，再挂实时。
@@ -168,18 +161,18 @@ const registry = createRunRegistry({
 const meetings = createMeetingRegistry()
 
 async function handle(req: IncomingMessage, res: ServerResponse) {
-  if (!isLocalOrigin(req)) {
-    fail(res, 403, 'forbidden origin')
-    return
-  }
-  if (!authorized(req)) {
-    fail(res, 401, 'unauthorized')
-    return
-  }
-
   const url = new URL(req.url ?? '/', `http://${HOST}:${PORT}`)
   const path = url.pathname
   const method = req.method ?? 'GET'
+
+  if (!isTrustedRequest(method, req.headers.origin, req.headers.host)) {
+    fail(res, 403, '这个来源不被信任：只接受本机页面发起的请求')
+    return
+  }
+  if (!tokenOk(req, url)) {
+    fail(res, 401, '需要访问令牌（SAGENT_TOKEN）')
+    return
+  }
 
   if (method === 'GET' && path === '/api/health') {
     send(res, 200, {
@@ -194,7 +187,11 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   /* 图片：只回已落盘的内容，id 是内容哈希，天然不可穿越 */
   const fileMatch = /^\/api\/file\/([a-f0-9]{20})$/.exec(path)
   if (fileMatch && method === 'GET') {
-    const found = await readImage(fileMatch[1])
+    /* ?w=480 走缩略图；不带就是原图 */
+    const requested = Number(url.searchParams.get('w'))
+    const found = Number.isFinite(requested) && requested > 0
+      ? await readThumb(fileMatch[1], requested)
+      : await readImage(fileMatch[1])
     if (!found) {
       fail(res, 404, '图片不存在')
       return
@@ -279,6 +276,10 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   if (method === 'POST' && path === '/api/mcp/reload') {
     closeMcp()
     startMcp()
+    /* 定时任务：每 30 秒看一次表；同一天同一分钟只跑一次（dueNow 里挡） */
+    setInterval(() => {
+      void tickSchedules(registry).catch(() => undefined)
+    }, 30_000)
     send(res, 202, { ok: true } as unknown as Json)
     return
   }
@@ -574,6 +575,73 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       tokens: checkpoint.tokens,
       budget: checkpoint.request.budget?.maxTokens,
     } as unknown as Json)
+    return
+  }
+
+  /* 定时任务：列表 / 新建 / 改开关 / 删除 / 立即跑 */
+  if (method === 'GET' && path === '/api/schedules') {
+    send(res, 200, { items: await listSchedules() })
+    return
+  }
+
+  if (method === 'POST' && path === '/api/schedules') {
+    const body = await readBody(req, 64 * 1024) as Record<string, unknown>
+    try {
+      const item = await createSchedule({
+        goal: String(body.goal ?? ''),
+        time: String(body.time ?? ''),
+        workspaceId: typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
+        workspaceDir: String(body.workspaceDir ?? ''),
+        roleId: String(body.roleId ?? 'implementer'),
+        roleName: String(body.roleName ?? '实现工程师'),
+        providerId: String(body.providerId ?? 'deepseek'),
+        model: String(body.model ?? 'deepseek-chat'),
+        fullAccess: body.fullAccess === true,
+      })
+      send(res, 200, { item })
+    } catch (error) {
+      fail(res, 400, error instanceof Error ? error.message : String(error))
+    }
+    return
+  }
+
+  const scheduleMatch = /^\/api\/schedules\/([^/]+)$/.exec(path)
+  if (scheduleMatch) {
+    const id = decodeURIComponent(scheduleMatch[1])
+    if (method === 'PATCH') {
+      const body = await readBody(req, 16 * 1024) as Record<string, unknown>
+      const item = await updateSchedule(id, {
+        ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
+        ...(typeof body.goal === 'string' ? { goal: body.goal } : {}),
+        ...(typeof body.time === 'string' ? { time: body.time } : {}),
+      })
+      if (!item) {
+        fail(res, 404, '定时任务不存在')
+        return
+      }
+      send(res, 200, { item })
+      return
+    }
+    if (method === 'DELETE') {
+      send(res, 200, { ok: await removeSchedule(id) })
+      return
+    }
+  }
+
+  const scheduleRunMatch = /^\/api\/schedules\/([^/]+)\/run$/.exec(path)
+  if (scheduleRunMatch && method === 'POST') {
+    const id = decodeURIComponent(scheduleRunMatch[1])
+    const job = (await listSchedules()).find((item) => item.id === id)
+    if (!job) {
+      fail(res, 404, '定时任务不存在')
+      return
+    }
+    const started = await runSchedule(job, registry)
+    if ('error' in started) {
+      fail(res, 400, started.error)
+      return
+    }
+    send(res, 200, { runId: started.runId })
     return
   }
 
@@ -961,6 +1029,10 @@ if (isMain) {
   server.listen(PORT, HOST, () => {
     console.log(`[sagent] local service on http://${HOST}:${PORT} (protocol ${PROTOCOL_VERSION})`)
     startMcp()
+    /* 定时任务：每 30 秒看一次表；同一天同一分钟只跑一次（dueNow 里挡） */
+    setInterval(() => {
+      void tickSchedules(registry).catch(() => undefined)
+    }, 30_000)
     void localCheckpoints.markInterrupted().then((count) => {
       if (count) console.log(`[sagent] ${count} 个工作流检查点标记为可续跑`)
     })

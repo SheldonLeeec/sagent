@@ -13,6 +13,7 @@ import 'katex/dist/katex.min.css'
 import { normalizeImageSyntax, parseBlocks, sizeOf, trimOpenImage } from './markdown'
 import type { Block } from './markdown'
 import { parseCallout, parseCompare, parseGallery, parseMetrics, parseProduct, parseSteps, parseTimeline } from './blocks'
+import { fullSrc, thumbSrc } from './img'
 import { Sandbox } from './Sandbox'
 import { imageKind } from './imageSrc'
 
@@ -136,7 +137,7 @@ function Image({ src, alt, label, onOpen }: { src: string; alt: string; label?: 
       <button className="md-figure-btn" onClick={() => (onOpen ? onOpen() : setOpen(true))} type="button" aria-label={alt || '放大图片'}>
         <img
           className="md-img"
-          src={src}
+          src={thumbSrc(src, 800)}
           alt={alt}
           /* 有尺寸就写死比例：加载前先占位，别把正文推来推去 */
           width={size?.width}
@@ -155,7 +156,7 @@ function Image({ src, alt, label, onOpen }: { src: string; alt: string; label?: 
       )}
       {open && (
         <div className="md-lightbox" role="dialog" aria-modal="true" onClick={() => setOpen(false)}>
-          <img src={src} alt={alt} />
+          <img src={fullSrc(src)} alt={alt} />
           <span className="md-lightbox-hint">点击任意处关闭</span>
         </div>
       )}

@@ -186,7 +186,7 @@ export type MeetingEvent =
   | { type: 'host.decided'; decision: HostDecision }
   | { type: 'meeting.question'; question: Question }
   /** minutesPath 是纪要落盘位置（工作区 docs/ 或内部目录），对话侧据此直接读文件 */
-  | { type: 'meeting.concluded'; summary: string; minutesPath?: string }
+  | { type: 'meeting.concluded'; summary: string; minutesPath?: string; openItems?: { text: string; owner?: string; due?: string }[] }
   | { type: 'meeting.failed'; code: ErrorCode; message: string }
 
 export type MeetingRequest = {
@@ -218,6 +218,8 @@ export type MeetingSnapshot = {
   topic: string
   /** 从哪条对话开的会；刷新后结论仍要回到那条对话 */
   origin?: { conversationId: string; entryId?: string }
+  /** 结论里的未决项：带负责人和截止，散会后有人认领 */
+  openItems?: { text: string; owner?: string; due?: string }[]
   seats: { id: string; name: string; brief?: string }[]
   status: MeetingStatus
   /** 主持人判定的会议类型；还没判断时为 null */

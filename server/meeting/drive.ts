@@ -21,6 +21,7 @@ import {
 import type { Seat } from './prompts.ts'
 import { writeMinutes } from './minutes.ts'
 import { collectWithTools } from './seatTools.ts'
+import { parseOpenItems } from './openItems.ts'
 
 /**
  * 会议状态机：主持人判断 → 派活 → 座位发言 → 再判断。
@@ -310,7 +311,7 @@ export async function driveMeeting(ctx: DriveContext): Promise<void> {
       endedAt: Date.now(),
     }).catch(() => undefined)
 
-    registry.emit(meetingId, { type: 'meeting.concluded', summary: meeting.result, minutesPath })
+    registry.emit(meetingId, { type: 'meeting.concluded', summary: meeting.result, minutesPath, openItems: parseOpenItems(meeting.result) })
     registry.finish(meetingId, 'concluded', { result: meeting.result, minutesPath })
   } catch (error) {
     if (signal.aborted) {

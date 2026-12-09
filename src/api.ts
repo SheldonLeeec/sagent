@@ -38,6 +38,25 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T
 }
 
+export type ScheduleView = {
+  id: string
+  goal: string
+  time: string
+  workspaceId?: string
+  workspaceDir: string
+  roleId: string
+  roleName: string
+  providerId: string
+  model: string
+  fullAccess: boolean
+  enabled: boolean
+  createdAt: number
+  lastRunAt?: number
+  lastStatus?: 'running' | 'done' | 'failed'
+  lastResult?: string
+  lastError?: string
+}
+
 export type WorkflowPlan = {
   goal: string
   blocks: { id: string; kind: string; roleId?: string; label: string }[]
@@ -78,6 +97,32 @@ export const api = {
     request<ProviderTestResult>(`/api/providers/${encodeURIComponent(id)}/test`, { method: 'POST' }),
 
   health: () => request<{ ok: boolean; version: string; protocol: number }>('/api/health'),
+
+  listSchedules: () => request<{ items: ScheduleView[] }>('/api/schedules'),
+
+  createSchedule: (input: {
+    goal: string
+    time: string
+    workspaceId?: string
+    workspaceDir: string
+    roleId: string
+    roleName: string
+    providerId: string
+    model: string
+    fullAccess: boolean
+  }) => request<{ item: ScheduleView }>('/api/schedules', { method: 'POST', body: JSON.stringify(input) }),
+
+  updateSchedule: (id: string, patch: { enabled?: boolean; goal?: string; time?: string }) =>
+    request<{ item: ScheduleView }>(`/api/schedules/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }),
+
+  deleteSchedule: (id: string) =>
+    request<{ ok: boolean }>(`/api/schedules/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  runSchedule: (id: string) =>
+    request<{ runId: string }>(`/api/schedules/${encodeURIComponent(id)}/run`, { method: 'POST' }),
 
   /** 上传一张用户图片（dataUrl），返回可显示的 id */
   uploadImage: (dataUrl: string) => request<{ id: string; width?: number; height?: number }>('/api/uploads', {

@@ -8,6 +8,7 @@ import type {
   SseFrame,
 } from '../../shared/protocol.ts'
 import type { Question } from '../../shared/contracts.ts'
+import { parseOpenItems } from './openItems.ts'
 import { loadMeetingRecords, saveMeetingRecord } from '../meetingStore.ts'
 import type { MeetingRecord } from '../meetingStore.ts'
 
@@ -185,6 +186,7 @@ export function createMeetingRegistry() {
       lines: meeting.lines,
       question: meeting.question,
       result: meeting.result,
+      openItems: meeting.result ? parseOpenItems(meeting.result) : undefined,
       minutesPath: meeting.minutesPath,
       lastSeq: meeting.lastSeq,
       startedAt: meeting.startedAt,

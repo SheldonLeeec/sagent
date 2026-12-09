@@ -3,6 +3,7 @@ import { DiffPanel } from './DiffPanel'
 import { Chevron, Copy, Pencil, Refresh, Clock, Folder, Spark, Cpu, Check } from './icons'
 import type { Conversation, Entry, TraceItem } from './data'
 import { Markdown } from './MarkdownView'
+import { thumbSrc } from './img'
 
 const fmtDuration = (ms?: number) => {
   if (!ms || ms < 0) return '0s'
@@ -346,7 +347,7 @@ function UserEntry({ entry, onEdit, onRewind }: {
           {entry.images?.length ? (
             <div className="bubble-images">
               {entry.images.map((id) => (
-                <img key={id} src={`/api/file/${id}`} alt="附件图片" loading="lazy" />
+                <img key={id} src={thumbSrc(`/api/file/${id}`, 480)} alt="附件图片" loading="lazy" />
               ))}
             </div>
           ) : null}

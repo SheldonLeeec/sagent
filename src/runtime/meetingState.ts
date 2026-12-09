@@ -39,6 +39,8 @@ export type MeetingState = {
   log: MeetingLine[]
   asking: null | { question: string; options: string[] }
   result: string | null
+  /** 结论里的未决项：有负责人和截止，散会后有人认领 */
+  openItems?: { text: string; owner?: string; due?: string }[]
   /** 纪要落盘位置：会议一收尾服务端就写好了 */
   minutesPath?: string
   /** 当前发言的实时文本；发言结束时并入 log 并清空 */
@@ -143,6 +145,7 @@ export function applyMeetingEvent(state: MeetingState, event: MeetingEvent): Mee
         streaming: null,
         asking: null,
         result: event.summary,
+        openItems: event.openItems,
         minutesPath: event.minutesPath,
         log: [...state.log, {
           id: `result-${state.log.length}`,
@@ -187,6 +190,7 @@ export function fromMeetingSnapshot(snapshot: MeetingSnapshot): MeetingState {
       ? { question: snapshot.question.text, options: snapshot.question.options.map((option) => option.label) }
       : null,
     result: snapshot.result,
+    openItems: snapshot.openItems,
     minutesPath: snapshot.minutesPath,
     streaming: null,
     error: snapshot.error ?? null,

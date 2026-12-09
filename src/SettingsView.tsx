@@ -6,14 +6,16 @@ import type { Provider, Role, RoleGroup, Workspace } from './data'
 import { RoleAvatar } from './RoleAvatar'
 import type { Account } from './Accounts'
 import { api } from './api'
+import { SchedulesPane } from './SchedulesPane'
 import type { MemoryEntryView, MemoryKind } from '../shared/protocol'
 
-export type SettingsSection = 'account' | 'roles' | 'memory' | 'api' | 'tools' | 'appearance' | 'update' | 'about'
+export type SettingsSection = 'account' | 'roles' | 'memory' | 'schedules' | 'api' | 'tools' | 'appearance' | 'update' | 'about'
 type Section = SettingsSection
 const navItems: { id: Section; label: string }[] = [
   { id: 'account', label: '账户与工作区' },
   { id: 'roles', label: '角色库' },
   { id: 'memory', label: '记忆' },
+  { id: 'schedules', label: '定时任务' },
   { id: 'api', label: 'API 与模型' },
   { id: 'tools', label: '连接器' },
   { id: 'appearance', label: '外观' },
@@ -61,6 +63,7 @@ export function SettingsView({ onClose, initialSection = 'account', theme, onThe
         )}
         {section === 'roles' && <RolesPane roles={roles} onPatchRole={onPatchRole} onAddRole={onAddRole} providers={providers} groups={groups} onChangeGroups={onChangeGroups} />}
         {section === 'memory' && <MemoryPane workspace={workspace} />}
+        {section === 'schedules' && <SchedulesPane workspace={workspace} roles={roles} />}
         {section === 'api' && <ApiPane providers={providers} error={providerError} onRefresh={onRefreshProviders} />}
         {section === 'tools' && <ConnectorsPane />}
         {section === 'appearance' && <AppearancePane theme={theme} onTheme={onTheme} />}

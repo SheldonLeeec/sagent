@@ -288,9 +288,24 @@ export function MeetingView({ state, onChange, onStart, onAnswer, onStop, onRese
             <small className="meta">{typed.typing ? '正在整理…' : '主持人整理'}</small>
           </div>
           <div className="assistant-body">
-            <Markdown text={typed.text} />
+            {/* 未决项单独渲染成带负责人的清单，别在正文里再列一遍 */}
+            <Markdown text={typed.text.replace(/\n##\s*未决项[\s\S]*?(?=\n##\s|$)/, '')} />
             {typed.typing && <i className="type-caret" aria-hidden />}
           </div>
+          {!typed.typing && state.openItems?.length ? (
+            <div className="meeting-open">
+              <h4>未决项 <small>{state.openItems.length} 条</small></h4>
+              <ul>
+                {state.openItems.map((item, index) => (
+                  <li key={index}>
+                    <span className="open-text">{item.text}</span>
+                    {item.owner && <em className="open-owner">{item.owner}</em>}
+                    {item.due && <time className="open-due">{item.due}</time>}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
           {!typed.typing && (
             <div className="result-actions">
               {onPlan && state.meetingId && (

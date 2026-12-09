@@ -10,14 +10,16 @@
     "preview": "vite preview",
     "test": "node --experimental-strip-types --test tests/*.test.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "smoke": "node scripts/smoke-ui.mjs"
+    "smoke": "node scripts/smoke-ui.mjs",
+    "dev:all": "node scripts/dev-all.mjs"
   },
   "dependencies": {
     "exifr": "^7.1.3",
     "highlight.js": "^11.12.0",
     "katex": "^0.19.1",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "sharp": "^0.35.6"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
