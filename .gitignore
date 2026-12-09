@@ -9,7 +9,12 @@ dist/
 .env.local
 
 # 旧项目残留（等重启后系统释放再删）
-desktop/
+desktop/release*/
+
+# 打包产物
+build/
+release/
+release-app/
 download/
 releases/
 .sagent/
