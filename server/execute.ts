@@ -1,5 +1,5 @@
 import { ModelError, openAICompatClient } from './model.ts'
-import { mkdir, stat } from 'node:fs/promises'
+import { mkdir, readdir, stat } from 'node:fs/promises'
 import { localMemory, extractRemember } from './memory.ts'
 import type { MemoryPort } from './memory.ts'
 import { rememberFact } from './memoryPolicy.ts'
@@ -135,29 +135,61 @@ const reviewHint = (issues: string[]) => [
  * 只认「已 + 动作」和「X 完成」这两种明确句式：模型编执行记录时就是这么写的。
  * 不认「已完成」这种泛指，否则一句「已完成分析」也会被拦。
  */
-const ACTION_CLAIM = /已(建|创建|新建|删除|清空|下载|重下|写入|修改|修复|保存|生成|移动|重命名|覆盖|上传|提交)|(删除|下载|清空|重下|写入|修改|修复|创建)完成/
+const ACTION_CLAIM = /已(建|创建|新建|删除|清空|下载|重下|写入|修改|修复|保存|生成|移动|重命名|覆盖|上传|提交|写好|写完|建成|改好|装好)|(删除|下载|清空|重下|写入|修改|修复|创建|生成|保存)完成/
 
 /** 文本里出现的绝对路径：用来核对「说建好了，目录到底在不在」 */
 const PATH_IN_TEXT = /[A-Za-z]:\\[^\s，。；、）)"'「」]+/g
+/** 带千分位的数字（213,784）：这类数几乎都是量出来的，编不了 */
+const GROUPED_NUMBER = /\b\d{1,3}(?:,\d{3})+\b/g
+/** 五位以上、没有千分位的数字：同样是量出来的 */
+const LONG_NUMBER = /\b\d{5,}\b/g
+/** 「共 31 张 / 60 个文件」这类计数 */
+const COUNT_CLAIM = /(?:共|一共|总计|合计)\s*(\d{1,4})\s*(?:个|张|份|条)/
 
 /**
  * 文本里的动作声明有没有证据。
  *
- * 两层：
- * 1. 说了具体路径 → 直接看磁盘在不在。这条模型编不了，是硬证据。
- * 2. 没提路径但这一轮一次工具都没调 → 不可能改动任何东西。
+ * 四层，从硬到软：
+ * 1. 说了具体路径 → 直接看磁盘在不在（模型编不了）
+ * 2. 说了带千分位/五位数以上的量 → 必须在这一轮的工具输出里出现过（编不了）
+ * 3. 说了「共 N 张」并且只提到一个目录 → 数一下目录里到底有几个
+ * 4. 什么都没提但这一轮零工具调用 → 不可能改动任何东西
  *
  * 只认「这一轮」：跨轮的旧事实不该被拿来当证据，也不该被误伤。
  */
-async function unsupportedClaim(text: string, stepToolCalls: number): Promise<string | null> {
+async function unsupportedClaim(text: string, stepToolCalls: number, evidence: string): Promise<string | null> {
+  /**
+   * 量出来的数字先查，且不看动词。
+   *
+   * 「探测通过：213,784 字节」这句话里没有「已」，但它照样是编的 ——
+   * 只要这个数在工具输出里找不到，就是凭空来的。数字比动词诚实。
+   */
+  const flat = evidence.replace(/,/g, '')
+  for (const raw of new Set([...text.match(GROUPED_NUMBER) ?? [], ...text.match(LONG_NUMBER) ?? []])) {
+    const bare = raw.replace(/,/g, '')
+    if (evidence.includes(raw) || flat.includes(bare)) continue
+    return `你写了「${raw}」，但这一轮的工具输出里没有这个数字`
+  }
+
   if (!ACTION_CLAIM.test(text)) return null
 
   const paths = [...new Set(text.match(PATH_IN_TEXT) ?? [])].slice(0, 5)
+  const existing: string[] = []
   for (const path of paths) {
     const clean = path.replace(/[\\/]+$/, '')
     if (!clean.includes('\\')) continue
-    const exists = await stat(clean).then(() => true).catch(() => false)
-    if (!exists) return `你写了「${clean}」，但这个路径现在不存在`
+    const ok = await stat(clean).then(() => true).catch(() => false)
+    if (!ok) return `你写了「${clean}」，但这个路径现在不存在`
+    existing.push(clean)
+  }
+
+  /* 计数：只提到一个目录时，直接数一遍 */
+  const count = COUNT_CLAIM.exec(text)
+  if (count && existing.length === 1) {
+    const actual = await readdir(existing[0]).then((items) => items.length).catch(() => -1)
+    if (actual >= 0 && actual !== Number(count[1])) {
+      return `你说「共 ${count[1]} 个」，但 ${existing[0]} 里现在有 ${actual} 个`
+    }
   }
 
   if (stepToolCalls === 0) return '这一轮一次工具都没调，不可能改动任何文件或目录'
@@ -629,6 +661,8 @@ export async function executeRun(
   let reviewed = false
   /* 说做了却没做：只纠正一次 */
   let claimChecked = false
+  /* 被拦过就算「这段结论没证据」：不写进长期记忆，免得假结论越传越远 */
+  let claimBlocked = false
   /**
    * 收口时要说的话。
    *
@@ -638,6 +672,15 @@ export async function executeRun(
   let stopNote: string | null = null
   /* 这一轮做过的动作（给自查用）：`read_file src/a.ts` 这种 */
   const actions: string[] = []
+  /* 这一轮说过的「已完成」的话：用来和后面的工具结果对账（自相矛盾检测） */
+  const claims: string[] = []
+  /**
+   * 证据台账：这一轮所有工具输出的拼接。
+   *
+   * 用途只有一个 —— 回答里出现的「量出来的数字」必须能在这里找到。
+   * 只留 20 万字符：够核对，不至于把内存和比较成本拖垮。
+   */
+  let evidence = ''
 
   /**
    * 这一轮真正可用的工具 = 内置 + MCP + 已入库技能 + create_skill。
@@ -811,13 +854,18 @@ export async function executeRun(
          * 有具体路径的，直接查磁盘；没路径的，看这一轮有没有调过工具。
          */
         if (!closing && !claimChecked) {
-          const why = await unsupportedClaim(text, stepToolCalls).catch(() => null)
+          const why = await unsupportedClaim(text, stepToolCalls, evidence + `\n${request.goal}`).catch(() => null)
           if (why) {
-            claimChecked = true
-            stepLimit = Math.max(stepLimit, step + 1)
-            messages.push({ role: 'assistant', content: text })
-            messages.push({ role: 'user', content: claimHint(why) })
-            continue
+            /* 拦下来要说一声：用户看得见「这句没证据」，才不会被一段漂亮报告骗过去 */
+            claimBlocked = true
+            registry.emit(runId, { type: 'task.note', taskId: runId, text: `拦住一句没证据的完成声明：${why}` })
+            if (!claimChecked) {
+              claimChecked = true
+              stepLimit = Math.max(stepLimit, step + 1)
+              messages.push({ role: 'assistant', content: text })
+              messages.push({ role: 'user', content: claimHint(why) })
+              continue
+            }
           }
         }
 
@@ -866,10 +914,12 @@ export async function executeRun(
             spend: { tokens: spentTokens, ms: elapsed() },
           },
         })
-        void rememberWork(memory, request, writes, safe.text, 'success')
+        /* 被判定没证据的回答不进记忆：错结论一旦落盘，下一轮就会当事实引用 */
+        void rememberWork(memory, request, writes, claimBlocked ? '（这轮回答缺少工具证据，未记录结论）' : safe.text, 'success')
         return
       }
 
+      if (text.trim()) claims.push(text)
       messages.push({ role: 'assistant', content: text, toolCalls: calls })
 
       /* 已经进入收口轮还想要工具（模型不听话 / 走到这里说明没有工具可用）：
@@ -1032,6 +1082,21 @@ export async function executeRun(
           : ''
         const payload = `${result.content.slice(0, 6000)}${steer}`
         spentChars += payload.length
+        if (evidence.length < 200_000) evidence += `\n${result.content.slice(0, 4000)}`
+
+        /**
+         * 自相矛盾检测：前面说「已建好 / 已写好」，这里的工具却说找不到。
+         *
+         * 这种矛盾模型自己看不见 —— 它只记得自己说过什么，不记得工具说过什么。
+         * 不拦它，它会顺着「已经建好了」继续往下写，错得越来越远。
+         */
+        if (!result.ok && /ENOENT|no such file|不存在|找不到/i.test(result.content)) {
+          const target = typeof args.path === 'string' ? args.path : ''
+          const bragged = target && claims.some((claim) => claim.includes(target) && ACTION_CLAIM.test(claim))
+          if (bragged) {
+            hints.push(`（你前面说「${target}」已经建好/写好了，但刚才的工具说它不存在。先查清实际状态，不要假设它存在，也不要接着往下做。）`)
+          }
+        }
         messages.push({ role: 'tool', toolCallId: call.id, content: payload })
         compactToolHistory(messages)
       }

@@ -979,3 +979,72 @@ test('这一轮一次工具都没调却说「已删除」：打回', async () =>
     await rm(root, { recursive: true, force: true })
   }
 })
+
+/* ---------- 证据核对：数字与计数 ---------- */
+
+test('编造带千分位的数字：拦下（工具输出里没有）', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const client = recorder([
+      [{ type: 'text', text: '探测通过：213,784 字节，路径正常。' }, { type: 'done', reason: 'stop' }],
+    ])
+    const { events } = await run(root, client, { goal: '探测一下这张图多大' })
+    assert.match(client.batches[1].map((m) => m.content ?? '').join('\n'), /没有这个数字/)
+    assert.ok(events.some((event) => event.type === 'task.note' && /没证据的完成声明/.test(event.text)))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('数字真的在工具输出里：不拦', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    await writeFile(join(root, 'log.txt'), 'size=213,784 bytes', 'utf8')
+    const client = recorder([
+      [call('read_file', { path: 'log.txt' }), { type: 'done', reason: 'tool_calls' }],
+      [{ type: 'text', text: '日志里写的是 213,784 字节。' }, { type: 'done', reason: 'stop' }],
+    ])
+    await run(root, client, { fullAccess: true, goal: '看看日志里写了多大' })
+    const joined = client.batches.flat().map((m) => m.content ?? '').join('\n')
+    assert.equal(/没有这个数字/.test(joined), false)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('说「共 31 张」但目录里只有 2 个：按实际数量打回', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const dir = join(root, 'apod')
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'a.jpg'), 'x', 'utf8')
+    await writeFile(join(dir, 'b.jpg'), 'x', 'utf8')
+    const client = recorder([
+      [{ type: 'text', text: `下载完成，共 31 张，都在 ${dir}。` }, { type: 'done', reason: 'stop' }],
+    ])
+    await run(root, client, { goal: '把 31 天都下下来' })
+    assert.match(client.batches[1].map((m) => m.content ?? '').join('\n'), /现在有 2 个/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('自相矛盾：说「已写好」但随后读到不存在，要立刻指出来', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const client = recorder([
+      [
+        { type: 'text', text: '脚本已写好 fetch.ps1，现在跑一下。' },
+        call('read_file', { path: 'fetch.ps1' }, 'c1'),
+        { type: 'done', reason: 'tool_calls' },
+      ],
+      [{ type: 'text', text: '确认了，文件确实不存在，我先写它。' }, { type: 'done', reason: 'stop' }],
+    ])
+    await run(root, client, { fullAccess: true, goal: '写个下载脚本并运行' })
+
+    const second = client.batches[1].map((message) => message.content ?? '').join('\n')
+    assert.match(second, /但刚才的工具说它不存在/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
