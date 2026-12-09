@@ -1,3 +1,5 @@
+import type { SkillProposal } from '../shared/contracts'
+
 export type Mode = 'chat' | 'meeting' | 'flow'
 
 export type TraceFile = { path: string; additions?: number; deletions?: number }
@@ -32,6 +34,13 @@ export type Entry = {
   approval?: { id: string; command: string; reason: string; level?: string; resolved?: boolean; allowed?: boolean }
   /** 模型提议开会/开工。用户没点之前一直挂着，点了之后置为已处理 */
   proposal?: { kind: 'meeting' | 'workflow'; reason: string; topic: string; roleIds: string[]; gaps: { group: string; why: string }[]; estimate?: string; dismissed?: boolean }
+  /**
+   * 检测到「这套步骤值得做成技能」。
+   *
+   * 与 proposal 分开：那个会切模式（开会 / 跑工作流），这个只是往对话里补一句
+   * 「要不要留下」，点确认后仍走同一轮对话，由模型去写代码。
+   */
+  skillProposal?: SkillProposal & { dismissed?: boolean }
   running?: boolean
   stopped?: boolean
   failed?: boolean

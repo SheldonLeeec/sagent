@@ -300,3 +300,27 @@ export type MemoryEntryView = {
   text: string
   source?: string
 }
+
+/* ───────────────────────── 技能 ───────────────────────── */
+
+/** 一次技能调用：设置页靠它回答「它为什么被停用」 */
+export type SkillCallView = { at: number; ok: boolean; ms: number; error?: string }
+
+/**
+ * 设置页看到的一条技能。
+ *
+ * 只给「人能判断要不要留」的字段：名字、触发条件、用了多少次、失败多少次、最近几条。
+ * 不回文件路径与源码 —— 要看源码就 read_file，那是对话里的事。
+ */
+export type SkillView = {
+  name: string
+  when: string
+  calls: number
+  failures: number
+  disabled: boolean
+  createdAt: number
+  lastUsedAt: number
+  lastError?: string
+  /** 最近几次调用，按时间正序 */
+  recent: SkillCallView[]
+}

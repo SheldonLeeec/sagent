@@ -7,14 +7,15 @@ import { RoleAvatar } from './RoleAvatar'
 import type { Account } from './Accounts'
 import { api } from './api'
 import { SchedulesPane } from './SchedulesPane'
-import type { MemoryEntryView, MemoryKind } from '../shared/protocol'
+import type { MemoryEntryView, MemoryKind, SkillView } from '../shared/protocol'
 
-export type SettingsSection = 'account' | 'roles' | 'memory' | 'schedules' | 'api' | 'tools' | 'appearance' | 'update' | 'about'
+export type SettingsSection = 'account' | 'roles' | 'memory' | 'skills' | 'schedules' | 'api' | 'tools' | 'appearance' | 'update' | 'about'
 type Section = SettingsSection
 const navItems: { id: Section; label: string }[] = [
   { id: 'account', label: '账户与工作区' },
   { id: 'roles', label: '角色库' },
   { id: 'memory', label: '记忆' },
+  { id: 'skills', label: '技能' },
   { id: 'schedules', label: '定时任务' },
   { id: 'api', label: 'API 与模型' },
   { id: 'tools', label: '连接器' },
@@ -63,6 +64,7 @@ export function SettingsView({ onClose, initialSection = 'account', theme, onThe
         )}
         {section === 'roles' && <RolesPane roles={roles} onPatchRole={onPatchRole} onAddRole={onAddRole} providers={providers} groups={groups} onChangeGroups={onChangeGroups} />}
         {section === 'memory' && <MemoryPane workspace={workspace} />}
+        {section === 'skills' && <SkillsPane workspace={workspace} />}
         {section === 'schedules' && <SchedulesPane workspace={workspace} roles={roles} />}
         {section === 'api' && <ApiPane providers={providers} error={providerError} onRefresh={onRefreshProviders} />}
         {section === 'tools' && <ConnectorsPane workspace={workspace} />}
@@ -627,6 +629,127 @@ function MemoryPane({ workspace }: { workspace: Workspace }) {
             </div>
           )
         })}
+        <button className="api-add" onClick={() => void load()} disabled={busy}>
+          <Refresh size={14} />{busy ? '读取中…' : '刷新'}
+        </button>
+      </div>
+    </>
+  )
+}
+
+/**
+ * 技能：这个工作区里攒下来的、可以复用的做法。
+ *
+ * 为什么放在设置里而不是对话里：这些是「长期资产」，要能一眼看全、能停用、能删。
+ * 对话里只负责提议，不该顺手给一个删除入口 —— 删错了要重写一遍代码。
+ */
+function SkillsPane({ workspace }: { workspace: Workspace }) {
+  const [skills, setSkills] = useState<SkillView[]>([])
+  const [broken, setBroken] = useState<{ dir: string; error: string }[]>([])
+  const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState('')
+  const dir = workspace.directory
+
+  const load = async () => {
+    if (!dir) {
+      setNotice('这个工作区还没有目录，技能无处可放。')
+      return
+    }
+    setBusy(true)
+    try {
+      const next = await api.listSkills(dir)
+      setSkills(next.skills)
+      setBroken(next.broken)
+      setNotice('')
+    } catch (cause) {
+      setNotice(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  useEffect(() => { void load() }, [dir])
+
+  const toggle = async (skill: SkillView) => {
+    setBusy(true)
+    try {
+      await api.toggleSkill(dir, skill.name, !skill.disabled)
+      setSkills((current) => current.map((item) => item.name === skill.name ? { ...item, disabled: !item.disabled } : item))
+      setNotice(skill.disabled ? `已启用 ${skill.name}` : `已停用 ${skill.name}：它不会再出现在工具表和技能目录里`)
+    } catch (cause) {
+      setNotice(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const remove = async (skill: SkillView) => {
+    if (!window.confirm(`删除技能「${skill.name}」？代码会一起删掉，不能撤销。`)) return
+    setBusy(true)
+    try {
+      await api.deleteSkill(dir, skill.name)
+      setSkills((current) => current.filter((item) => item.name !== skill.name))
+      setNotice(`已删除 ${skill.name}`)
+    } catch (cause) {
+      setNotice(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const when = (at: number) => at ? new Date(at).toLocaleString('zh-CN', { hour12: false }) : '还没用过'
+
+  return (
+    <>
+      <header>
+        <h3>技能</h3>
+        <p>同类步骤做过两遍之后，agent 会提议把它固化成技能。这里能看到每个技能什么时候该用、用过几次、最近为什么失败，也能停用或删掉。</p>
+      </header>
+
+      {notice && <p className="api-notice">{notice}</p>}
+
+      <div className="api-list">
+        {skills.length === 0 && (
+          <p className="mem-empty">
+            这个工作区还没有技能。当同类步骤反复出现（同一组操作第二次、某个工具反复失败、你说「以后都这样」）时，对话里会弹出提议。
+          </p>
+        )}
+
+        {skills.map((skill) => (
+          <div className={skill.disabled ? 'mem-group skill-off' : 'mem-group'} key={skill.name}>
+            <div className="mem-head">
+              <strong><code>skill__{skill.name}</code></strong>
+              <span className="api-models">{skill.calls} 次{skill.failures ? ` · 失败 ${skill.failures}` : ''}</span>
+              <div className="skill-actions">
+                <button disabled={busy} onClick={() => void toggle(skill)}>{skill.disabled ? '启用' : '停用'}</button>
+                <button disabled={busy} onClick={() => void remove(skill)}>删除</button>
+              </div>
+            </div>
+            <p className="mem-hint">{skill.when}</p>
+            <div className="mem-meta">
+              <span>{skill.disabled ? '已停用' : '启用中'}</span>
+              <span>上次：{when(skill.lastUsedAt)}</span>
+              {skill.lastError && <code title={skill.lastError}>最近一次失败</code>}
+            </div>
+            {skill.recent.length > 0 && (
+              <div className="mem-meta">
+                {skill.recent.map((call) => (
+                  <span key={call.at} className={call.ok ? '' : 'skill-fail'}>
+                    {new Date(call.at).toLocaleTimeString('zh-CN', { hour12: false })} {call.ok ? '成功' : '失败'}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        ))}
+
+        {broken.map((item) => (
+          <div className="mem-group" key={item.dir}>
+            <div className="mem-head"><strong>{item.dir}</strong><span className="api-models on">读不出来</span></div>
+            <p className="mem-hint">{item.error}。修好 SKILL.md 或删掉这个目录，它才会重新出现。</p>
+          </div>
+        ))}
+
         <button className="api-add" onClick={() => void load()} disabled={busy}>
           <Refresh size={14} />{busy ? '读取中…' : '刷新'}
         </button>

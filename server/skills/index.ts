@@ -1,7 +1,8 @@
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { spawn } from 'node:child_process'
 import { killTree, sandboxEnv } from '../sandbox.ts'
+import { resolveInRoot } from '../tools/paths.ts'
 import type { Tool } from '../tools/index.ts'
 
 /**
@@ -34,6 +35,12 @@ const SELFTEST_TIMEOUT = 30_000
 const RUN_TIMEOUT = 60_000
 const MAX_OUTPUT = 20_000
 const STATS_FILE = '.stats.json'
+/** 调用流水：只用来回答「它为什么被停用」，不是业务数据 */
+const CALL_LOG = '.calls.jsonl'
+const LOG_MAX_BYTES = 128 * 1024
+const LOG_KEEP_LINES = 200
+/** 连续失败到这个数就自动停用：一次失败是参数错，连着三次是技能本身坏了 */
+const DISABLE_AFTER = 3
 
 export type SkillHead = {
   name: string
@@ -46,12 +53,29 @@ export type SkillEntry = SkillHead & {
   createdAt: number
   /** 被调用次数：目录按它排序，常用的排前面 */
   calls: number
+  failures: number
+  /** 连续失败次数：成功清零 */
+  streak: number
+  /** 连续失败到顶后被停用：不注入目录、不进工具表，但文件还在，设置里能恢复 */
+  disabled: boolean
   lastUsedAt: number
+  lastError?: string
 }
 
 export type BrokenSkill = { dir: string; error: string }
 
-type SkillStat = { calls: number; lastUsedAt: number }
+export type SkillCall = { at: number; name: string; ok: boolean; ms: number; error?: string }
+
+type SkillStat = {
+  calls: number
+  failures: number
+  streak: number
+  disabled: boolean
+  lastUsedAt: number
+  lastError?: string
+}
+
+const emptyStat = (): SkillStat => ({ calls: 0, failures: 0, streak: 0, disabled: false, lastUsedAt: 0 })
 
 const text = (value: unknown) => (typeof value === 'string' ? value : '')
 
@@ -269,17 +293,90 @@ async function readStats(root: string): Promise<Record<string, SkillStat>> {
     const out: Record<string, SkillStat> = {}
     for (const [name, value] of Object.entries(parsed as Record<string, unknown>)) {
       if (!value || typeof value !== 'object') continue
-      const calls = Number((value as SkillStat).calls)
-      const lastUsedAt = Number((value as SkillStat).lastUsedAt)
+      const raw = value as Record<string, unknown>
+      /* 老版本只有 calls / lastUsedAt：缺的字段按 0 / false 补齐，不做迁移脚本 */
+      const count = (key: string) => {
+        const number = Number(raw[key])
+        return Number.isFinite(number) && number > 0 ? number : 0
+      }
       out[name] = {
-        calls: Number.isFinite(calls) ? calls : 0,
-        lastUsedAt: Number.isFinite(lastUsedAt) ? lastUsedAt : 0,
+        calls: count('calls'),
+        failures: count('failures'),
+        streak: count('streak'),
+        disabled: raw.disabled === true,
+        lastUsedAt: count('lastUsedAt'),
+        ...(typeof raw.lastError === 'string' && raw.lastError ? { lastError: raw.lastError.slice(0, 300) } : {}),
       }
     }
     return out
   } catch {
     /* 统计丢了不影响调用：目录排序退化成按名字，不是故障 */
     return {}
+  }
+}
+
+/** 调用流水：追加一条；文件太大就只留最后一段，避免无界增长 */
+async function appendCall(root: string, call: SkillCall): Promise<void> {
+  const file = join(root, CALL_LOG)
+  const size = await stat(file).then((info) => info.size).catch(() => 0)
+  if (size > LOG_MAX_BYTES) {
+    const kept = (await readFile(file, 'utf8').catch(() => '')).split('\n').filter(Boolean).slice(-LOG_KEEP_LINES)
+    await writeFile(file, kept.length ? `${kept.join('\n')}\n` : '', 'utf8')
+  }
+  await appendFile(file, `${JSON.stringify(call)}\n`, 'utf8')
+}
+
+/** 读最近的调用记录：设置页要显示「上次为什么失败」 */
+export async function readCalls(workspaceDir: string, limit = 200): Promise<SkillCall[]> {
+  const file = join(skillsRootOf(workspaceDir), CALL_LOG)
+  try {
+    const lines = (await readFile(file, 'utf8')).split('\n').filter(Boolean).slice(-limit)
+    const calls: SkillCall[] = []
+    for (const line of lines) {
+      try {
+        const parsed = JSON.parse(line) as SkillCall
+        if (parsed && typeof parsed.name === 'string') calls.push(parsed)
+      } catch {
+        /* 半行（进程被杀时）跳过，不影响其余记录 */
+      }
+    }
+    return calls
+  } catch {
+    return []
+  }
+}
+
+/** 工作区里的技能根目录：读写两侧都用它，避免各拼一次 */
+export const skillsRootOf = (workspaceDir: string) => resolve(workspaceDir, SKILLS_DIR)
+
+/** 技能目录本身：名字先过规则，再走路径监狱，两道都要 */
+export function skillDirOf(workspaceDir: string, name: string): string {
+  const nameError = checkName(name)
+  if (nameError) throw new Error(nameError)
+  return resolveInRoot(skillsRootOf(workspaceDir), name)
+}
+
+/** 启停：写统计文件。停用不删代码，用户随时能恢复 */
+export async function setSkillDisabled(workspaceDir: string, name: string, disabled: boolean): Promise<boolean> {
+  skillDirOf(workspaceDir, name)
+  const root = skillsRootOf(workspaceDir)
+  const stats = await readStats(root)
+  const current = stats[name] ?? emptyStat()
+  /* 重新启用时把连败清零，否则下一次失败会立刻又被停用 */
+  stats[name] = disabled ? { ...current, disabled: true } : { ...current, disabled: false, streak: 0 }
+  await mkdir(root, { recursive: true })
+  await writeFile(join(root, STATS_FILE), JSON.stringify(stats), 'utf8')
+  return true
+}
+
+/** 删除：连目录一起删，统计也清掉 —— 留着统计会让同名新技能继承旧连败 */
+export async function removeSkill(workspaceDir: string, name: string): Promise<void> {
+  await rm(skillDirOf(workspaceDir, name), { recursive: true, force: true })
+  const root = skillsRootOf(workspaceDir)
+  const stats = await readStats(root)
+  if (stats[name]) {
+    delete stats[name]
+    await writeFile(join(root, STATS_FILE), JSON.stringify(stats), 'utf8').catch(() => {})
   }
 }
 
@@ -324,8 +421,17 @@ export async function scanSkills(workspaceDir: string): Promise<{ skills: SkillE
         broken.push({ dir, error: '缺少 run.mjs' })
         continue
       }
-      const stat0 = stats[dir] ?? { calls: 0, lastUsedAt: 0 }
-      skills.push({ ...head.head, createdAt: code.mtimeMs, calls: stat0.calls, lastUsedAt: stat0.lastUsedAt })
+      const stat0 = stats[dir] ?? emptyStat()
+      skills.push({
+        ...head.head,
+        createdAt: code.mtimeMs,
+        calls: stat0.calls,
+        failures: stat0.failures,
+        streak: stat0.streak,
+        disabled: stat0.disabled,
+        lastUsedAt: stat0.lastUsedAt,
+        ...(stat0.lastError ? { lastError: stat0.lastError } : {}),
+      })
     } catch {
       broken.push({ dir, error: '读不出 SKILL.md' })
     }
@@ -355,16 +461,53 @@ export async function createSkillLibrary(workspaceDir: string): Promise<SkillLib
   /* 统计是串行追加的：并发写同一个文件会互相截断 */
   let statWrite: Promise<void> = Promise.resolve()
 
-  const record = (name: string) => {
+  /**
+   * 记一次调用，返回「这一次是否刚被停用」。
+   *
+   * 为什么连败清零放在成功里：技能失败通常是参数或环境变了，
+   * 一次成功就说明它还能用，继续累计会把偶发问题变成永久停用。
+   *
+   * 已知取舍：统计以本轮内存副本为准，若用户在一轮运行中从设置页改了启停，
+   * 这次写入可能把它覆盖。单机单用户、run 通常几十秒，接受这个窗口。
+   */
+  const record = async (name: string, ok: boolean, ms: number, error?: string): Promise<boolean> => {
     const entry = entries.find((item) => item.name === name)
-    if (!entry) return
+    if (!entry) return false
+    const at = Date.now()
     entry.calls += 1
-    entry.lastUsedAt = Date.now()
-    stats[name] = { calls: entry.calls, lastUsedAt: entry.lastUsedAt }
-    /* 统计失败不该影响调用本身 */
+    entry.lastUsedAt = at
+    if (ok) {
+      entry.streak = 0
+    } else {
+      entry.failures += 1
+      entry.streak += 1
+      entry.lastError = (error ?? '').slice(0, 300)
+    }
+    const justDisabled = !ok && entry.streak >= DISABLE_AFTER && !entry.disabled
+    if (justDisabled) {
+      entry.disabled = true
+      /* 立刻从工具表里摘掉：执行循环每一步都会重新取一次工具表，
+         留着它会让「已停用」到本轮结束才生效 */
+      toolMap.delete(`${TOOL_PREFIX}${name}`)
+    }
+    stats[name] = {
+      calls: entry.calls,
+      failures: entry.failures,
+      streak: entry.streak,
+      disabled: entry.disabled,
+      lastUsedAt: entry.lastUsedAt,
+      ...(entry.lastError ? { lastError: entry.lastError } : {}),
+    }
+    /* 统计与流水失败都不该影响调用本身；串行写，避免并发调用互相截断。
+       这里等落盘完成再返回：技能本身已经跑了一百多毫秒，一次小文件写入是噪声，
+       换来的是「调用返回时记录一定在」，设置页与排障都靠得住 */
+    const call: SkillCall = { at, name, ok, ms, ...(ok || !error ? {} : { error: error.slice(0, 300) }) }
     statWrite = statWrite
       .then(() => mkdir(root, { recursive: true }).then(() => writeFile(join(root, STATS_FILE), JSON.stringify(stats), 'utf8')))
+      .then(() => appendCall(root, call))
       .catch(() => {})
+    await statWrite
+    return justDisabled
   }
 
   const buildTool = (entry: SkillEntry): Tool => ({
@@ -384,6 +527,7 @@ export async function createSkillLibrary(workspaceDir: string): Promise<SkillLib
         }
       }
       /* cwd 用工作区根：技能处理的是这个项目里的文件，相对路径要和用户说的一致 */
+      const startedAt = Date.now()
       const result = await runSkillFile({
         file: join(root, entry.name, 'run.mjs'),
         cwd: ctx.workspaceDir,
@@ -392,19 +536,26 @@ export async function createSkillLibrary(workspaceDir: string): Promise<SkillLib
         timeoutMs: RUN_TIMEOUT,
         signal: ctx.signal,
       })
-      record(entry.name)
+      const justDisabled = await record(entry.name, result.ok, Date.now() - startedAt, result.ok ? undefined : result.output)
+      const stopNote = justDisabled
+        ? `\n\n（${entry.name} 已经连续失败 ${DISABLE_AFTER} 次，自动停用了。它不会再出现在工具表和技能目录里；`
+          + '要恢复：设置 → 技能 → 启用，或者让用户同意后重建它。）'
+        : ''
       return {
         ok: result.ok,
         content: result.ok
           ? (result.output || '（技能没有输出）')
-          : `技能 ${entry.name} 执行失败：\n${result.output || '（没有输出）'}`,
+          : `技能 ${entry.name} 执行失败：\n${result.output || '（没有输出）'}${stopNote}`,
         summary: `${entry.name} → ${result.ok ? '完成' : '失败'}`,
       }
     },
   })
 
+  /* 停用的技能不进工具表：连续失败三次的东西还摆在模型面前，它一定会再试一次 */
   const build = () => {
-    toolMap = new Map(entries.map((entry) => [`${TOOL_PREFIX}${entry.name}`, buildTool(entry)]))
+    toolMap = new Map(
+      entries.filter((entry) => !entry.disabled).map((entry) => [`${TOOL_PREFIX}${entry.name}`, buildTool(entry)]),
+    )
   }
 
   const refresh = async () => {
@@ -427,6 +578,7 @@ export async function createSkillLibrary(workspaceDir: string): Promise<SkillLib
         '把一段会反复用到的步骤固化成技能：写入 .sagent/skills/<name>/，先跑自测，通过才注册成 skill__<name>，下一步就能直接调用。',
         '只在用户明确要求、或已经同意「做成技能」时调用；一次性的事不要做成技能。',
         'run.mjs 要导出 async function run(args)（返回字符串或对象）和 async function selftest()（不抛错即通过，不依赖工作区里的文件）。',
+        '扫描工作区时跳过 .sagent/ —— 那是 agent 自己的状态目录，不是用户数据，算进去会把技能自己的文件也数进来。',
       ].join(''),
       parameters: {
         type: 'object',
@@ -533,8 +685,20 @@ export async function createSkillLibrary(workspaceDir: string): Promise<SkillLib
    * 第一条无论如何都给：目录里一个技能都不列，等于告诉模型「没有技能」。
    */
   const catalog = (charBudget = CATALOG_CHARS): string => {
-    if (!entries.length) return ''
-    const ranked = [...entries].sort(
+    /* 停用的不进目录：它已经进不了工具表，列出来只会让模型去调一个不存在的工具 */
+    const usable = entries.filter((entry) => !entry.disabled)
+    const off = entries.length - usable.length
+    if (!usable.length) {
+      /* 全被停用时也要说一句，否则用户以为技能没了 */
+      if (!off) return ''
+      return [
+        '## 技能',
+        '',
+        `- 现有 ${off} 个技能都因为连续失败被停用了（设置 → 技能 里可以恢复或删除）。`,
+        '- 这一轮先按普通做法做；如果同类步骤反复出现，可以重新做一个。',
+      ].join('\n')
+    }
+    const ranked = [...usable].sort(
       (left, right) => right.calls - left.calls || right.lastUsedAt - left.lastUsedAt || left.name.localeCompare(right.name),
     )
 
@@ -554,6 +718,7 @@ export async function createSkillLibrary(workspaceDir: string): Promise<SkillLib
       shown += 1
     }
     if (ranked.length > shown) lines.push(`- 还有 ${ranked.length - shown} 个没列出（list_dir ${SKILLS_DIR} 可以看全）`)
+    if (off) lines.push(`- 另有 ${off} 个技能因为连续失败被停用（设置 → 技能 里可以恢复）`)
     if (brokenList.length) {
       lines.push(`- 有 ${brokenList.length} 个技能读不出来（${brokenList.slice(0, 3).map((item) => item.dir).join('、')}），要修或删`)
     }

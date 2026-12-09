@@ -690,6 +690,34 @@ export function App() {
 
   const dismissProposal = (entryId: string) => markProposal(entryId)
 
+  /** 技能卡收起：只改本地状态，不告诉服务端 —— 提议本来就不产生任何副作用 */
+  const dismissSkillProposal = (entryId: string) => {
+    setSpaces((current) => current.map((space) => space.id !== wsId ? space : {
+      ...space,
+      conversations: space.conversations.map((chat) => chat.id !== convId ? chat : {
+        ...chat,
+        entries: chat.entries.map((entry) => entry.id !== entryId ? entry : {
+          ...entry,
+          skillProposal: entry.skillProposal ? { ...entry.skillProposal, dismissed: true } : undefined,
+        }),
+      }),
+    }))
+  }
+
+  /**
+   * 用户点了「做成技能」。
+   *
+   * 不直接写文件：名字、参数、代码都还没定，界面没有能力替模型决定这些。
+   * 这里只是把「同意」变成一句话发回去，让模型走 create_skill —— 它写完还要跑自测，
+   * 自测不过就不入库。按钮能做的只有「表态」，不该越权。
+   */
+  const acceptSkillProposal = (entryId: string) => {
+    const proposal = conversation.entries.find((entry) => entry.id === entryId)?.skillProposal
+    if (!proposal) return
+    dismissSkillProposal(entryId)
+    sendMessage(`好，把这个做成技能：${proposal.topic}。名字和参数你定，先跑通自测再入库。`)
+  }
+
   /**
    * 撤销这条回复改过的文件。
    *
@@ -967,6 +995,9 @@ export function App() {
                   onEditRoles={() => openSettings('roles')}
                   onPlanMeeting={planMeetingIntoFlow}
                   onApprove={approveCommand}
+                  onSkillProposal={acceptSkillProposal}
+                  onDismissSkill={dismissSkillProposal}
+                  busy={running}
                   onUndo={undoChangesFor} />
               )}
               {mode === 'meeting' && (

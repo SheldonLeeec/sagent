@@ -7,7 +7,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { randomUUID } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 import { PROTOCOL_VERSION } from '../shared/protocol.ts'
-import type { ProviderTestResult, ProviderView } from '../shared/protocol.ts'
+import type { ProviderTestResult, ProviderView, SkillView } from '../shared/protocol.ts'
 import {
   clearSecret,
   getProvider,
@@ -25,6 +25,7 @@ import { isTrustedRequest, tokenOk } from './trust.ts'
 import { deleteConversation, loadState, saveConversation, saveWorkspaces } from './state.ts'
 import { executeRun } from './execute.ts'
 import { localMemory } from './memory.ts'
+import { readCalls, removeSkill, scanSkills, setSkillDisabled } from './skills/index.ts'
 import { readImage, readThumb, saveImage } from './images.ts'
 import { listChangeDetails, listChanges, undoChanges } from './changes.ts'
 import { pruneRunLogs, readRunLog, saveRunLog } from './runLog.ts'
@@ -367,6 +368,66 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   if (memoryMatch && method === 'DELETE') {
     const removed = await localMemory.forget(decodeURIComponent(memoryMatch[1]))
     send(res, removed ? 200 : 404, removed ? { ok: true } : { error: '这条记忆不存在' })
+    return
+  }
+
+  /* 技能：列表 / 启停 / 删除。技能住在工作区里，所以每个请求都要带 dir */
+  if (method === 'GET' && path === '/api/skills') {
+    const dir = url.searchParams.get('dir') ?? ''
+    if (!dir) {
+      fail(res, 400, '缺少 dir：技能跟着工作区走，不知道是哪个工作区就读不出来')
+      return
+    }
+    const { skills, broken } = await scanSkills(dir)
+    const calls = await readCalls(dir, 200)
+    const view: SkillView[] = skills.map((skill) => ({
+      name: skill.name,
+      when: skill.when,
+      calls: skill.calls,
+      failures: skill.failures,
+      disabled: skill.disabled,
+      createdAt: skill.createdAt,
+      lastUsedAt: skill.lastUsedAt,
+      ...(skill.lastError ? { lastError: skill.lastError } : {}),
+      /* 最近几条就够判断「是不是坏了」，整份流水留给命令行 */
+      recent: calls.filter((call) => call.name === skill.name).slice(-5),
+    }))
+    send(res, 200, { skills: view, broken } as unknown as Json)
+    return
+  }
+
+  if (method === 'POST' && path === '/api/skills/toggle') {
+    const body = await readBody(req, 8 * 1024) as { dir?: unknown; name?: unknown; disabled?: unknown }
+    const dir = typeof body.dir === 'string' ? body.dir : ''
+    const name = typeof body.name === 'string' ? body.name : ''
+    if (!dir || !name) {
+      fail(res, 400, '缺少 dir 或 name')
+      return
+    }
+    try {
+      await setSkillDisabled(dir, name, body.disabled === true)
+    } catch (error) {
+      fail(res, 400, error instanceof Error ? error.message : String(error))
+      return
+    }
+    send(res, 200, { ok: true } as unknown as Json)
+    return
+  }
+
+  const skillMatch = /^\/api\/skills\/([^/]+)$/.exec(path)
+  if (skillMatch && method === 'DELETE') {
+    const dir = url.searchParams.get('dir') ?? ''
+    if (!dir) {
+      fail(res, 400, '缺少 dir')
+      return
+    }
+    try {
+      await removeSkill(dir, decodeURIComponent(skillMatch[1]))
+    } catch (error) {
+      fail(res, 400, error instanceof Error ? error.message : String(error))
+      return
+    }
+    send(res, 200, { ok: true } as unknown as Json)
     return
   }
 

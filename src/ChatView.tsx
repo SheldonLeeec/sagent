@@ -170,6 +170,38 @@ export function ProposalCard({ entry, onAccept, onDismiss, onEditRoles }: {
   )
 }
 
+/**
+ * 技能提议卡：这段步骤值得留下来。
+ *
+ * 按钮只有「做成 / 不用」：确认之后仍是同一轮对话（模型写代码、跑自测、入库），
+ * 这里不提供改名字、改触发条件 —— 那些要看到代码才有意义，现在改是空想。
+ */
+export function SkillProposalCard({ entry, onAccept, onDismiss, disabled }: {
+  entry: Entry
+  onAccept: (entryId: string) => void
+  onDismiss: (entryId: string) => void
+  disabled?: boolean
+}) {
+  const proposal = entry.skillProposal
+  if (!proposal || proposal.dismissed) return null
+  return (
+    <section className="proposal skill-proposal" aria-label="建议做成技能">
+      <header className="proposal-head">
+        <span className="proposal-kind">建议做成技能</span>
+        <span className="proposal-topic">{proposal.topic}</span>
+      </header>
+      <p className="proposal-reason">{proposal.reason}</p>
+      <p className="proposal-reason">触发条件：{proposal.when}</p>
+      <footer className="proposal-foot">
+        <div className="proposal-actions">
+          <button className="proposal-go" disabled={disabled} onClick={() => onAccept(entry.id)}>做成技能</button>
+          <button disabled={disabled} onClick={() => onDismiss(entry.id)}>不用了</button>
+        </div>
+      </footer>
+    </section>
+  )
+}
+
 function CopyButton({ text, label }: { text: string; label: string }) {
   const [copied, setCopied] = useState(false)
   useEffect(() => {
@@ -277,7 +309,7 @@ function ApprovalCard({ entry, onApprove }: {
   )
 }
 
-function AssistantEntry({ entry, onRegenerate, onProposal, onDismissProposal, onEditRoles, onUndo, onApprove }: {
+function AssistantEntry({ entry, onRegenerate, onProposal, onDismissProposal, onEditRoles, onUndo, onApprove, onSkillProposal, onDismissSkill, busy }: {
   entry: Entry
   onRegenerate: (entryId: string) => void
   onProposal: (entryId: string) => void
@@ -285,6 +317,9 @@ function AssistantEntry({ entry, onRegenerate, onProposal, onDismissProposal, on
   onEditRoles: () => void
   onUndo: (entryId: string) => void
   onApprove: (entryId: string, approvalId: string, allow: boolean) => void
+  onSkillProposal: (entryId: string) => void
+  onDismissSkill: (entryId: string) => void
+  busy: boolean
 }) {
   const [open, setOpen] = useState(false)
   const [diffOpen, setDiffOpen] = useState(false)
@@ -330,6 +365,9 @@ function AssistantEntry({ entry, onRegenerate, onProposal, onDismissProposal, on
       <ApprovalCard entry={entry} onApprove={onApprove} />
       {!entry.running && entry.proposal && (
         <ProposalCard entry={entry} onAccept={onProposal} onDismiss={onDismissProposal} onEditRoles={onEditRoles} />
+      )}
+      {!entry.running && entry.skillProposal && (
+        <SkillProposalCard entry={entry} onAccept={onSkillProposal} onDismiss={onDismissSkill} disabled={busy} />
       )}
       {diffOpen && (
         <DiffPanel runId={entry.id} onClose={() => setDiffOpen(false)} onUndo={() => onUndo(entry.id)} />
@@ -410,7 +448,7 @@ function UserEntry({ entry, onEdit, onRewind }: {
   )
 }
 
-export function ChatView({ conversation, roleName, onRegenerate, onEditUser, onRewind, onPickSample, onProposal, onDismissProposal, onEditRoles, onUndo, onPlanMeeting, onApprove }: {
+export function ChatView({ conversation, roleName, onRegenerate, onEditUser, onRewind, onPickSample, onProposal, onDismissProposal, onEditRoles, onUndo, onPlanMeeting, onApprove, onSkillProposal, onDismissSkill, busy }: {
   conversation: Conversation
   roleName: string
   onRegenerate: (entryId: string) => void
@@ -423,6 +461,10 @@ export function ChatView({ conversation, roleName, onRegenerate, onEditUser, onR
   onUndo: (entryId: string) => void
   onPlanMeeting: (meetingId: string) => Promise<boolean>
   onApprove: (entryId: string, approvalId: string, allow: boolean) => void
+  onSkillProposal: (entryId: string) => void
+  onDismissSkill: (entryId: string) => void
+  /** 有 run 在跑：技能卡不能点，点了也发不出去 */
+  busy: boolean
 }) {
   const end = useRef<HTMLDivElement>(null)
   /* 是否贴着底部：跟着用户的实际滚动意图走，而不是每次用距离现算 ——
@@ -483,7 +525,8 @@ export function ChatView({ conversation, roleName, onRegenerate, onEditUser, onR
       ) : (
         <AssistantEntry entry={entry} key={entry.id} onRegenerate={onRegenerate}
           onProposal={onProposal} onDismissProposal={onDismissProposal} onEditRoles={onEditRoles}
-          onUndo={onUndo} onApprove={onApprove} />
+          onUndo={onUndo} onApprove={onApprove} onSkillProposal={onSkillProposal} onDismissSkill={onDismissSkill}
+          busy={busy} />
       ))}
       <div ref={end} className="thread-end" />
     </div>

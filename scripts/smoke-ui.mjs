@@ -205,6 +205,20 @@ async function main() {
     check('能打开设置页', openedSettings && onSettings)
 
     if (onSettings) {
+      /* 设置页的导航要按精确文本点：页面别处也有「技能」「连接器」这类词 */
+      const clickInSettings = (text) => evaluate(`(() => {
+        const nodes = [...document.querySelectorAll('.settings-nav button')]
+        const hit = nodes.find((node) => (node.textContent || '').trim() === ${JSON.stringify(text)})
+        if (!hit) return false
+        hit.click()
+        return true
+      })()`)
+
+      const openedSkills = await clickInSettings('技能')
+      await sleep(700)
+      const skillsPane = await evaluate('document.body.innerText.includes("同类步骤做过两遍之后")')
+      check('技能面板渲染', openedSkills && skillsPane)
+
       const openedConnectors = await clickByText('连接器')
       await sleep(700)
       const hasPanel = await evaluate('document.body.innerText.includes("MCP 服务器")')

@@ -1636,6 +1636,16 @@ label { display: grid; gap: 5px; color: var(--text); font-size: 12px; }
 .mem-meta code { font-size: 10px; padding: 1px 4px; border-radius: 4px; background: var(--secondary); }
 .mem-meta .icon-btn { margin-left: auto; }
 
+/* 技能行：启停与删除放在行首右侧，和记忆的「删一条」区分开 */
+.skill-actions { display: flex; gap: 6px; margin-left: auto; }
+.skill-actions button {
+  font-size: 11px; color: var(--muted); background: transparent;
+  border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px;
+}
+.skill-actions button:hover:not(:disabled) { color: var(--text); border-color: var(--muted-2); }
+.skill-off { opacity: 0.62; }
+.skill-fail { color: var(--danger, #e06c5a); }
+
 
 /* ── 代码块：语言标签 + 复制 ── */
 .md-codeblock {

@@ -103,3 +103,20 @@ test('session.proposed 把提议挂到消息上，正文不受影响', () => {
   assert.equal(entry.proposal?.topic, '离线记账 App 的架构取舍')
   assert.equal(entry.proposal?.gaps[0].group, '工程')
 })
+
+test('skill.proposed 挂成卡片，不覆盖正文、不进 trace', () => {
+  const entry = applyEvent({ ...base, text: '这套步骤我做了三遍。' }, {
+    type: 'skill.proposed',
+    taskId: 'r1',
+    proposal: {
+      trigger: 'repeat',
+      topic: '把按拍摄日期重命名这套步骤固化成技能',
+      reason: '同一组参数已经用了 2 次',
+      when: '当用户要再做一次按日期整理照片时使用',
+    },
+  })
+  assert.equal(entry.text, '这套步骤我做了三遍。')
+  assert.equal(entry.skillProposal?.trigger, 'repeat')
+  assert.match(entry.skillProposal?.when ?? '', /按日期/)
+  assert.equal(entry.trace, undefined, '卡片不该同时留一行灰字')
+})

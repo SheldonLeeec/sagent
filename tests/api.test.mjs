@@ -198,9 +198,68 @@ test('同一个 runId 不能重复提交：会把正在跑的那条变成孤儿'
   runRegistry.cancel('dup-test')
 })
 
+/* ---------- 技能接口：跟着工作区走 ---------- */
+
+const skillRoot = await mkdtemp(join(tmpdir(), 'sagent-api-skill-'))
+
+async function seedApiSkill(name, when = '当用户要测试接口时使用') {
+  const dir = join(skillRoot, '.sagent', 'skills', name)
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'SKILL.md'), `---\nname: ${name}\nwhen: ${when}\nparams: {"type":"object","properties":{}}\n---\n`, 'utf8')
+  await writeFile(join(dir, 'run.mjs'), 'export async function run() { return "ok" }\nexport async function selftest() {}\n', 'utf8')
+}
+
+test('技能接口：缺 dir 直接 400，不乱读目录', async () => {
+  const { status, body } = await json('/api/skills')
+  assert.equal(status, 400)
+  assert.match(body.error, /dir/)
+})
+
+test('技能接口：列表带触发条件、次数与最近调用', async () => {
+  await seedApiSkill('api-demo')
+  const { status, body } = await json(`/api/skills?dir=${encodeURIComponent(skillRoot)}`)
+  assert.equal(status, 200)
+  const skill = body.skills.find((item) => item.name === 'api-demo')
+  assert.ok(skill)
+  assert.equal(skill.when, '当用户要测试接口时使用')
+  assert.equal(skill.calls, 0)
+  assert.equal(skill.disabled, false)
+  assert.deepEqual(skill.recent, [])
+})
+
+test('技能接口：停用写回统计，再启用能恢复', async () => {
+  const off = await json('/api/skills/toggle', {
+    method: 'POST',
+    body: JSON.stringify({ dir: skillRoot, name: 'api-demo', disabled: true }),
+  })
+  assert.equal(off.status, 200)
+
+  const after = await json(`/api/skills?dir=${encodeURIComponent(skillRoot)}`)
+  assert.equal(after.body.skills.find((item) => item.name === 'api-demo').disabled, true)
+
+  await json('/api/skills/toggle', {
+    method: 'POST',
+    body: JSON.stringify({ dir: skillRoot, name: 'api-demo', disabled: false }),
+  })
+  const back = await json(`/api/skills?dir=${encodeURIComponent(skillRoot)}`)
+  assert.equal(back.body.skills.find((item) => item.name === 'api-demo').disabled, false)
+})
+
+test('技能接口：非法名字 400，合法删除后列表里消失', async () => {
+  const bad = await json(`/api/skills/${encodeURIComponent('../escape')}?dir=${encodeURIComponent(skillRoot)}`, { method: 'DELETE' })
+  assert.equal(bad.status, 400)
+
+  const gone = await json(`/api/skills/api-demo?dir=${encodeURIComponent(skillRoot)}`, { method: 'DELETE' })
+  assert.equal(gone.status, 200)
+
+  const after = await json(`/api/skills?dir=${encodeURIComponent(skillRoot)}`)
+  assert.equal(after.body.skills.some((item) => item.name === 'api-demo'), false)
+})
+
 test('收尾：关服务并清临时目录', async () => {
   /* fetch 会保持 keep-alive 连接，不主动断开的话进程不会退出 */
   app.closeAllConnections?.()
   await new Promise((resolve) => app.close(resolve))
   await rm(dataDir, { recursive: true, force: true })
+  await rm(skillRoot, { recursive: true, force: true })
 })

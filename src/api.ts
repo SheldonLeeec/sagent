@@ -1,4 +1,4 @@
-import type { MemoryEntryView, MemoryKind, ProviderTestResult, ProviderView } from '../shared/protocol'
+import type { MemoryEntryView, MemoryKind, ProviderTestResult, ProviderView, SkillView } from '../shared/protocol'
 import type { Provider } from './data'
 
 /**
@@ -180,6 +180,16 @@ export const api = {
     const suffix = query.toString() ? `?${query}` : ''
     return request<{ ok: true; removed: number }>(`/api/memory${suffix}`, { method: 'DELETE' })
   },
+
+  /* 技能住在工作区里，所以传的是目录不是 id */
+  listSkills: (dir: string) =>
+    request<{ skills: SkillView[]; broken: { dir: string; error: string }[] }>(`/api/skills?dir=${encodeURIComponent(dir)}`),
+
+  toggleSkill: (dir: string, name: string, disabled: boolean) =>
+    request<{ ok: true }>('/api/skills/toggle', { method: 'POST', body: JSON.stringify({ dir, name, disabled }) }),
+
+  deleteSkill: (dir: string, name: string) =>
+    request<{ ok: true }>(`/api/skills/${encodeURIComponent(name)}?dir=${encodeURIComponent(dir)}`, { method: 'DELETE' }),
 }
 
 /** 会议结论排成的画布草案（服务端已用 validateFlow 校验过结构） */

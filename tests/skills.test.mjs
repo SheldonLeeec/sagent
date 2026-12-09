@@ -12,7 +12,7 @@ import { join } from 'node:path'
 import { createRunRegistry } from '../server/runs.ts'
 import { executeRun } from '../server/execute.ts'
 import { buildSystemPrompt } from '../server/context.ts'
-import { checkName, createSkillLibrary, parseSkill, renderSkill, scanSkills } from '../server/skills/index.ts'
+import { checkName, createSkillLibrary, parseSkill, readCalls, removeSkill, renderSkill, scanSkills, setSkillDisabled } from '../server/skills/index.ts'
 import { detectBannedTrigger, detectIntentTrigger, detectRepeatTrigger } from '../server/skills/trigger.ts'
 
 const provider = {
@@ -294,6 +294,93 @@ test('create_skill：同名技能默认不覆盖，带 overwrite 才替换', asy
     assert.equal(replaced.ok, true)
     const code = await readFile(join(root, '.sagent', 'skills', 'taken', 'run.mjs'), 'utf8')
     assert.match(code, /new/)
+  })
+})
+
+/* ---------- A7：调用流水与自动停用 ---------- */
+
+const skillCtx = (root) => ({ workspaceDir: root, fullAccess: true, signal: new AbortController().signal })
+
+test('调用记录：成功与失败都落一条，流水能读回来', async () => {
+  await withWorkspace(async (root) => {
+    await seedSkill(root, 'flaky', [
+      'export async function run(args) {',
+      '  if (args.fail) throw new Error("boom")',
+      '  return "ok"',
+      '}',
+      'export async function selftest() {}',
+      '',
+    ].join('\n'))
+
+    const library = await createSkillLibrary(root)
+    const tool = library.tools()[0]
+    await tool.run({ fail: true }, skillCtx(root))
+    await tool.run({}, skillCtx(root))
+
+    const calls = await readCalls(root, 10)
+    assert.equal(calls.length, 2)
+    assert.equal(calls[0].ok, false)
+    assert.match(calls[0].error, /boom/)
+    assert.equal(calls[1].ok, true)
+
+    const entry = library.list()[0]
+    assert.equal(entry.calls, 2)
+    assert.equal(entry.failures, 1)
+    assert.equal(entry.streak, 0, '成功一次要把连败清零')
+  })
+})
+
+test('连续失败 3 次自动停用：工具表与目录都不再出现，但文件还在', async () => {
+  await withWorkspace(async (root) => {
+    const dir = await seedSkill(root, 'always-broken', 'export async function run() { throw new Error("nope") }\nexport async function selftest() {}\n')
+    const library = await createSkillLibrary(root)
+    const tool = library.tools()[0]
+
+    for (let i = 0; i < 3; i += 1) await tool.run({}, skillCtx(root))
+
+    assert.equal(library.tools().length, 0, '停用后不该再进工具表')
+    assert.match(library.catalog(), /被停用/)
+    assert.equal((await stat(join(dir, 'run.mjs'))).isFile(), true, '停用不删代码')
+
+    const entry = library.list()[0]
+    assert.equal(entry.disabled, true)
+    assert.equal(entry.streak, 3)
+  })
+})
+
+test('停用可恢复：重新启用后连败清零，工具回到表里', async () => {
+  await withWorkspace(async (root) => {
+    await seedSkill(root, 'recoverable', 'export async function run() { throw new Error("x") }\nexport async function selftest() {}\n')
+    const library = await createSkillLibrary(root)
+    const tool = library.tools()[0]
+    for (let i = 0; i < 3; i += 1) await tool.run({}, skillCtx(root))
+    assert.equal(library.list()[0].disabled, true)
+
+    await setSkillDisabled(root, 'recoverable', false)
+    const next = await createSkillLibrary(root)
+    assert.equal(next.list()[0].disabled, false)
+    assert.equal(next.list()[0].streak, 0)
+    assert.deepEqual(next.tools().map((item) => item.name), ['skill__recoverable'])
+  })
+})
+
+test('删除：代码与统计一起清，同名重建不会继承旧连败', async () => {
+  await withWorkspace(async (root) => {
+    const dir = await seedSkill(root, 'gone', 'export async function run() { throw new Error("x") }\nexport async function selftest() {}\n')
+    const library = await createSkillLibrary(root)
+    for (let i = 0; i < 3; i += 1) await library.tools()[0].run({}, skillCtx(root))
+
+    await removeSkill(root, 'gone')
+    assert.equal(await stat(dir).then(() => true).catch(() => false), false)
+
+    const stats = JSON.parse(await readFile(join(root, '.sagent', 'skills', '.stats.json'), 'utf8'))
+    assert.equal(stats.gone, undefined)
+  })
+})
+
+test('删除：名字不合规要拒绝（不能让 .. 走到技能目录之外）', async () => {
+  await withWorkspace(async (root) => {
+    await assert.rejects(() => removeSkill(root, '../outside'), /name 只能用/)
   })
 })
 
