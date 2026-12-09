@@ -46,7 +46,7 @@
     "appId": "com.sagent.desktop",
     "productName": "Sagent",
     "directories": {
-      "output": "release-app4"
+      "output": "release-app5"
     },
     "files": [
       "dist/**/*",
@@ -60,7 +60,8 @@
     "asarUnpack": [
       "build/**/*",
       "node_modules/sharp/**/*",
-      "node_modules/@img/**/*"
+      "node_modules/@img/**/*",
+      "dist/**/*"
     ],
     "npmRebuild": false,
     "win": {

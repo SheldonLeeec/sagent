@@ -1,6 +1,8 @@
 import { createServer } from 'node:http'
+import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
-import { extname, join, resolve } from 'node:path'
+import { dirname, extname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { randomUUID } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
@@ -163,7 +165,26 @@ const registry = createRunRegistry({
 })
 const meetings = createMeetingRegistry()
 
-const DIST = resolve(process.cwd(), 'dist')
+/**
+ * 前端产物必须相对「这个文件」算，不能相对 process.cwd()。
+ *
+ * 打包后应用是从开始菜单/桌面启动的，cwd 可能是 System32 或安装目录，
+ * 那里没有 dist —— 实测窗口里会直接显示 {"error":"not found"}。
+ *
+ * 三种运行形态的落点不同，按顺序试：
+ *   1. build/server/index.js（编译后）：../../dist
+ *   2. server/index.ts（开发直接跑源码）：../dist
+ *   3. 兜底：cwd/dist
+ */
+const DIST = (() => {
+  const here = dirname(fileURLToPath(import.meta.url))
+  const candidates = [
+    resolve(here, '..', '..', 'dist'),
+    resolve(here, '..', 'dist'),
+    resolve(process.cwd(), 'dist'),
+  ]
+  return candidates.find((dir) => existsSync(join(dir, 'index.html'))) ?? candidates[0]
+})()
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
