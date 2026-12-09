@@ -498,12 +498,15 @@ test('「记住：改用…」：旧说法失效，事件里带上被取代的�
 function recorder(steps) {
   const seen = []
   const models = []
+  const batches = []
   let index = 0
   return {
     seen,
     models,
+    batches,
     async *stream(input) {
       models.push(input.model)
+      batches.push(input.messages)
       seen.push(input.messages.filter((message) => message.role !== 'system').map((message) => message.content ?? '').join('\n---\n'))
       const step = steps[Math.min(index, steps.length - 1)]
       index += 1
@@ -749,6 +752,69 @@ test('深度模式：用户手动选了别的模型就不动他的选择', async
     })
     /* 他选的就是 reasoner：不该被「切回」默认模型，也不该重复报切换 */
     assert.equal(client.models[0], 'deepseek-reasoner')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+/* ---------- 回归：收口时也必须给每个 tool_call 回执 ---------- */
+
+/**
+ * 这条守的是一个曾经把整个 run 打断的协议错误：
+ * assistant 消息里声明了 N 个 tool_calls，后面就必须有 N 条 tool 消息，
+ * 中间不能插 user —— 否则下一轮请求被 API 以 400 拒掉，用户看到「运行中止」。
+ */
+function brokenPairing(messages) {
+  for (let index = 0; index < messages.length; index += 1) {
+    const message = messages[index]
+    if (message.role !== 'assistant' || !message.toolCalls?.length) continue
+    const ids = message.toolCalls.map((item) => item.id)
+    const following = messages.slice(index + 1, index + 1 + ids.length)
+    if (following.length !== ids.length) return `第 ${index} 条 assistant 后面少了 tool 消息`
+    if (following.some((item) => item.role !== 'tool')) return `第 ${index} 条 assistant 后面插了别的消息`
+    const got = following.map((item) => item.toolCallId)
+    if (got.join(',') !== ids.join(',')) return `tool_call_id 对不上：${got.join(',')} vs ${ids.join(',')}`
+  }
+  return ''
+}
+
+test('同一工具打转触发收口：每个 tool_call 都要有回执，下一轮才发得出去', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const client = recorder([
+      [
+        { type: 'tool_call', index: 0, id: 'c1', name: 'list_dir', argsDelta: '{"path":"."}' },
+        { type: 'tool_call', index: 1, id: 'c2', name: 'list_dir', argsDelta: '{"path":"src"}' },
+        { type: 'done', reason: 'tool_calls' },
+      ],
+      [{ type: 'text', text: '卡住了，先给结论' }, { type: 'done', reason: 'stop' }],
+    ])
+
+    const { events } = await run(root, client, { goal: '看看这个项目', options: { limits: { sameTool: 1 } } })
+
+    assert.equal(events.some((event) => event.type === 'task.note' && /收口/.test(event.text)), true)
+    for (const [index, batch] of client.batches.entries()) {
+      assert.equal(brokenPairing(batch), '', `第 ${index + 1} 次请求的消息序列坏了`)
+    }
+    /* 第二次请求里，两个调用都得有回执 */
+    const toolIds = client.batches[1].filter((message) => message.role === 'tool').map((message) => message.toolCallId)
+    assert.deepEqual(toolIds, ['c1', 'c2'])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('没给 id 的 tool_call：补一个稳定 id，别让 tool 消息配不上', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const client = recorder([
+      [{ type: 'tool_call', index: 0, name: 'list_dir', argsDelta: '{"path":"."}' }, { type: 'done', reason: 'tool_calls' }],
+      [{ type: 'text', text: '好了' }, { type: 'done', reason: 'stop' }],
+    ])
+    await run(root, client, { goal: '看看目录' })
+    for (const batch of client.batches) assert.equal(brokenPairing(batch), '')
+    const assistant = client.batches[1].find((message) => message.toolCalls?.length)
+    assert.ok(assistant.toolCalls[0].id, '空 id 会被 API 拒')
   } finally {
     await rm(root, { recursive: true, force: true })
   }

@@ -234,7 +234,14 @@ export async function executeRun(
   memory: MemoryPort = localMemory,
   /* 注入点：偏好候选提炼单独一个客户端。测试里主循环用脚本化假模型，
      两条流共用同一个实例会互相偷步数，所以必须能分开 */
-  options: { candidateClient?: ModelClient; depth?: boolean; reviewClient?: ModelClient; review?: boolean } = {},
+  options: {
+    candidateClient?: ModelClient
+    depth?: boolean
+    reviewClient?: ModelClient
+    review?: boolean
+    /** 测试用：把「同一工具几次算打转」调小，否则要跑十七轮才能覆盖收口分支 */
+    limits?: { sameTool?: number; total?: number }
+  } = {},
 ): Promise<void> {
   const run = registry.get(runId)
   if (!run) return
@@ -514,6 +521,8 @@ export async function executeRun(
    */
   const mode: 'fast' | 'deep' = request.depth === 'fast' ? 'fast' : 'deep'
   const depth = options.depth !== false && mode === 'deep'
+  const maxSameTool = options.limits?.sameTool ?? MAX_SAME_TOOL
+  const maxToolCalls = options.limits?.total ?? MAX_TOOL_CALLS
   /* G2：深度模式默认换推理模型（provider 没配就还是原来那个） */
   const model = modelForDepth(provider, request.model, mode)
   if (model !== request.model) {
@@ -636,7 +645,11 @@ export async function executeRun(
         }
       }
 
-      const calls = [...pending.values()].filter((call) => call.name)
+      const calls = [...pending.values()]
+        .filter((call) => call.name)
+        /* 有的厂商只在第一个分片给 id，后面不给；空 id 会让 tool 消息配不上，
+           下一轮直接被 API 拒掉，所以这里兜一个稳定的 id */
+        .map((call, index) => ({ ...call, id: call.id || `call_${step}_${index}` }))
 
       if (reason !== 'tool_calls' || !calls.length) {
         /**
@@ -754,17 +767,17 @@ export async function executeRun(
         return
       }
 
-      for (const call of calls) {
+      for (const [index, call] of calls.entries()) {
         const args = parseArgs(call.args)
         toolCalls += 1
         const used = (perTool.get(call.name) ?? 0) + 1
         perTool.set(call.name, used)
 
         /* 具体参数可以变，策略没变就是打转：不再判失败，而是关掉工具逼它收口 */
-        if (used > MAX_SAME_TOOL || toolCalls > MAX_TOOL_CALLS) {
-          const reason = used > MAX_SAME_TOOL
+        if (used > maxSameTool || toolCalls > maxToolCalls) {
+          const reason = used > maxSameTool
             ? `${call.name} 已经试了 ${used - 1} 次还没结果`
-            : `工具调用超过 ${MAX_TOOL_CALLS} 次`
+            : `工具调用超过 ${maxToolCalls} 次`
           closing = true
           /* 给「收口那一轮」留一步，不要刚好卡在步数上限上 */
           stepLimit = Math.max(stepLimit, step + 2)
@@ -773,6 +786,21 @@ export async function executeRun(
             taskId: runId,
             text: `${reason}，改为收口：不再调工具，用已有信息给结论`,
           })
+          /**
+           * 关键：assistant 消息里已经声明了这些 tool_calls，就必须**逐个回执**。
+           *
+           * 早先这里是直接 break + 插一条 user 提示，结果下一轮请求里
+           * 「assistant(tool_calls) 后面没有配齐 tool 消息」，API 直接 400，
+           * 整个 run 就此中止（用户看到的是「运行中止：HTTP 400」）。
+           * 停止也要按协议停：先给每个没执行的调用补一条回执，再说「停下来」。
+           */
+          for (const rest of calls.slice(index)) {
+            messages.push({
+              role: 'tool',
+              toolCallId: rest.id,
+              content: '（已停止：本轮不再执行这个调用，改用已有信息给结论）',
+            })
+          }
           flushHints()
           messages.push({
             role: 'user',
