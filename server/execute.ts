@@ -1,5 +1,6 @@
 import { ModelError, openAICompatClient } from './model.ts'
-import { mkdir, readdir, stat } from 'node:fs/promises'
+import { basename, join, resolve, sep } from 'node:path'
+import { mkdir, readdir, rename, stat } from 'node:fs/promises'
 import { localMemory, extractRemember } from './memory.ts'
 import type { MemoryPort } from './memory.ts'
 import { rememberFact } from './memoryPolicy.ts'
@@ -201,6 +202,38 @@ async function unsupportedClaim(text: string, stepToolCalls: number, evidence: s
 
   if (stepToolCalls === 0) return '这一轮一次工具都没调，不可能改动任何文件或目录'
   return null
+}
+
+/**
+ * 过程产物 vs 交付物。
+ *
+ * 调试脚本、探测日志这些东西，是「干活时的脚手架」，不是用户要的成果。
+ * 留在工作区里，下次打开目录就是一堆 probe2026b.ps1、scan12.log —— 用户不知道该删哪个。
+ *
+ * 判断按文件名：probe/tmp/dbg/scan/test 开头，或者 .log 结尾。
+ * 再加一条保险：最终回答里提到过的名字一律不动（那说明它是交付物）。
+ */
+const SCRATCH_NAME = /^(probe|tmp|temp|dbg|debug|scan|test|scratch|check)[\w.-]*$/i
+const SCRATCH_EXT = /\.(ps1|psm1|sh|bat|cmd|mjs?|py|log|tmp|bak|orig)$/i
+
+async function tidyScratch(workspaceDir: string, runId: string, created: string[], answer: string): Promise<string[]> {
+  const root = resolve(workspaceDir)
+  const bin = join(root, '.sagent', 'scratch', runId)
+  const moved: string[] = []
+  for (const rel of new Set(created)) {
+    const name = basename(rel)
+    const scratch = (SCRATCH_NAME.test(name) && SCRATCH_EXT.test(name)) || name.toLowerCase().endsWith('.log')
+    if (!scratch) continue
+    if (answer.includes(name)) continue
+
+    const from = resolve(root, rel)
+    /* 只动工作区里的东西：路径越界的一律跳过 */
+    if (!from.startsWith(root + sep)) continue
+    await mkdir(bin, { recursive: true })
+    const ok = await rename(from, join(bin, name)).then(() => true).catch(() => false)
+    if (ok) moved.push(name)
+  }
+  return moved
 }
 
 const claimHint = (why: string) => [
@@ -685,6 +718,8 @@ export async function executeRun(
   const actions: string[] = []
   /* 这一轮说过的「已完成」的话：用来和后面的工具结果对账（自相矛盾检测） */
   const claims: string[] = []
+  /* 这一轮真的写过哪些文件：收尾时把临时脚本归拢走 */
+  const createdPaths: string[] = []
   /**
    * 证据台账：这一轮所有工具输出的拼接。
    *
@@ -893,6 +928,17 @@ export async function executeRun(
           registry.emit(runId, { type: 'text.replace', taskId: runId, text: safe.text, dropped: safe.dropped.length })
         }
 
+        /* 收尾前把这一轮自己留下的调试脚本、日志归拢到 .sagent/scratch/：
+           用户的工作区里应该只剩交付物 */
+        const moved = await tidyScratch(request.workspaceDir, runId, createdPaths, safe.text).catch(() => [])
+        if (moved.length) {
+          registry.emit(runId, {
+            type: 'task.note',
+            taskId: runId,
+            text: `把 ${moved.length} 个临时文件收进了 .sagent/scratch/${runId}/（${moved.slice(0, 4).join('、')}${moved.length > 4 ? ' 等' : ''}）`,
+          })
+        }
+
         /* 终态之前把偏好候选发掉：之后注册表就不收事件了 */
         await flushMemoryCandidates()
 
@@ -1084,6 +1130,8 @@ export async function executeRun(
         if (result.ok && WRITE_TOOLS.has(call.name)) {
           const where = typeof args.path === 'string' ? args.path : describeCall(call.name, args)
           writes.push(String(where).slice(0, 60))
+          /* 单独留一份原始路径：收尾归拢临时文件要用真的路径，不能用截断后的 */
+          if (typeof args.path === 'string') createdPaths.push(args.path)
           lastWriteSeq = toolSeq
         }
 

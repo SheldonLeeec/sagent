@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRunRegistry } from '../server/runs.ts'
@@ -1084,6 +1084,53 @@ test('步数过半还没产出文件：提醒先做最小闭环', async () => {
     await run(root, client, { goal: '看看目录结构', budget: { maxSteps: 5 } })
     const joined = client.batches.flat().map((message) => message.content ?? '').join('\n')
     assert.match(joined, /六成步数/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+/* ---------- 收尾卫生：过程产物不该留在工作区 ---------- */
+
+test('调试脚本与日志收尾时归拢进 .sagent/scratch，交付物留下', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const client = recorder([
+      [
+        /* index 必须各不相同：同一个 index 会在 pending 里被合并成一个调用 */
+        { type: 'tool_call', index: 0, id: 'c1', name: 'write_file', argsDelta: JSON.stringify({ path: 'probe2026.ps1', content: 'x' }) },
+        { type: 'tool_call', index: 1, id: 'c2', name: 'write_file', argsDelta: JSON.stringify({ path: 'scan12.log', content: 'x' }) },
+        { type: 'tool_call', index: 2, id: 'c3', name: 'write_file', argsDelta: JSON.stringify({ path: 'download.ps1', content: 'x' }) },
+        { type: 'done', reason: 'tool_calls' },
+      ],
+      [{ type: 'text', text: '下载脚本是 download.ps1，已经写好。' }, { type: 'done', reason: 'stop' }],
+    ])
+    const { events } = await run(root, client, { fullAccess: true, goal: '写个下载脚本' })
+
+    const left = (await readdir(root)).sort()
+    assert.equal(left.includes('probe2026.ps1'), false, '调试脚本不该留在工作区')
+    assert.equal(left.includes('scan12.log'), false, '日志不该留在工作区')
+    assert.equal(left.includes('download.ps1'), true, '交付物必须留下')
+
+    const scratch = (await readdir(join(root, '.sagent', 'scratch', 'r1'))).sort()
+    assert.deepEqual(scratch, ['probe2026.ps1', 'scan12.log'])
+    assert.ok(events.some((event) => event.type === 'task.note' && /临时文件/.test(event.text)))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('回答里点名的文件即使像临时文件，也不动', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const client = recorder([
+      [
+        call('write_file', { path: 'probe.ps1', content: 'x' }, 'c1'),
+        { type: 'done', reason: 'tool_calls' },
+      ],
+      [{ type: 'text', text: '按你的要求写了 probe.ps1，可以直接跑。' }, { type: 'done', reason: 'stop' }],
+    ])
+    await run(root, client, { fullAccess: true, goal: '写一个 probe.ps1 给我' })
+    assert.equal((await readdir(root)).includes('probe.ps1'), true)
   } finally {
     await rm(root, { recursive: true, force: true })
   }
