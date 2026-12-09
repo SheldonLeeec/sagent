@@ -446,6 +446,15 @@ export function App() {
     })
   }
 
+  /** 危险命令的确认回执：先告诉服务端，再把卡片置为已处理 */
+  const approveCommand = (entryId: string, approvalId: string, allow: boolean) => {
+    void api.resolveApproval(approvalId, allow).catch(() => undefined)
+    updateEntry(wsId, conversation.id, entryId, (entry) => ({
+      ...entry,
+      approval: entry.approval ? { ...entry.approval, resolved: true, allowed: allow } : undefined,
+    }))
+  }
+
   /** 停止 = 让 runtime 发 cancelled 终态，收尾由 applyEvent 统一处理 */
   const stopRun = () => {
     const current = conversation.entries.find((entry) => entry.kind === 'reply' && entry.running)
@@ -957,6 +966,7 @@ export function App() {
                   onDismissProposal={dismissProposal}
                   onEditRoles={() => openSettings('roles')}
                   onPlanMeeting={planMeetingIntoFlow}
+                  onApprove={approveCommand}
                   onUndo={undoChangesFor} />
               )}
               {mode === 'meeting' && (

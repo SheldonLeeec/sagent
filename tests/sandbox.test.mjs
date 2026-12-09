@@ -85,8 +85,10 @@ test('run_command 真的不执行危险命令', async () => {
     { workspaceDir: process.cwd(), fullAccess: true, signal: new AbortController().signal },
   )
   assert.equal(result.ok, false)
-  assert.match(result.content, /被拦下/)
+  /* 没有审批通道（离线/工作流）时按拒绝处理 */
+  assert.match(result.content, /没有执行/)
   assert.match(result.content, /递归删除根目录或家目录/)
+  assert.match(result.content, /需要用户点「允许」/)
 })
 
 test('run_command 正常命令照跑', async () => {

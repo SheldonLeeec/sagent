@@ -322,7 +322,9 @@ function Component({ name, body, closed }: { name: string; body: string; closed:
             <span className="cb-step-no">{i + 1}</span>
             <div>
               <span className="cb-step-title">{inline(item.title)}</span>
-              {item.detail && <p className="cb-step-detail">{inline(item.detail)}</p>}
+              {item.detail && (/!\[[^\]]*\]\([^)]+\)/.test(item.detail)
+                ? <div className="cb-step-detail">{inline(item.detail)}</div>
+                : <p className="cb-step-detail">{inline(item.detail)}</p>)}
             </div>
           </li>
         ))}
@@ -471,7 +473,10 @@ function renderBlock(block: Block, key: number) {
     case 'hr':
       return <hr className="md-hr" key={key} />
     default:
-      return <p key={key}>{inline(block.text)}</p>
+      /* 段落里有图片时不能用 <p>：图片会渲染成 <figure>，而 <figcaption> 不能挂在 <p> 下 */
+      return /!\[[^\]]*\]\([^)]+\)/.test(block.text)
+        ? <div className="md-para" key={key}>{inline(block.text)}</div>
+        : <p key={key}>{inline(block.text)}</p>
   }
 }
 

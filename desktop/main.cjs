@@ -1,8 +1,10 @@
-const { app, BrowserWindow, Menu, Tray, nativeImage, shell } = require('electron')
+const { app, BrowserWindow, Menu, Tray, nativeImage, shell, dialog } = require('electron')
 const { spawn } = require('node:child_process')
 const http = require('node:http')
 const net = require('node:net')
 const path = require('node:path')
+const { readFile } = require('node:fs/promises')
+const { checkForUpdate, downloadUpdate } = require('./updater.cjs')
 
 /**
  * 桌面壳：Electron 只做三件事 —— 拉起本地服务、开一个窗口、退出时收干净。
@@ -111,6 +113,103 @@ function createWindow(port) {
   })
 }
 
+/**
+ * 更新源：环境变量优先，其次 userData/update.json（{"feedUrl": "..."}）。
+ * 不写死在代码里 —— 换源不该重新打包。
+ */
+async function resolveFeedUrl() {
+  if (process.env.SAGENT_UPDATE_URL) return process.env.SAGENT_UPDATE_URL
+  try {
+    const raw = await readFile(path.join(app.getPath('userData'), 'update.json'), 'utf8')
+    const parsed = JSON.parse(raw)
+    return typeof parsed.feedUrl === 'string' ? parsed.feedUrl : ''
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * 更新流程。interactive=true 时用对话框把结果说清楚，
+ * 后台检查则只在「有更新且下载完成」时打扰用户。
+ */
+async function runUpdateFlow({ interactive = false, dryRun = false } = {}) {
+  const feedUrl = await resolveFeedUrl()
+  if (!feedUrl) {
+    if (interactive) {
+      void dialog.showMessageBox({
+        type: 'info',
+        title: '检查更新',
+        message: '还没有配置更新源',
+        detail: '在数据目录放一个 update.json：{"feedUrl": "https://你的地址/updates"}',
+      })
+    }
+    return { ok: false, reason: 'no-feed' }
+  }
+
+  let found
+  try {
+    found = await checkForUpdate({ feedUrl, currentVersion: app.getVersion() })
+  } catch (error) {
+    if (interactive) {
+      void dialog.showMessageBox({ type: 'warning', title: '检查更新失败', message: String(error.message ?? error) })
+    }
+    console.error('[update] 检查失败：', error.message)
+    return { ok: false, reason: 'check-failed', message: String(error.message ?? error) }
+  }
+
+  if (!found.available) {
+    if (interactive) {
+      void dialog.showMessageBox({ type: 'info', title: '检查更新', message: found.reason })
+    }
+    console.log(`[update] ${found.reason}`)
+    return { ok: true, available: false, reason: found.reason }
+  }
+
+  console.log(`[update] ${found.reason}，开始下载`)
+  let downloaded
+  try {
+    downloaded = await downloadUpdate({
+      manifest: found.manifest,
+      destDir: path.join(app.getPath('temp'), 'sagent-update'),
+    })
+  } catch (error) {
+    console.error('[update] 下载失败：', error.message)
+    if (interactive) {
+      void dialog.showMessageBox({ type: 'error', title: '下载更新失败', message: String(error.message ?? error) })
+    }
+    return { ok: false, reason: 'download-failed', message: String(error.message ?? error) }
+  }
+
+  console.log(`[update] 已下载并校验 ${downloaded.file}（${downloaded.bytes} 字节）`)
+
+  if (dryRun) {
+    console.log(`[update] dry-run：跳过安装。version=${found.manifest.version} file=${downloaded.file}`)
+    return { ok: true, available: true, dryRun: true, version: found.manifest.version, file: downloaded.file }
+  }
+
+  const answer = await dialog.showMessageBox({
+    type: 'info',
+    title: '更新已就绪',
+    message: `新版本 ${found.manifest.version} 已下载并校验通过`,
+    detail: found.manifest.notes ? String(found.manifest.notes) : '现在重启安装，还是下次自己装？',
+    buttons: ['立即重启安装', '稍后'],
+    defaultId: 0,
+    cancelId: 1,
+  })
+  if (answer.response !== 0) {
+    console.log('[update] 用户选择稍后安装')
+    return { ok: true, available: true, deferred: true }
+  }
+
+  /* NSIS 静默安装；先退出应用，避免文件占用 */
+  const { spawn } = require('node:child_process')
+  const installer = spawn(downloaded.file, ['/S'], { detached: true, stdio: 'ignore', windowsHide: true })
+  installer.unref()
+  quitting = true
+  setTimeout(() => app.quit(), 300)
+  return { ok: true, available: true, installing: true }
+}
+
 function createTray() {
   const icon = nativeImage.createFromPath(path.join(__dirname, 'icon.png'))
   tray = new Tray(icon.resize({ width: 16, height: 16 }))
@@ -118,6 +217,7 @@ function createTray() {
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: '显示窗口', click: () => { if (win) { win.show(); win.focus() } else if (server) createWindow(server.port) } },
     { label: '打开数据目录', click: () => void shell.openPath(app.getPath('userData')) },
+    { label: '检查更新…', click: () => void runUpdateFlow({ interactive: true }) },
     { type: 'separator' },
     { label: '退出', click: () => { quitting = true; app.quit() } },
   ]))
@@ -132,6 +232,15 @@ if (!app.requestSingleInstanceLock()) {
   })
 
   app.whenReady().then(async () => {
+    /* 更新自检：只跑检查与下载校验，不开服务、不弹窗 */
+    if (process.env.SAGENT_UPDATE_DRYRUN === '1') {
+      const outcome = await runUpdateFlow({ dryRun: true })
+      console.log(`[update] 结果 ${JSON.stringify(outcome)}`)
+      quitting = true
+      app.quit()
+      return
+    }
+
     const port = await freePort(Number(process.env.SAGENT_PORT) || 8788)
     if (!port) {
       console.error('没有可用端口')
@@ -155,6 +264,11 @@ if (!app.requestSingleInstanceLock()) {
 
     createWindow(port)
     createTray()
+
+    /* 启动后静默检查一次；只有下载完成才弹窗，避免每天开机被问一次 */
+    if (app.isPackaged) {
+      setTimeout(() => { void runUpdateFlow({ interactive: false }) }, 8000)
+    }
     app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(port) })
   })
 

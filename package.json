@@ -16,18 +16,22 @@
     "build:server": "tsc -p tsconfig.server.json",
     "app": "npm run build:server && npm run build && electron .",
     "app:pack": "npm run build:server && npm run build && electron-builder --win nsis",
-    "app:dir": "npm run build:server && npm run build && electron-builder --win dir"
+    "app:dir": "npm run build:server && npm run build && electron-builder --win dir",
+    "update:manifest": "node scripts/make-update-manifest.mjs",
+    "sign:app": "node scripts/sign-app.mjs"
   },
   "dependencies": {
     "exifr": "^7.1.3",
     "highlight.js": "^11.12.0",
     "katex": "^0.19.1",
+    "nodemailer": "^10.6.5",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "sharp": "^0.35.6"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
+    "@types/nodemailer": "^8.0.2",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "@vitejs/plugin-react": "^5",
@@ -42,14 +46,15 @@
     "appId": "com.sagent.desktop",
     "productName": "Sagent",
     "directories": {
-      "output": "release-app2"
+      "output": "release-app4"
     },
     "files": [
       "dist/**/*",
       "build/**/*",
       "desktop/main.cjs",
       "desktop/icon.png",
-      "package.json"
+      "package.json",
+      "desktop/updater.cjs"
     ],
     "asar": true,
     "asarUnpack": [

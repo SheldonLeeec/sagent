@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
-import { readFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Tool, ToolContext, ToolResult } from './tools/index.ts'
@@ -205,6 +205,17 @@ class Connection {
     killTree(this.child.pid)
     this.child.kill()
   }
+}
+
+/** 新增/覆盖一个 MCP 服务器；写盘后再热加载，不用重启应用 */
+export async function saveMcpServer(name: string, server: ServerConfig, path = configFile): Promise<void> {
+  const config = await readMcpConfig(path)
+  const next: Config = {
+    ...config,
+    mcpServers: { ...(config.mcpServers ?? {}), [name]: server },
+  }
+  await mkdir(dirname(path), { recursive: true }).catch(() => {})
+  await writeFile(path, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
 }
 
 export async function readMcpConfig(path = configFile): Promise<Config> {

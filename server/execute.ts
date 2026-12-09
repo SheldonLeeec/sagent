@@ -173,6 +173,8 @@ export async function executeRun(
         if (!deliveredImages.includes(line)) deliveredImages.push(line)
       }
     },
+    /* 危险命令挂起等用户点确认；没人点就超时拒绝 */
+    requestApproval: (input) => registry.requestApproval(runId, input),
   }
 
   registry.emit(runId, {

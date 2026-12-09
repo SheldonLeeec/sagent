@@ -39,6 +39,12 @@ export function applyEvent(entry: Entry, event: RunEvent): Entry {
         detail: event.ok ? (event.detail ?? item.detail) : `${event.summary}${event.detail ? ` · ${event.detail}` : ''}`,
       }))
 
+    case 'approval.requested':
+      return {
+        ...entry,
+        approval: { id: event.approvalId, command: event.command, reason: event.reason, level: event.level },
+      }
+
     case 'task.note':
       return withTrace(entry, { id: nextId(), kind: 'note', text: event.text })
 

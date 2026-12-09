@@ -215,6 +215,13 @@ export type RunEvent =
     verdict?: { accepted: boolean; reason: string }
   }
   | { type: 'task.blocked'; taskId: string; question: Question }
+  /**
+   * 危险命令等用户点确认。
+   *
+   * 这是「真沙箱」之前唯一诚实的一层：不能假装容器隔离，
+   * 但也不能让一条 rm -rf 直接跑掉。超时按拒绝处理。
+   */
+  | { type: 'approval.requested'; taskId: string; approvalId: string; command: string; level: string; reason: string }
   /** 上下文被压缩：丢了哪些、摘要是什么。压缩本身也要留痕，否则用户以为模型失忆。 */
   | { type: 'context.compacted'; taskId: string; dropped: number; summary: string }
   /** 唯一的终态出口。取消与失败也走这里，不再另设 run.failed。 */

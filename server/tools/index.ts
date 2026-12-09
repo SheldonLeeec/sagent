@@ -10,6 +10,7 @@ import { recordChange } from '../changes.ts'
 import type { SessionProposal } from '../../shared/contracts.ts'
 import { expandQueries, queryHasModel, searchImages, searchImagesAll, titleMatchesQuery } from '../imageSearch.ts'
 import type { ImageHit } from '../imageSearch.ts'
+import { systemTools } from './system.ts'
 
 /**
  * 内置工具集：对齐 Claude Code 的最小集（Read / Write / Edit / Bash / Glob / Grep）
@@ -42,6 +43,11 @@ export type ToolContext = {
    * 而不是读一段「这次真的取到了」然后什么都没有。
    */
   onImages?: (lines: string[]) => void
+  /**
+   * 危险命令的确认闸门。没有通道（工作流节点、离线任务）时按拒绝处理 ——
+   * 拿不到用户确认，就不该执行不可逆操作。
+   */
+  requestApproval?: (input: { command: string; level: string; reason: string }) => Promise<boolean>
 }
 
 export type Tool = {
@@ -349,14 +355,33 @@ export const builtinTools: Tool[] = [
         /* 执行前先看一眼：会毁系统或整个仓库的命令不进去 */
         const risk = assessCommand(command)
         if (risk.level === 'danger') {
-          void appendAudit({ at: Date.now(), command, level: risk.level, hits: risk.hits, blocked: true })
-          return {
-            ok: false,
-            content: [
-              `这条命令被拦下了：${risk.hits.join('、')}。`,
-              risk.advice ? `更好的做法：${risk.advice}。` : '',
-              '这类操作不会自动执行。如果确实要做，请你自己在终端里跑，或者在对话里说明理由、改用工作区内的具体路径。',
-            ].filter(Boolean).join('\n'),
+          /* 先问人，再决定跑不跑。问不到人 = 拒绝。 */
+          const allowed = ctx.requestApproval
+            ? await ctx.requestApproval({
+              command,
+              level: risk.level,
+              reason: risk.hits.join('、') || '这条命令可能造成不可逆的破坏',
+            })
+            : false
+
+          void appendAudit({
+            at: Date.now(),
+            command,
+            level: risk.level,
+            hits: risk.hits,
+            blocked: !allowed,
+          })
+
+          if (!allowed) {
+            return {
+              ok: false,
+              content: [
+                `这条命令没有执行：${risk.hits.join('、') || '风险过高'}。`,
+                risk.advice ? `更好的做法：${risk.advice}。` : '',
+                '它属于不可逆操作，需要用户点「允许」；没有人确认时一律不跑。',
+                '如果你的目标其实可以用工作区内的具体路径完成，换一种写法再试。',
+              ].filter(Boolean).join('\n'),
+            }
           }
         }
 
@@ -798,6 +823,8 @@ export const builtinTools: Tool[] = [
       }) as Promise<ToolResult>
     },
   },
+  /* 系统级：剪贴板、截图、打开、通知、Webhook、邮件、任意 HTTP */
+  ...systemTools,
 ]
 
 /** 粗暴但够用的 HTML → 文本：去脚本样式、去标签、压空白、解常见实体 */

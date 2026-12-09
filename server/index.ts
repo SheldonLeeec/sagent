@@ -36,7 +36,7 @@ import { cancelPick, pickDirectory } from './pickDirectory.ts'
 import { browseDirectory } from './browse.ts'
 import { executeWorkflow } from './workflow.ts'
 import { openAICompatClient } from './model.ts'
-import { closeMcp, listMcpServers, loadMcpTools, mcpConfigPath, probeMcpServers } from './mcp.ts'
+import { closeMcp, listMcpServers, loadMcpTools, mcpConfigPath, probeMcpServers, saveMcpServer } from './mcp.ts'
 import { registerTools } from './tools/index.ts'
 import type { MeetingRequest, RunRequest, WorkflowRequest } from '../shared/protocol.ts'
 
@@ -616,6 +616,39 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       tokens: checkpoint.tokens,
       budget: checkpoint.request.budget?.maxTokens,
     } as unknown as Json)
+    return
+  }
+
+  /* 装一个 MCP 连接器：写配置 + 热加载，不用重启 */
+  if (method === 'POST' && path === '/api/mcp/servers') {
+    const body = await readBody(req, 32 * 1024) as { name?: unknown; command?: unknown; args?: unknown; env?: unknown }
+    const name = typeof body.name === 'string' ? body.name.trim() : ''
+    const command = typeof body.command === 'string' ? body.command.trim() : ''
+    if (!name || !command) {
+      fail(res, 400, '需要 name 与 command')
+      return
+    }
+    const args = Array.isArray(body.args) ? body.args.map(String) : []
+    const env = body.env && typeof body.env === 'object'
+      ? Object.fromEntries(Object.entries(body.env as Record<string, unknown>).map(([key, value]) => [key, String(value)]))
+      : undefined
+    try {
+      await saveMcpServer(name, { command, args, ...(env ? { env } : {}) })
+      const tools = await loadMcpTools()
+      registerTools(tools)
+      send(res, 200, { ok: true, tools: tools.length })
+    } catch (error) {
+      fail(res, 500, error instanceof Error ? error.message : String(error))
+    }
+    return
+  }
+
+  /* 危险命令的确认回执：先告诉服务端，再把卡片置为已处理 */
+  const approvalMatch = /^\/api\/approvals\/([^/]+)$/.exec(path)
+  if (approvalMatch && method === 'POST') {
+    const body = await readBody(req, 8 * 1024) as { allow?: unknown }
+    const ok = registry.resolveApproval(decodeURIComponent(approvalMatch[1]), body.allow === true)
+    send(res, ok ? 200 : 404, { ok })
     return
   }
 

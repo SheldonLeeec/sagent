@@ -342,3 +342,26 @@ test('贴图链路：chatSpec 必须把图片带到运行请求上', async () =>
   const bare = chatSpec({ id: 'r2', goal: 'x', roleId: 'implementer', provider: 'deepseek', model: 'deepseek-chat' })
   assert.equal(bare.images, undefined)
 })
+
+test('危险命令：对话框里出现「允许执行」，并显示原命令', async () => {
+  const { ChatView } = await server.ssrLoadModule('/src/ChatView.tsx')
+  const conversation = {
+    id: 'c-ap', title: '清理', updatedAt: '刚刚', role: 'implementer',
+    entries: [{
+      id: 'r1', kind: 'reply', title: '实现工程师', text: '我要清理一下根目录。', at: '10:20',
+      approval: { id: 'ap-1', command: 'rm -rf /', reason: '递归删除根目录或家目录' },
+    }],
+  }
+
+  const out = renderToStaticMarkup(React.createElement(ChatView, {
+    conversation, roleName: '实现工程师',
+    onRegenerate() {}, onEditUser() {}, onRewind() {}, onPickSample() {},
+    onProposal() {}, onDismissProposal() {}, onEditRoles() {}, onUndo() {},
+    onPlanMeeting: async () => true, onApprove() {},
+  }))
+
+  assert.match(out, /需要确认/)
+  assert.match(out, /rm -rf \//)
+  assert.match(out, /允许执行/)
+  assert.match(out, /拒绝/)
+})

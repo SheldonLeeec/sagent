@@ -55,6 +55,8 @@ export type FinishHook = (info: {
  */
 export function createRunRegistry(options: { onFinish?: FinishHook } = {}) {
   const runs = new Map<string, Run>()
+  /* 等用户点「允许」的命令：超时按拒绝处理，避免 run 永远挂着 */
+  const approvals = new Map<string, { resolve: (allow: boolean) => void; timer: ReturnType<typeof setTimeout> }>()
 
   const get = (id: string): Run | undefined => runs.get(id)
 
@@ -84,6 +86,42 @@ export function createRunRegistry(options: { onFinish?: FinishHook } = {}) {
     if (run.events.length > MAX_EVENTS) run.events.splice(0, run.events.length - MAX_EVENTS)
 
     run.subscribers.forEach((send) => send(frame))
+  }
+
+  /**
+   * 发起一次审批：发事件、挂起等待。
+   * 没有界面订阅时也会超时拒绝 —— 工作流节点拿不到用户确认，就不能跑危险命令。
+   */
+  const requestApproval = (
+    id: string,
+    input: { command: string; level?: string; reason: string; timeoutMs?: number },
+  ): Promise<boolean> => {
+    const approvalId = `ap-${Math.random().toString(36).slice(2, 10)}`
+    return new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        approvals.delete(approvalId)
+        resolve(false)
+      }, input.timeoutMs ?? (Number(process.env.SAGENT_APPROVAL_TIMEOUT_MS) || 120_000))
+      approvals.set(approvalId, { resolve, timer })
+      emit(id, {
+        type: 'approval.requested',
+        taskId: id,
+        approvalId,
+        command: input.command,
+        level: input.level ?? 'danger',
+        reason: input.reason,
+      })
+    })
+  }
+
+  /** 用户点了允许/拒绝；返回 false 表示这个审批已过期或不存在 */
+  const resolveApproval = (approvalId: string, allow: boolean): boolean => {
+    const pending = approvals.get(approvalId)
+    if (!pending) return false
+    clearTimeout(pending.timer)
+    approvals.delete(approvalId)
+    pending.resolve(allow)
+    return true
   }
 
   /** 收尾：写终态、广播、清订阅。重复调用无副作用。 */
@@ -171,7 +209,7 @@ export function createRunRegistry(options: { onFinish?: FinishHook } = {}) {
       .forEach((run) => runs.delete(run.id))
   }
 
-  return { create, get, emit, finish, fail, cancel, subscribe, snapshot, prune }
+  return { create, get, emit, finish, fail, cancel, subscribe, snapshot, prune, requestApproval, resolveApproval }
 }
 
 export type RunRegistry = ReturnType<typeof createRunRegistry>

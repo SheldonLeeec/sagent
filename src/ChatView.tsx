@@ -236,13 +236,55 @@ function MeetingEntry({ entry, onPlan }: {
   )
 }
 
-function AssistantEntry({ entry, onRegenerate, onProposal, onDismissProposal, onEditRoles, onUndo }: {
+/**
+ * 危险命令的确认卡。
+ *
+ * 没有它，run_command 只能二选一：要么直接拒（模型没法完成需要删除/覆盖的任务），
+ * 要么放行（一条 rm -rf 就跑掉了）。这里是第三种：暂停，等人点。
+ */
+function ApprovalCard({ entry, onApprove }: {
+  entry: Entry
+  onApprove: (entryId: string, approvalId: string, allow: boolean) => void
+}) {
+  const approval = entry.approval
+  const [busy, setBusy] = useState(false)
+  if (!approval) return null
+
+  const done = approval.resolved
+  return (
+    <section className={done ? `approval ${approval.allowed ? 'allowed' : 'denied'}` : 'approval'}>
+      <header className="approval-head">
+        <span className="approval-tag">需要确认</span>
+        <span className="approval-reason">{approval.reason}</span>
+      </header>
+      <pre className="approval-command">{approval.command}</pre>
+      {done ? (
+        <p className="approval-done">{approval.allowed ? '已允许，命令继续执行' : '已拒绝，命令没有执行'}</p>
+      ) : (
+        <div className="approval-actions">
+          <button className="primary" disabled={busy} onClick={() => {
+            setBusy(true)
+            onApprove(entry.id, approval.id, true)
+          }}>允许执行</button>
+          <button disabled={busy} onClick={() => {
+            setBusy(true)
+            onApprove(entry.id, approval.id, false)
+          }}>拒绝</button>
+          <span className="meta">120 秒内不选就按拒绝处理</span>
+        </div>
+      )}
+    </section>
+  )
+}
+
+function AssistantEntry({ entry, onRegenerate, onProposal, onDismissProposal, onEditRoles, onUndo, onApprove }: {
   entry: Entry
   onRegenerate: (entryId: string) => void
   onProposal: (entryId: string) => void
   onDismissProposal: (entryId: string) => void
   onEditRoles: () => void
   onUndo: (entryId: string) => void
+  onApprove: (entryId: string, approvalId: string, allow: boolean) => void
 }) {
   const [open, setOpen] = useState(false)
   const [diffOpen, setDiffOpen] = useState(false)
@@ -285,6 +327,7 @@ function AssistantEntry({ entry, onRegenerate, onProposal, onDismissProposal, on
       )}
 
       {!entry.running && entry.text && <div className="assistant-body"><Markdown text={entry.text} /></div>}
+      <ApprovalCard entry={entry} onApprove={onApprove} />
       {!entry.running && entry.proposal && (
         <ProposalCard entry={entry} onAccept={onProposal} onDismiss={onDismissProposal} onEditRoles={onEditRoles} />
       )}
@@ -367,7 +410,7 @@ function UserEntry({ entry, onEdit, onRewind }: {
   )
 }
 
-export function ChatView({ conversation, roleName, onRegenerate, onEditUser, onRewind, onPickSample, onProposal, onDismissProposal, onEditRoles, onUndo, onPlanMeeting }: {
+export function ChatView({ conversation, roleName, onRegenerate, onEditUser, onRewind, onPickSample, onProposal, onDismissProposal, onEditRoles, onUndo, onPlanMeeting, onApprove }: {
   conversation: Conversation
   roleName: string
   onRegenerate: (entryId: string) => void
@@ -379,6 +422,7 @@ export function ChatView({ conversation, roleName, onRegenerate, onEditUser, onR
   onEditRoles: () => void
   onUndo: (entryId: string) => void
   onPlanMeeting: (meetingId: string) => Promise<boolean>
+  onApprove: (entryId: string, approvalId: string, allow: boolean) => void
 }) {
   const end = useRef<HTMLDivElement>(null)
   /* 是否贴着底部：跟着用户的实际滚动意图走，而不是每次用距离现算 ——
@@ -439,7 +483,7 @@ export function ChatView({ conversation, roleName, onRegenerate, onEditUser, onR
       ) : (
         <AssistantEntry entry={entry} key={entry.id} onRegenerate={onRegenerate}
           onProposal={onProposal} onDismissProposal={onDismissProposal} onEditRoles={onEditRoles}
-          onUndo={onUndo} />
+          onUndo={onUndo} onApprove={onApprove} />
       ))}
       <div ref={end} className="thread-end" />
     </div>

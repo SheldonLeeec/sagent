@@ -218,8 +218,9 @@ async function main() {
       const composer = document.querySelector('textarea')
       return {
         composer: Boolean(composer),
-        /* 卡在「正在运行」是最常见的刷新后遗症：本地记着 running，但服务端早跑完了 */
-        stuck: document.body.innerText.includes('正在思考') || document.body.innerText.includes('运行中'),
+        /* 卡在「正在运行」是最常见的刷新后遗症：本地记着 running，但服务端早跑完了。
+           只看 DOM 状态，不要搜正文 —— 对话内容里本来就可能出现「运行中」这几个字。 */
+        stuck: Boolean(document.querySelector('.entry.running')),
       }
     })()`)
     check('刷新后仍可用', afterReload.composer)

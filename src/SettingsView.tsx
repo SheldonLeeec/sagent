@@ -65,7 +65,7 @@ export function SettingsView({ onClose, initialSection = 'account', theme, onThe
         {section === 'memory' && <MemoryPane workspace={workspace} />}
         {section === 'schedules' && <SchedulesPane workspace={workspace} roles={roles} />}
         {section === 'api' && <ApiPane providers={providers} error={providerError} onRefresh={onRefreshProviders} />}
-        {section === 'tools' && <ConnectorsPane />}
+        {section === 'tools' && <ConnectorsPane workspace={workspace} />}
         {section === 'appearance' && <AppearancePane theme={theme} onTheme={onTheme} />}
         {section === 'update' && <UpdatePane />}
         {section === 'about' && <AboutPane />}
@@ -644,7 +644,45 @@ function MemoryPane({ workspace }: { workspace: Workspace }) {
 type McpServerInfo = { name: string; command: string }
 type McpProbeResult = { name: string; command: string; ok: boolean; tools: number; ms: number; error?: string }
 
-function ConnectorsPane() {
+/**
+ * 常用 MCP 连接器：一键写进配置，不用手改 JSON。
+ *
+ * 不做「全部默认装上」—— 每个 MCP 服务器都要起子进程、npx 首次还要拉包，
+ * 全装会让启动慢一倍。让用户按需点。
+ */
+const MCP_CATALOG = [
+  {
+    name: 'filesystem',
+    label: '文件系统',
+    desc: '在工作区内读、写、列目录（官方 server-filesystem）',
+    command: 'npx',
+    args: (dir: string) => ['-y', '@modelcontextprotocol/server-filesystem', dir],
+    needsDir: true,
+  },
+  {
+    name: 'memory',
+    label: '长期记忆',
+    desc: '跨会话记住实体与关系（官方 server-memory）',
+    command: 'npx',
+    args: () => ['-y', '@modelcontextprotocol/server-memory'],
+  },
+  {
+    name: 'sequential-thinking',
+    label: '结构化思考',
+    desc: '把复杂问题拆成可回退的思考步骤（官方 server-sequential-thinking）',
+    command: 'npx',
+    args: () => ['-y', '@modelcontextprotocol/server-sequential-thinking'],
+  },
+  {
+    name: 'puppeteer',
+    label: '浏览器自动化',
+    desc: '开真实浏览器点页面、截图、抓数据（官方 server-puppeteer，首次会下载 Chromium）',
+    command: 'npx',
+    args: () => ['-y', '@modelcontextprotocol/server-puppeteer'],
+  },
+]
+
+function ConnectorsPane({ workspace }: { workspace: Workspace }) {
   const [servers, setServers] = useState<McpServerInfo[]>([])
   const [configPath, setConfigPath] = useState('')
   const [results, setResults] = useState<McpProbeResult[] | null>(null)
@@ -676,6 +714,27 @@ function ConnectorsPane() {
       .finally(() => setBusy(false))
   }
 
+  const install = (entry: typeof MCP_CATALOG[number]) => {
+    setBusy(true)
+    setNotice(`正在安装 ${entry.label}…首次可能要拉包，几十秒`)
+    void fetch('/api/mcp/servers', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: entry.name,
+        command: entry.command,
+        args: entry.args(workspace.directory),
+      }),
+    })
+      .then((response) => (response.ok ? response.json() : Promise.reject(new Error(`HTTP ${response.status}`))))
+      .then((data: { tools?: number }) => {
+        setNotice(`${entry.label} 已装上，暴露 ${data.tools ?? 0} 个工具`)
+        load()
+      })
+      .catch(() => setNotice(`${entry.label} 装不上：检查网络，或换个网络再试`))
+      .finally(() => setBusy(false))
+  }
+
   const reload = () => {
     setBusy(true)
     void fetch('/api/mcp/reload', { method: 'POST' })
@@ -694,9 +753,35 @@ function ConnectorsPane() {
         <p>MCP 服务器。工具在服务启动时加载一次；改完配置点「重新加载」即可，不用重启。</p>
       </header>
 
+      <div className="mcp-catalog">
+        <h4>可以装的</h4>
+        <div className="mcp-catalog-list">
+          {MCP_CATALOG.map((entry) => {
+            const installed = servers.some((server) => server.name === entry.name)
+            const blocked = entry.needsDir && !workspace.directory
+            return (
+              <div className="mcp-card" key={entry.name}>
+                <div className="mcp-card-main">
+                  <strong>{entry.label}</strong>
+                  <p>{entry.desc}</p>
+                </div>
+                <button
+                  className={installed ? '' : 'primary'}
+                  disabled={busy || installed || blocked}
+                  title={blocked ? '先给工作区选一个目录' : undefined}
+                  onClick={() => install(entry)}
+                >
+                  {installed ? '已安装' : '安装'}
+                </button>
+              </div>
+            )
+          })}
+        </div>
+      </div>
+
       {!servers.length && (
         <p className="mcp-empty">
-          还没有配置。在 <code>{configPath || '.data/mcp.json'}</code> 里写上 mcpServers 即可。
+          还没有配置。点上面的「安装」，或在 <code>{configPath || '.data/mcp.json'}</code> 里手写 mcpServers。
         </p>
       )}
 

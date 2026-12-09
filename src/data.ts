@@ -28,6 +28,8 @@ export type Entry = {
   images?: string[]
   /** 会议结论回流到对话：卡片的身份与纪要位置 */
   meeting?: { id: string; topic: string; minutesPath?: string; turns?: number }
+  /** 危险命令等确认：id 用于回执，resolved 表示已处理 */
+  approval?: { id: string; command: string; reason: string; level?: string; resolved?: boolean; allowed?: boolean }
   /** 模型提议开会/开工。用户没点之前一直挂着，点了之后置为已处理 */
   proposal?: { kind: 'meeting' | 'workflow'; reason: string; topic: string; roleIds: string[]; gaps: { group: string; why: string }[]; estimate?: string; dismissed?: boolean }
   running?: boolean

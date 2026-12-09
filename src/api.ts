@@ -124,6 +124,13 @@ export const api = {
   runSchedule: (id: string) =>
     request<{ runId: string }>(`/api/schedules/${encodeURIComponent(id)}/run`, { method: 'POST' }),
 
+  /** 危险命令的确认回执；返回 false 表示已过期 */
+  resolveApproval: (id: string, allow: boolean) =>
+    request<{ ok: boolean }>(`/api/approvals/${encodeURIComponent(id)}`, {
+      method: 'POST',
+      body: JSON.stringify({ allow }),
+    }),
+
   /** 上传一张用户图片（dataUrl），返回可显示的 id */
   uploadImage: (dataUrl: string) => request<{ id: string; width?: number; height?: number }>('/api/uploads', {
     method: 'POST',
