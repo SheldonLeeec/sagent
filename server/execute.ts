@@ -269,6 +269,9 @@ export async function executeRun(
   /* 同一轮里各工具调了几次：参数不同也算「同一个策略在重复」 */
   let toolCalls = 0
   const perTool = new Map<string, number>()
+  /* 到达上限后不再「判失败」，而是关掉工具、逼它收口给结论 */
+  let closing = false
+  let stepLimit = maxSteps
   let spentTokens = 0
   let spentChars = 0
 
@@ -293,7 +296,7 @@ export async function executeRun(
   }
 
   try {
-    for (let step = 0; step < maxSteps; step++) {
+    for (let step = 0; step < stepLimit; step++) {
       if (overBudget()) {
         registry.fail(runId, 'timeout', `${budgetReason()}，已中止`)
         return
@@ -311,7 +314,7 @@ export async function executeRun(
         apiKey,
         model: request.model,
         messages,
-        tools: toolSchemas(),
+        tools: closing ? undefined : toolSchemas(),
         signal,
       })) {
         if (chunk.type === 'text') {
@@ -372,34 +375,77 @@ export async function executeRun(
 
       messages.push({ role: 'assistant', content: text, toolCalls: calls })
 
+      /* 已经进入收口轮还想要工具（模型不听话 / 走到这里说明没有工具可用）：
+         直接用现有文字结束，绝不再续命 —— 否则会在这里转不出去 */
+      if (closing) {
+        const finalText = text.trim() || '工具调用次数已达上限，这一步没能完成。建议缩小范围，或换一种方式（找图直接用 fetch_images）再试。'
+        registry.finish(runId, {
+          type: 'success',
+          result: {
+            taskId: runId,
+            status: 'done',
+            summary: finalText,
+            artifacts: [],
+            evidence: [],
+            criteria: [{ id: 'answer', met: Boolean(text.trim()) }],
+            risks: ['工具调用已达上限，已强制收口'],
+            spend: { tokens: spentTokens, ms: elapsed() },
+          },
+        })
+        void rememberWork(memory, request, writes, finalText, 'success')
+        return
+      }
+
       for (const call of calls) {
         const args = parseArgs(call.args)
         toolCalls += 1
         const used = (perTool.get(call.name) ?? 0) + 1
         perTool.set(call.name, used)
 
-        /* 具体参数可以变，策略没变就是打转：这一步直接把话说清楚，别等 token 烧完 */
+        /* 具体参数可以变，策略没变就是打转：不再判失败，而是关掉工具逼它收口 */
         if (used > MAX_SAME_TOOL || toolCalls > MAX_TOOL_CALLS) {
-          registry.fail(
-            runId,
-            'internal',
-            used > MAX_SAME_TOOL
-              ? `${call.name} 已经调了 ${used - 1} 次，停在这里：换方法（找图改用 fetch_images）或缩小范围，比继续重试有用。`
-              : `这一轮工具调用超过 ${MAX_TOOL_CALLS} 次，已中止：把任务拆小一点再跑。`,
-          )
-          return
+          const reason = used > MAX_SAME_TOOL
+            ? `${call.name} 已经试了 ${used - 1} 次还没结果`
+            : `工具调用超过 ${MAX_TOOL_CALLS} 次`
+          closing = true
+          /* 给「收口那一轮」留一步，不要刚好卡在步数上限上 */
+          stepLimit = Math.max(stepLimit, step + 2)
+          registry.emit(runId, {
+            type: 'task.note',
+            taskId: runId,
+            text: `${reason}，改为收口：不再调工具，用已有信息给结论`,
+          })
+          messages.push({
+            role: 'user',
+            content: `停下来：${reason}。不要再调用任何工具，也不要说「我再试一次」。用已经拿到的信息回答：做到了什么、卡在哪、建议用户下一步怎么做（例如换关键词、直接给链接、或改用 fetch_images）。`,
+          })
+          break
         }
+        /* 第 10 次：不再只是「提示」，直接禁止再用它 —— 提示语它已经看过了，没用 */
+        if (used === 10) {
+          messages.push({
+            role: 'user',
+            content: `你已经用 ${call.name} 试了 10 次，都没解决问题。从现在起禁止再用它：改用别的工具（找图用 fetch_images），或者直接告诉用户卡在哪、下一步怎么办。不要换个参数再试一次。`,
+          })
+        }
+
         const signature = signatureOf(call.name, args)
         const repeats = (seen.get(signature) ?? 0) + 1
         seen.set(signature, repeats)
 
         if (repeats >= STUCK_THRESHOLD) {
-          registry.fail(
-            runId,
-            'internal',
-            `检测到原地打转：${describeCall(call.name, args)} 已连续调用 ${repeats} 次且参数完全相同，已中止`,
-          )
-          return
+          closing = true
+          stepLimit = Math.max(stepLimit, step + 2)
+          registry.emit(runId, {
+            type: 'task.note',
+            taskId: runId,
+            text: `「${describeCall(call.name, args)}」已经用同样的参数试了 ${repeats} 次，改为收口：不再调工具，用已有信息给结论`,
+          })
+          messages.push({
+            role: 'user',
+            content: `停下来：${describeCall(call.name, args)} 已经用同样参数试了 ${repeats} 次，不会有新结果。不要再调用任何工具，用现有信息回答：做到了什么、卡在哪、建议用户下一步怎么做。`,
+          })
+          break
         }
 
         const tool = toolRegistry.get(call.name)
@@ -446,17 +492,39 @@ export async function executeRun(
         messages.push({ role: 'tool', toolCallId: call.id, content: payload })
         compactToolHistory(messages)
       }
+
+      /* 进入收口轮：下一轮不带工具，只让它把话说完 */
+      if (closing) continue
     }
 
     /* 到顶不等于失败得不明不白：先说清「已经做完的不会回滚」，
        再让 run.finished 带上原因（界面会追加一行说明） */
+    const capReason = closing
+      ? '工具调用已达上限，未能收口'
+      : `用满 ${maxSteps} 个工具步骤上限，任务可能没做完；已完成的写入保留`
     registry.emit(runId, {
       type: 'task.note',
       taskId: runId,
-      text: `已用满 ${maxSteps} 个工具步骤，先停在这里。已经写入的文件保留。`,
+      text: closing ? '工具调用已达上限，改为收口：用已有信息给结论' : `已用满 ${maxSteps} 个工具步骤，先停在这里。已经写入的文件保留。`,
     })
     void rememberWork(memory, request, writes, '', 'step-limit')
-    registry.fail(runId, 'internal', `用满 ${maxSteps} 个工具步骤上限，任务可能没做完；已完成的写入保留`)
+    if (closing) {
+      registry.finish(runId, {
+        type: 'success',
+        result: {
+          taskId: runId,
+          status: 'done',
+          summary: '工具调用次数已达上限，这一步没能完成。建议缩小范围，或换一种方式（找图直接用 fetch_images）再试。',
+          artifacts: [],
+          evidence: [],
+          criteria: [{ id: 'answer', met: false }],
+          risks: [capReason],
+          spend: { tokens: spentTokens, ms: elapsed() },
+        },
+      })
+      return
+    }
+    registry.fail(runId, 'internal', capReason)
   } catch (error) {
     if (signal.aborted) {
       registry.finish(runId, { type: 'cancelled', reason: '用户停止' })

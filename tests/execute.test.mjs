@@ -116,15 +116,16 @@ test('没有完全访问时写文件被拒，模型拿到拒绝原因', async ()
   }
 })
 
-test('卡死检测：同工具同参数连续三次直接中止', async () => {
+test('同工具同参数连刷三次：转收口，不再继续执行', async () => {
   const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
   try {
     const client = scripted([[call('list_dir', { path: '.' }), { type: 'done', reason: 'tool_calls' }]])
     const { snapshot, events } = await run(root, client)
 
-    assert.equal(snapshot.status, 'failed')
-    assert.match(snapshot.outcome.message, /原地打转/)
-    /* 第三次在发事件前就中止，所以只看到两次调用 */
+    /* 不再判失败：关掉工具，用现有信息收口 */
+    assert.equal(snapshot.status, 'done')
+    assert.ok(events.some((event) => event.type === 'task.note' && /收口/.test(event.text)))
+    /* 第三次在发事件前就转收口，所以只看到两次调用 */
     assert.equal(kinds(events, 'tool.call').length, 2)
   } finally {
     await rm(root, { recursive: true, force: true })
@@ -269,12 +270,20 @@ test('不设 token 上限：花过 60 万也继续跑完', async () => {
   }
 })
 
-test('同一个工具换着参数刷 16 次：停下并说清换方法', async () => {
+test('同一个工具换着参数刷 16 次：不再判失败，而是关掉工具逼它收口', async () => {
   const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
   try {
     let step = 0
+    let closingSawTools = true
     const client = {
-      async *stream() {
+      async *stream(request) {
+        /* 收口那一轮必须不带工具 —— 这是「换方法」而不是「再试一次」的关键 */
+        if (!request.tools) {
+          closingSawTools = Boolean(request.tools)
+          yield { type: 'text', text: '卡在抓页面上，建议改用 fetch_images 直接取图。' }
+          yield { type: 'done', reason: 'stop' }
+          return
+        }
         step += 1
         /* 参数每次都不一样，靠「同签名」拦不住 —— 这正是上次搜图打转的形态 */
         yield call('list_dir', { path: `dir-${step}` }, `c${step}`)
@@ -282,10 +291,11 @@ test('同一个工具换着参数刷 16 次：停下并说清换方法', async (
       },
     }
 
-    const { snapshot } = await run(root, client)
-    assert.equal(snapshot.status, 'failed')
-    assert.match(snapshot.outcome.message, /list_dir 已经调了 16 次/)
-    assert.match(snapshot.outcome.message, /换方法/)
+    const { snapshot, events } = await run(root, client)
+    assert.equal(snapshot.status, 'done', '不能只给用户一句失败')
+    assert.equal(closingSawTools, false, '收口轮不能再给工具')
+    assert.match(snapshot.outcome.result.summary, /fetch_images/)
+    assert.ok(events.some((event) => event.type === 'task.note' && /改为收口/.test(event.text)))
   } finally {
     await rm(root, { recursive: true, force: true })
   }
