@@ -186,7 +186,7 @@ const DESCRIBE_PROMPT = [
   '不要猜测型号、身份或拍摄地点；看不清就说看不清。200 字以内。',
 ].join('\n')
 
-export async function describeImage(imageId: string, signal?: AbortSignal): Promise<string> {
+export async function describeImage(imageId: string, signal?: AbortSignal, force = false): Promise<string> {
   const target = pickVision()
   if (!target) return ''
 
@@ -195,10 +195,12 @@ export async function describeImage(imageId: string, signal?: AbortSignal): Prom
 
   const hash = createHash('sha256').update(file.buffer).digest('hex')
   const cachePath = join(cacheDir(), `desc-${hash}.json`)
-  try {
-    const cached = JSON.parse(await readFile(cachePath, 'utf8')) as { text?: string; at?: number }
-    if (cached.text && cached.at && Date.now() - cached.at < CACHE_DAYS * 86_400_000) return cached.text
-  } catch { /* 没缓存 */ }
+  if (!force) {
+    try {
+      const cached = JSON.parse(await readFile(cachePath, 'utf8')) as { text?: string; at?: number }
+      if (cached.text && cached.at && Date.now() - cached.at < CACHE_DAYS * 86_400_000) return cached.text
+    } catch { /* 没缓存 */ }
+  }
 
   let text = ''
   try {

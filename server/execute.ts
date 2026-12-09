@@ -217,28 +217,43 @@ export async function executeRun(
   /* 用户贴的图：模型看不到像素，先用视觉模型讲清楚再拼进对话。
      同一张图按内容哈希缓存，反复提到只花一次钱。 */
   const described = new Map<string, string>()
-  const describeIds = async (ids?: string[]): Promise<string[]> => {
-    const out: string[] = []
+  /* 返回描述与「没解析出来的 id」：静默丢掉等于告诉模型「用户没发图」，它会反问用户 */
+  const describeIds = async (ids?: string[]): Promise<{ looks: string[]; missing: string[] }> => {
+    const looks: string[] = []
+    const missing: string[] = []
     for (const id of (ids ?? []).slice(0, 4)) {
       if (!described.has(id)) described.set(id, await describeImage(id, signal).catch(() => ''))
       const text = described.get(id) ?? ''
-      if (text) out.push(text)
+      if (text) looks.push(text)
+      else missing.push(id)
     }
-    return out
+    return { looks, missing }
+  }
+
+  /** 把图片描述拼回消息；解析失败也要说清「图确实在」，并给出可重试的 id */
+  const withLooks = (text: string, result: { looks: string[]; missing: string[] }): string => {
+    const parts = [text]
+    if (result.looks.length) {
+      parts.push(`[这条消息附带的图片：${result.looks.map((item, index) => `图 ${index + 1}——${item}`).join('；')}]`)
+    }
+    if (result.missing.length) {
+      parts.push(
+        `[这条消息确实附带了 ${result.missing.length} 张图，但这次没能解析出画面（视觉模型不可用或图片损坏）。`
+        + `不要说你没收到图片：用户确实发了。可以调用 look_at_image 带 id 再试一次，或请用户重发。id：${result.missing.join('、')}]`,
+      )
+    }
+    return parts.join('\n\n')
   }
 
   const historyMessages: ChatMessage[] = []
   for (const turn of trimmed.turns) {
-    const looks = await describeIds(turn.images)
     historyMessages.push({
       role: turn.role,
-      content: looks.length
-        ? `${turn.text}\n\n[这条消息附带的图片：${looks.map((text, index) => `图 ${index + 1}——${text}`).join('；')}]`
-        : turn.text,
+      content: withLooks(turn.text, await describeIds(turn.images)),
     })
   }
 
-  const goalLooks = await describeIds(request.images)
+  const goalLooks = withLooks('', await describeIds(request.images)).replace(/^\n+/, '')
   const messages: ChatMessage[] = [
     {
       role: 'system',
@@ -258,9 +273,7 @@ export async function executeRun(
     ...historyMessages,
     {
       role: 'user',
-      content: goalLooks.length
-        ? `${request.goal}\n\n[用户附带的图片：${goalLooks.map((text, index) => `图 ${index + 1}——${text}`).join('；')}]`
-        : request.goal,
+      content: goalLooks ? `${request.goal}\n\n${goalLooks}` : request.goal,
     },
   ]
 

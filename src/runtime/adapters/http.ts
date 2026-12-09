@@ -33,6 +33,7 @@ export function createHttpAdapter(transport: RunTransport): AgentAdapter {
         fullAccess: Boolean(origin?.fullAccess),
         roster: origin?.roster,
         history: spec.history ?? [],
+        ...(spec.images?.length ? { images: spec.images } : {}),
       }
 
       await transport.start(request)

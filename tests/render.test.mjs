@@ -320,3 +320,25 @@ test('用户贴图：气泡里出现本地代理的缩略图', async () => {
   assert.match(out, /class="bubble-images"/)
   assert.match(out, /\/api\/file\/abc123def456/)
 })
+
+test('贴图链路：chatSpec 必须把图片带到运行请求上', async () => {
+  /* 用户实测：界面里图显示了，模型却回「这一轮没有附带任何图片」。
+     根因是 chatSpec 没有 images 字段 —— 多出来的键被静默丢掉。 */
+  const { chatSpec } = await server.ssrLoadModule('/src/runtime/spec.ts')
+
+  const spec = chatSpec({
+    id: 'r1',
+    goal: '你看看我拍的怎么样',
+    roleId: 'implementer',
+    provider: 'deepseek',
+    model: 'deepseek-chat',
+    images: ['abc123def456'],
+    history: [{ role: 'user', text: '看这张', images: ['aaaabbbbcccc'] }],
+  })
+
+  assert.deepEqual(spec.images, ['abc123def456'])
+  assert.deepEqual(spec.history[0].images, ['aaaabbbbcccc'])
+
+  const bare = chatSpec({ id: 'r2', goal: 'x', roleId: 'implementer', provider: 'deepseek', model: 'deepseek-chat' })
+  assert.equal(bare.images, undefined)
+})

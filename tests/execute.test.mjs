@@ -330,3 +330,25 @@ test('多轮思考分行：上一轮说明和下一轮结论之间要有段落�
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('贴了图但解析不出来：明确告诉模型「图确实在」，并给出可重试的 id', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    let seen = ''
+    const client = {
+      async *stream(request) {
+        seen = request.messages.filter((message) => message.role === 'user').at(-1)?.content ?? ''
+        yield { type: 'text', text: '图收到了，但看不清。' }
+        yield { type: 'done', reason: 'stop' }
+      },
+    }
+
+    await run(root, client, { goal: '你看看我拍的怎么样', images: ['deadbeefdeadbeef'] })
+    assert.match(seen, /确实附带了 1 张图/)
+    assert.match(seen, /不要说你没收到图片/)
+    assert.match(seen, /look_at_image/)
+    assert.match(seen, /deadbeefdeadbeef/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

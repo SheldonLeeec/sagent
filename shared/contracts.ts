@@ -104,8 +104,10 @@ export type TaskSpec = {
   }
   /** 派发来源，可选：纯离线任务（如单测）不需要 */
   origin?: TaskOrigin
+  /** 这一条消息附带的图片（/api/uploads 的 id） */
+  images?: string[]
   /** 对话上下文，按时间顺序 */
-  history?: { role: 'user' | 'assistant'; text: string }[]
+  history?: { role: 'user' | 'assistant'; text: string; images?: string[] }[]
 }
 
 export type FileChange = { path: string; additions?: number; deletions?: number }

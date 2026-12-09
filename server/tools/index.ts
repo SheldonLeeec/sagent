@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process'
 import { openSecure, readAll } from '../egress.ts'
 import { globToRegExp, PathDenied, realPathInRoot, relPath, resolveInRoot, walk } from './paths.ts'
 import { captionOf, fetchAndSaveImage, pruneImages } from '../images.ts'
-import { verifyImage } from '../imageVerify.ts'
+import { describeImage, verifyImage } from '../imageVerify.ts'
 import { appendAudit, assessCommand, killTree, sandboxEnv } from '../sandbox.ts'
 import { recordChange } from '../changes.ts'
 import type { SessionProposal } from '../../shared/contracts.ts'
@@ -652,6 +652,28 @@ export const builtinTools: Tool[] = [
     },
   },
 
+  {
+    name: 'look_at_image',
+    description: '用视觉模型看一张用户贴过的图，返回画面描述。只在上下文里说「图片没能解析」时用；正常贴图已经在上下文里带了描述。',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: '图片 id（上下文里给出的那串）' },
+      },
+      required: ['id'],
+    },
+    async run(args, ctx) {
+      return guard(async () => {
+        const id = str(args.id).trim()
+        if (!/^[a-f0-9]{8,}$/i.test(id)) return { ok: false, content: 'id 看起来不对：应该是 /api/uploads 返回的那串十六进制。' }
+        const text = await describeImage(id, ctx.signal, true)
+        if (!text) {
+          return { ok: false, content: '这张图还是解析不出来（视觉模型不可用或图片不存在）。请用户重发，或让他用文字描述画面。' }
+        }
+        return { ok: true, content: `画面描述：\n${text}`, summary: '已看图' }
+      }) as Promise<ToolResult>
+    },
+  },
   {
     name: 'fetch_image',
     description: '下载一张图片到本地并给出可在界面显示的地址（jpeg/png/webp/gif，单张 ≤8MB）。回复里要原样贴返回的 markdown 行。',

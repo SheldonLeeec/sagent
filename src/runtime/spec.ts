@@ -18,7 +18,8 @@ export function chatSpec(input: {
   parentId?: string | null
   title?: string
   origin?: TaskOrigin
-  history?: { role: 'user' | 'assistant'; text: string }[]
+  history?: { role: 'user' | 'assistant'; text: string; images?: string[] }[]
+  images?: string[]
 }): TaskSpec {
   return {
     id: input.id,
@@ -45,5 +46,6 @@ export function chatSpec(input: {
     },
     origin: input.origin,
     history: input.history,
+    images: input.images,
   }
 }
