@@ -7,8 +7,11 @@ import type { RunRegistry } from './runs.ts'
 import type { RunRequest } from '../shared/protocol.ts'
 import type { ProviderRecord } from './config.ts'
 import { scrub } from './config.ts'
-import { toolRegistry, toolSchemas } from './tools/index.ts'
-import type { ToolContext } from './tools/index.ts'
+import { toolRegistry, schemaOf } from './tools/index.ts'
+import type { Tool, ToolContext } from './tools/index.ts'
+import { createSkillLibrary } from './skills/index.ts'
+import { detectBannedTrigger, detectIntentTrigger, detectRepeatTrigger } from './skills/trigger.ts'
+import type { SkillProposal } from '../shared/contracts.ts'
 import { buildSystemPrompt, buildWorkspaceMap, trimHistory } from './context.ts'
 import { appendDeliveredImages, dropMissingImageRefs } from './images.ts'
 import { listMeetingBriefs } from './meetingStore.ts'
@@ -29,8 +32,9 @@ import { describeImage } from './imageVerify.ts'
    24 步大约是「读 6 个文件、改 3 处、跑 4 次命令」还有余量。 */
 const DEFAULT_MAX_STEPS = 24
 
-/* 只有这几样会真的改变磁盘，才值得记进「今天做了什么」 */
-const WRITE_TOOLS = new Set(['write_file', 'edit_file', 'make_dir', 'run_command'])
+/* 只有这几样会真的改变磁盘，才值得记进「今天做了什么」。
+   create_skill 也算：造出一个技能是这一轮最有价值的产出，比改了哪个文件更该留下。 */
+const WRITE_TOOLS = new Set(['write_file', 'edit_file', 'make_dir', 'run_command', 'create_skill'])
 
 /**
  * 收尾记一笔。只记事实：目标、改了哪些文件、结论开头。
@@ -152,6 +156,14 @@ export async function executeRun(
   const workspaceDir = request.workspaceDir || process.cwd()
   /* 新建的工作区目录可能还没落盘：先建出来，否则地图与 list_dir 都会撞「目录不存在」 */
   await mkdir(workspaceDir, { recursive: true }).catch(() => {})
+
+  /**
+   * 技能库：每轮现扫一次工作区的 `.sagent/skills`。
+   *
+   * 为什么不放进全局 toolRegistry：技能是工作区级的，同一台机器上开着两个项目时，
+   * 全局注册会让 A 项目的技能出现在 B 项目的工具表里。这里按 run 解析，天然隔离。
+   */
+  const skills = await createSkillLibrary(workspaceDir).catch(() => null)
   /**
    * 这一轮真的取到过的图片行。
    *
@@ -264,6 +276,7 @@ export async function executeRun(
         roleName: request.roleName,
         roleBrief: request.roleBrief,
         memory: remembered,
+        skills: skills?.catalog(),
         meetings,
         historySummary,
         workspaceDir,
@@ -281,9 +294,60 @@ export async function executeRun(
 
   const writes: string[] = []
   const seen = new Map<string, number>()
+
+  /**
+   * 技能提议：同一类只提一次。
+   *
+   * 一轮里「重复调用」可能命中好几次，但用户不需要被提醒三遍；
+   * 事件照发（界面与日志要留痕），提示只递一次。
+   */
+  const proposed = new Set<SkillProposal['trigger']>()
+  const proposeSkill = (proposal: SkillProposal | null): SkillProposal | null => {
+    if (!proposal || proposed.has(proposal.trigger)) return null
+    proposed.add(proposal.trigger)
+    registry.emit(runId, { type: 'skill.proposed', taskId: runId, proposal })
+    return proposal
+  }
+
+  /**
+   * 把提议变成模型能执行的一句话。
+   *
+   * 不直接调 create_skill 是有意的：造技能要写文件、要长期维护，
+   * 判断错了成本比问一句高得多。所以这里只递话，让模型去问用户。
+   */
+  const skillHint = (proposal: SkillProposal) => [
+    `（系统提示：${proposal.reason}。`,
+    '如果这一轮确实要把这套步骤再做一遍，先问用户要不要做成技能、以后直接用；',
+    '用户同意后再调 create_skill。不要自己直接建，也不要把一次性的事说成长期能力。）',
+  ].join('')
+
+  /**
+   * 用户一开口就带着「做成工具 / 每天 / 批量」时，先把话递到模型面前。
+   *
+   * 放在这里而不是提示词里：它是这一轮的事实（用户刚说了什么），不是长期规则。
+   */
+  const intent = proposeSkill(detectIntentTrigger(request.goal))
+  if (intent) messages.push({ role: 'user', content: skillHint(intent) })
+
   /* 同一轮里各工具调了几次：参数不同也算「同一个策略在重复」 */
   let toolCalls = 0
   const perTool = new Map<string, number>()
+
+  /**
+   * 这一轮真正可用的工具 = 内置 + MCP + 已入库技能 + create_skill。
+   *
+   * 每步现算：create_skill 入库后会 refresh()，下一步就能看到新工具，
+   * 不用重开会话，也不用重启进程。
+   */
+  const availableTools = (): Tool[] => {
+    const list: Tool[] = [...toolRegistry.values()]
+    if (!skills) return list
+    list.push(...skills.tools())
+    /* 只读模式下 create_skill 必然失败，别摆出来浪费一步 */
+    if (request.fullAccess) list.push(skills.createTool())
+    return list
+  }
+
   /* 到达上限后不再「判失败」，而是关掉工具、逼它收口给结论 */
   let closing = false
   let stepLimit = maxSteps
@@ -325,13 +389,25 @@ export async function executeRun(
       let roundStarted = false
       let reason: 'stop' | 'tool_calls' | 'length' | 'unknown' = 'stop'
       const pending = new Map<number, ToolCall>()
+      /* 这一轮要补的话：必须等本轮的 tool 结果全部回填完再发，
+         否则 user 消息会夹在 assistant(tool_calls) 与 tool 之间，破坏调用配对 */
+      const hints: string[] = []
+      const flushHints = () => {
+        for (const hint of hints) messages.push({ role: 'user', content: hint })
+        hints.length = 0
+      }
+
+      /* 这一轮的工具表只算一次：发给模型的声明和真正派发的实现必须是同一份，
+         分两次算会出现「模型看得见、点下去却未知工具」 */
+      const stepTools = availableTools()
+      const toolByName = new Map(stepTools.map((tool) => [tool.name, tool]))
 
       for await (const chunk of client.stream({
         baseUrl: provider.baseUrl,
         apiKey,
         model: request.model,
         messages,
-        tools: closing ? undefined : toolSchemas().filter((tool) => !banned.has(tool.name)),
+        tools: closing ? undefined : stepTools.filter((tool) => !banned.has(tool.name)).map(schemaOf),
         signal,
       })) {
         if (chunk.type === 'text') {
@@ -432,6 +508,7 @@ export async function executeRun(
             taskId: runId,
             text: `${reason}，改为收口：不再调工具，用已有信息给结论`,
           })
+          flushHints()
           messages.push({
             role: 'user',
             content: `停下来：${reason}。不要再调用任何工具，也不要说「我再试一次」。用已经拿到的信息回答：做到了什么、卡在哪、建议用户下一步怎么做（例如换关键词、直接给链接、或改用 fetch_images）。`,
@@ -441,6 +518,10 @@ export async function executeRun(
         /* 第 10 次：不再只是「提示」，直接禁止再用它 —— 提示语它已经看过了，没用 */
         if (used === 10) {
           banned.add(call.name)
+          /* 反复失败本身就是「该把正确用法固化成技能」的信号：缺的不是重试，是封装 */
+          const stuck = proposeSkill(detectBannedTrigger({ tool: call.name, used }))
+          if (stuck) hints.push(skillHint(stuck))
+          flushHints()
           messages.push({
             role: 'user',
             content: `${call.name} 已经从工具列表里移除（你试了 10 次都没解决问题）。改用别的工具（找图用 fetch_images），或者直接告诉用户卡在哪、下一步怎么办。不要再申请用它。`,
@@ -451,6 +532,16 @@ export async function executeRun(
         const repeats = (seen.get(signature) ?? 0) + 1
         seen.set(signature, repeats)
 
+        /* 第 2 次是最后的窗口：第 3 次就判打转、直接收口了 */
+        if (repeats === 2) {
+          const again = proposeSkill(detectRepeatTrigger({
+            tool: call.name,
+            repeats,
+            sample: describeCall(call.name, args),
+          }))
+          if (again) hints.push(skillHint(again))
+        }
+
         if (repeats >= STUCK_THRESHOLD) {
           closing = true
           stepLimit = Math.max(stepLimit, step + 2)
@@ -459,6 +550,7 @@ export async function executeRun(
             taskId: runId,
             text: `「${describeCall(call.name, args)}」已经用同样的参数试了 ${repeats} 次，改为收口：不再调工具，用已有信息给结论`,
           })
+          flushHints()
           messages.push({
             role: 'user',
             content: `停下来：${describeCall(call.name, args)} 已经用同样参数试了 ${repeats} 次，不会有新结果。不要再调用任何工具，用现有信息回答：做到了什么、卡在哪、建议用户下一步怎么做。`,
@@ -466,7 +558,7 @@ export async function executeRun(
           break
         }
 
-        const tool = toolRegistry.get(call.name)
+        const tool = toolByName.get(call.name)
         const callStarted = Date.now()
         const callId = call.id || `${call.name}-${callStarted}`
 
@@ -510,6 +602,9 @@ export async function executeRun(
         messages.push({ role: 'tool', toolCallId: call.id, content: payload })
         compactToolHistory(messages)
       }
+
+      /* 本轮的 tool 结果都回填完了，这时才补提示：位置错了会破坏调用配对 */
+      flushHints()
 
       /* 进入收口轮：下一轮不带工具，只让它把话说完 */
       if (closing) continue

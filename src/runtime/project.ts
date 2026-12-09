@@ -67,6 +67,20 @@ export function applyEvent(entry: Entry, event: RunEvent): Entry {
     case 'session.proposed':
       return { ...entry, proposal: event.proposal }
 
+    /**
+     * 检测到「这套步骤值得做成技能」。
+     *
+     * 现在只落一行提示：真正要建，得等用户回一句同意，模型再调 create_skill。
+     * 不做成按钮是有意的 —— 建技能要写文件、要长期维护，点一下卡片就落盘太轻了。
+     */
+    case 'skill.proposed':
+      return withTrace(entry, {
+        id: nextId(),
+        kind: 'note',
+        text: `可以考虑做成技能：${event.proposal.topic}`,
+        detail: event.proposal.reason,
+      })
+
     case 'run.finished': {
       /* 终态只认这一个事件，且只收尾一次 */
       if (!entry.running) return entry

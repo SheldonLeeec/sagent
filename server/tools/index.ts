@@ -858,12 +858,16 @@ export function registerTools(extra: Tool[]) {
   extra.forEach((tool) => toolRegistry.set(tool.name, tool))
 }
 
-/** 给模型看的工具声明（OpenAI 兼容格式的 parameters） */
-export const toolSchemas = () =>
-  [...toolRegistry.values()].map((tool) => ({
-    name: tool.name,
-    description: tool.description,
-    parameters: tool.parameters,
-  }))
+/**
+ * 给模型看的工具声明（OpenAI 兼容格式的 parameters）。
+ *
+ * 只做「一个工具 → 一份声明」：把多个注册表拼成工具表是执行循环的事，
+ * 那里还要按权限、按禁用名单过滤，放这里会变成第二个真相。
+ */
+export const schemaOf = (tool: Tool) => ({
+  name: tool.name,
+  description: tool.description,
+  parameters: tool.parameters,
+})
 
 export { resolveInRoot }

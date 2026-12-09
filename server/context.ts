@@ -225,6 +225,13 @@ export function buildSystemPrompt(input: {
   roleBrief?: string
   /** 记忆摘要：画像 + 项目 + 最近日志 */
   memory?: string
+  /**
+   * 已经造好的技能目录：`skill__<名字> — 什么时候用`。
+   *
+   * 为什么必须注入而不是「需要时自己去翻目录」：模型不会主动去 list_dir 找工具，
+   * 它只会用当下工具表里看得见的东西。目录不进来，技能等于不存在。
+   */
+  skills?: string
   workspaceDir: string
   map: WorkspaceMap
   fullAccess: boolean
@@ -252,6 +259,8 @@ export function buildSystemPrompt(input: {
     input.roster?.length
       ? `可用角色（id — 名字 — 分类）：${input.roster.map((seat) => `${seat.id} — ${seat.name} — ${seat.group}`).join('；')}`
       : '可用角色：未知（提议开会时不要猜角色 id，只说明需要哪类人）。',
+    /* 技能目录排在记忆前面：它是「现在能做什么」，比「以前做过什么」更该先看到 */
+    input.skills ?? '',
     input.memory ? `我们之前做过的事（只在相关时引用，不要复述）：\n${input.memory}` : '',
     input.historySummary ? `更早的对话（已压缩；细节不确定时以这里为准，不要编当时没说过的话）：\n${input.historySummary}` : '',
     input.meetings?.length ? meetingsBlock(input.meetings) : '',
@@ -325,6 +334,13 @@ export function buildSystemPrompt(input: {
       '   - 用户若要用于商业用途、出版、对外发布，提醒一句「这些图来自公开检索，商用前需自行确认授权」，',
       '     只在确实相关时说，不要每张图都念一遍免责声明。',
       '8. 模式判断见开头「动手之前」一节：该开会议 / 跑工作流时先提议，不要闷头做完再说。',
+      /* 没有技能时不提这一条：指着一节不存在的目录讲规矩，只会让模型去找它 */
+      ...(input.skills
+        ? [
+          '9. 上面「已经造好的技能」就是现成工具：同类任务直接调 `skill__<名字>`，不要重写一遍脚本。',
+          '   它跑不通时先 read_file 看它的 SKILL.md 与 run.mjs —— 能改就改（create_skill 带 overwrite），改不动再换做法。',
+        ]
+        : []),
     ].join('\n'),
   ]
 

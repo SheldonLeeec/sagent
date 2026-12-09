@@ -85,6 +85,26 @@ export type SessionProposal = {
   estimate?: string
 }
 
+/**
+ * 「这套步骤值得做成技能」的提议。
+ *
+ * 只是提议，不写文件：造技能要落盘、要跑自测，写错了会被反复检索、反复执行。
+ * 真正入库由 create_skill 完成，且只在用户同意之后。
+ *
+ * 为什么没有 name 字段：名字该在动手那一刻按实现来定，
+ * 检测阶段硬编一个「auto-run-command」既不准也会诱导模型照抄。
+ */
+export type SkillProposal = {
+  /** 命中的是哪条规则，界面与日志据此区分，不用解析文案 */
+  trigger: 'repeat' | 'banned' | 'user-intent' | 'batch'
+  /** 一句话：这个技能该做什么 */
+  topic: string
+  /** 为什么现在提：重复了哪几步、原话是什么 */
+  reason: string
+  /** 建议的触发描述，模型可以在 create_skill 时改写 */
+  when: string
+}
+
 export type TaskSpec = {
   id: string
   parentId: string | null
@@ -205,6 +225,13 @@ export type RunEvent =
   | { type: 'text.replace'; taskId: string; text: string; dropped: number }
   /** 模型提议开会/开工。只是提议，用户点确认才真的开始 */
   | { type: 'session.proposed'; taskId: string; proposal: SessionProposal }
+  /**
+   * 检测到「这段步骤值得固化成技能」。
+   *
+   * 与 session.proposed 分开：那个是「换个方式做这一轮」，这个是「把做法留下来给以后」。
+   * 界面只提示、不直接建 —— 建了就要长期维护，得用户点头。
+   */
+  | { type: 'skill.proposed'; taskId: string; proposal: SkillProposal }
   | {
     type: 'task.returned'
     taskId: string
