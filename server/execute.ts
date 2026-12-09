@@ -300,6 +300,9 @@ export async function executeRun(
       }
 
       let text = ''
+      /* 同一轮里第一段文字才加分隔：上一轮说完「我去查一下」，下一轮接着说「查到了」，
+         中间必须断开，否则界面上会粘成一大段，读起来像在自言自语 */
+      let roundStarted = false
       let reason: 'stop' | 'tool_calls' | 'length' | 'unknown' = 'stop'
       const pending = new Map<number, ToolCall>()
 
@@ -312,6 +315,11 @@ export async function executeRun(
         signal,
       })) {
         if (chunk.type === 'text') {
+          /* 只发给界面：这一轮的正文不带上空行，历史消息本来就是分开的 */
+          if (!roundStarted && step > 0) {
+            registry.emit(runId, { type: 'text.delta', taskId: runId, text: '\n\n' })
+          }
+          roundStarted = true
           text += chunk.text
           spentChars += chunk.text.length
           registry.emit(runId, { type: 'text.delta', taskId: runId, text: chunk.text })

@@ -90,7 +90,7 @@ test('工具调用 → 结果回填 → 继续作答', async () => {
     assert.equal(snapshot.status, 'done')
     assert.equal(kinds(events, 'tool.call').length, 1)
     assert.equal(kinds(events, 'tool.result')[0].ok, true)
-    assert.equal(kinds(events, 'text.delta')[0].text, '目录里有 a.ts')
+    assert.ok(kinds(events, 'text.delta').some((event) => event.text === '目录里有 a.ts'))
     assert.equal(kinds(events, 'run.finished').length, 1)
   } finally {
     await rm(root, { recursive: true, force: true })
@@ -286,6 +286,32 @@ test('同一个工具换着参数刷 16 次：停下并说清换方法', async (
     assert.equal(snapshot.status, 'failed')
     assert.match(snapshot.outcome.message, /list_dir 已经调了 16 次/)
     assert.match(snapshot.outcome.message, /换方法/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('多轮思考分行：上一轮说明和下一轮结论之间要有段落分隔', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const client = scripted([
+      [
+        { type: 'text', text: '我先查一下目录。' },
+        call('list_dir', { path: '.' }),
+        { type: 'done', reason: 'tool_calls' },
+      ],
+      [
+        { type: 'text', text: '查到了，只有一个文件。' },
+        { type: 'done', reason: 'stop' },
+      ],
+    ])
+
+    const { snapshot, events } = await run(root, client)
+    /* 界面把 delta 逐条追加，拼起来就是分开的两段 */
+    const shown = kinds(events, 'text.delta').map((event) => event.text).join('')
+    assert.equal(shown, '我先查一下目录。\n\n查到了，只有一个文件。')
+    /* 最终结论只保留最后一轮，不再带着上一轮的过场话 */
+    assert.equal(snapshot.outcome?.result?.summary, '查到了，只有一个文件。')
   } finally {
     await rm(root, { recursive: true, force: true })
   }
