@@ -29,7 +29,7 @@ import { createHttpTransport } from './runtime/transport'
 import { applyEvent } from './runtime/project'
 import { chatSpec } from './runtime/spec'
 import { api, toProvider } from './api'
-import { createLocalStore } from './runtime/store'
+import { createServerStore } from './runtime/store'
 import type { Store } from './runtime/store'
 
 /** 会话/工作区 id 用时间戳 + 递增，避免刷新后 seq 归零撞号。 */
@@ -44,7 +44,7 @@ const modes: { id: Mode; label: string }[] = [
 
 
 /* 存储端口：现在只有本地实现，换 HttpStore 时这里改一行 */
-const store: Store = createLocalStore(window.localStorage)
+const store: Store = createServerStore(window.localStorage)
 const boot = store.loadSync?.() ?? {}
 
 /* 所有在跑的 run 都由 runtime 管：App 只把事件折进界面，不再自己记定时器 */
@@ -75,6 +75,22 @@ export function App() {
   const [draft, setDraft] = useState('')
   const [settings, setSettings] = useState(false)
   const [spaces, setSpaces] = useState<Workspace[]>(() => reviveWorkspaces(boot.workspaces ?? workspaces))
+  /* 服务端状态回来之前不要往上写：否则一开机就用本地缓存把服务端覆盖了 */
+  const [storeReady, setStoreReady] = useState(false)
+
+  useEffect(() => {
+    let alive = true
+    void store.load()
+      .then((data) => {
+        if (!alive) return
+        if (data.workspaces?.length) setSpaces(reviveWorkspaces(data.workspaces))
+        setStoreReady(true)
+      })
+      .catch(() => {
+        if (alive) setStoreReady(true)
+      })
+    return () => { alive = false }
+  }, [])
 
   /**
    * 刷新后校准：reviveWorkspaces 先把「还在跑」的标成已停止（避免永久占着输入区），
@@ -162,7 +178,7 @@ export function App() {
 
   useEffect(() => saveAccounts(accounts), [accounts])
   useEffect(() => saveActiveAccount(accountId), [accountId])
-  useEffect(() => { void store.saveWorkspaces(spaces) }, [spaces])
+  useEffect(() => { if (storeReady) void store.saveWorkspaces(spaces) }, [spaces, storeReady])
   useEffect(() => { void store.saveRoles(roleList) }, [roleList])
   useEffect(() => { void store.saveGroups(roleGroups) }, [roleGroups])
   useEffect(() => { void store.saveRoleUsage(roleUsage) }, [roleUsage])

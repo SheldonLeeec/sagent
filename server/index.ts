@@ -1,4 +1,6 @@
 import { createServer } from 'node:http'
+import { readFile } from 'node:fs/promises'
+import { extname, join, resolve } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { randomUUID } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
@@ -18,6 +20,7 @@ import {
 import { openSecure, readAll } from './egress.ts'
 import { createRunRegistry } from './runs.ts'
 import { isTrustedRequest, tokenOk } from './trust.ts'
+import { deleteConversation, loadState, saveConversation, saveWorkspaces } from './state.ts'
 import { executeRun } from './execute.ts'
 import { localMemory } from './memory.ts'
 import { readImage, readThumb, saveImage } from './images.ts'
@@ -159,6 +162,44 @@ const registry = createRunRegistry({
   },
 })
 const meetings = createMeetingRegistry()
+
+const DIST = resolve(process.cwd(), 'dist')
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.woff2': 'font/woff2',
+  '.ico': 'image/x-icon',
+}
+
+/** 托管 dist；找不到的路径回 index.html（前端路由自己接） */
+async function serveDist(res: ServerResponse, path: string): Promise<boolean> {
+  const safe = resolve(DIST, `.${decodeURIComponent(path)}`)
+  /* 防 ../ 穿出去 */
+  if (!safe.startsWith(DIST)) return false
+  const file = safe === DIST ? join(DIST, 'index.html') : safe
+  try {
+    const body = await readFile(file)
+    res.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream' })
+    res.end(body)
+    return true
+  } catch {
+    try {
+      const html = await readFile(join(DIST, 'index.html'))
+      res.writeHead(200, { 'content-type': MIME['.html'] })
+      res.end(html)
+      return true
+    } catch {
+      return false
+    }
+  }
+}
 
 async function handle(req: IncomingMessage, res: ServerResponse) {
   const url = new URL(req.url ?? '/', `http://${HOST}:${PORT}`)
@@ -578,6 +619,50 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     return
   }
 
+  /* 对话与工作区：从浏览器搬到服务端 */
+  if (method === 'GET' && path === '/api/state') {
+    send(res, 200, loadState())
+    return
+  }
+
+  if (method === 'PUT' && path === '/api/workspaces') {
+    const body = await readBody(req, 512 * 1024) as { items?: unknown }
+    const items = Array.isArray(body.items)
+      ? (body.items as unknown[])
+        .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object' && typeof (item as Record<string, unknown>).id === 'string')
+        .map((item) => ({
+          ...item,
+          id: String(item.id),
+          name: String(item.name ?? '工作区'),
+          directory: String(item.directory ?? ''),
+          fullAccess: item.fullAccess === true,
+        }))
+      : []
+    saveWorkspaces(items)
+    send(res, 200, { ok: true })
+    return
+  }
+
+  const conversationMatch = /^\/api\/conversations\/([^/]+)$/.exec(path)
+  if (conversationMatch) {
+    const id = decodeURIComponent(conversationMatch[1])
+    if (method === 'PUT') {
+      const body = await readBody(req, 8 * 1024 * 1024) as { workspaceId?: unknown; data?: unknown }
+      if (typeof body.workspaceId !== 'string' || !body.workspaceId || !body.data) {
+        fail(res, 400, '缺少 workspaceId 或 data')
+        return
+      }
+      saveConversation(id, body.workspaceId, body.data)
+      send(res, 200, { ok: true })
+      return
+    }
+    if (method === 'DELETE') {
+      deleteConversation(id)
+      send(res, 200, { ok: true })
+      return
+    }
+  }
+
   /* 定时任务：列表 / 新建 / 改开关 / 删除 / 立即跑 */
   if (method === 'GET' && path === '/api/schedules') {
     send(res, 200, { items: await listSchedules() })
@@ -989,6 +1074,11 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     }
     send(res, 200, snapshot as unknown as Json)
     return
+  }
+
+  /* 生产形态：一个进程同时提供前端与接口（dist 存在才生效） */
+  if (method === 'GET' && !path.startsWith('/api/')) {
+    if (await serveDist(res, path)) return
   }
 
   fail(res, 404, 'not found')
