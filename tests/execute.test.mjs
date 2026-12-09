@@ -1135,3 +1135,19 @@ test('回答里点名的文件即使像临时文件，也不动', async () => {
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('run_script 算「验证」不算「改文件」：不该虚报改了 N 处', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const client = recorder([
+      [{ type: 'tool_call', index: 0, id: 'c1', name: 'run_script', argsDelta: JSON.stringify({ language: 'node', code: 'console.log(1)' }) }, { type: 'done', reason: 'tool_calls' }],
+      [{ type: 'text', text: '跑完了，输出是 1。' }, { type: 'done', reason: 'stop' }],
+    ])
+    const { events } = await run(root, client, { fullAccess: true, goal: '跑个脚本看看' })
+
+    const notes = events.filter((event) => event.type === 'task.note').map((event) => event.text)
+    assert.equal(notes.some((text) => /改了 .* 处文件/.test(text)), false, 'run_script 不写文件，不该报改动')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

@@ -1,5 +1,5 @@
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
-import { basename, dirname, resolve } from 'node:path'
+import { mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
+import { basename, dirname, join, resolve } from 'node:path'
 import { spawn } from 'node:child_process'
 import { openSecure, readAll } from '../egress.ts'
 import { globToRegExp, PathDenied, realPathInRoot, relPath, resolveInRoot, walk } from './paths.ts'
@@ -64,6 +64,65 @@ const num = (value: unknown, fallback: number) => (typeof value === 'number' && 
 
 const MAX_READ = 200 * 1024
 const MAX_LINES = 2000
+
+
+/**
+ * 执行一条 shell 命令，返回退出码与输出。
+ *
+ * run_command 与 run_script 共用一份：Windows 上的引号处理很微妙
+ * （`spawn('cmd', ['/c', command])` 会多包一层引号、把内部双引号转义成 `\"`，
+ * cmd 不认，命令里带引号时会静默丢参数），这种地方只该有一份实现。
+ */
+async function execShell(
+  command: string,
+  options: { cwd: string; timeoutMs: number; signal: AbortSignal },
+): Promise<{ code: number | null; output: string; failedToStart?: string }> {
+  const isWindows = process.platform === 'win32'
+  /* 工作区目录可能还不存在（新建工作区后第一件事就是跑命令）。
+     spawn 的 cwd 不存在时只会给一句 "spawn cmd ENOENT"，
+     模型与用户都读不出「其实是目录没建」，所以先建好。 */
+  await mkdir(options.cwd, { recursive: true }).catch(() => {})
+
+  return await new Promise((resolvePromise) => {
+    const shellArgs = isWindows ? ['/d', '/s', '/c', `"${command}"`] : ['-lc', command]
+    const child = spawn(isWindows ? (process.env.comspec || 'cmd.exe') : 'bash', shellArgs, {
+      cwd: options.cwd,
+      windowsHide: true,
+      /* 不继承全量环境：那里面有模型密钥，一条 env 就抄走了 */
+      env: sandboxEnv(),
+      /* POSIX 上开新进程组，超时才能按组杀干净 */
+      detached: !isWindows,
+      windowsVerbatimArguments: isWindows,
+    })
+
+    let output = ''
+    const push = (chunk: Buffer) => {
+      if (output.length < 20_000) output += chunk.toString('utf8')
+    }
+    child.stdout.on('data', push)
+    child.stderr.on('data', push)
+
+    /* 杀进程树：只杀 shell 的话，它起的子进程会变孤儿继续跑 */
+    const timer = setTimeout(() => { killTree(child.pid); child.kill('SIGKILL') }, options.timeoutMs)
+    const onAbort = () => { killTree(child.pid); child.kill('SIGKILL') }
+    options.signal.addEventListener('abort', onAbort, { once: true })
+
+    child.on('error', (error) => {
+      clearTimeout(timer)
+      options.signal.removeEventListener('abort', onAbort)
+      const reason = (error as NodeJS.ErrnoException).code === 'ENOENT'
+        ? `无法启动 shell（${isWindows ? 'cmd' : 'bash'}）或工作目录不存在：${options.cwd}`
+        : error.message
+      resolvePromise({ code: null, output: '', failedToStart: reason })
+    })
+
+    child.on('close', (code) => {
+      clearTimeout(timer)
+      options.signal.removeEventListener('abort', onAbort)
+      resolvePromise({ code, output })
+    })
+  })
+}
 
 /* 拒绝也要说人话：说清为什么不做 + 给可执行的替代，而不是只抛一句「无权限」 */
 function denied(): ToolResult {
@@ -385,80 +444,117 @@ export const builtinTools: Tool[] = [
           }
         }
 
-        /* 工作区目录可能还不存在（新建工作区后第一件事就是跑命令）。
-           spawn 的 cwd 不存在时只会给一句 "spawn cmd ENOENT"，
-           模型与用户都读不出「其实是目录没建」，所以先建好。 */
-        await mkdir(cwd, { recursive: true }).catch(() => {})
-
-        return await new Promise<ToolResult>((resolvePromise) => {
-          /**
-           * Windows 上的引号：`spawn('cmd', ['/c', command])` 会让 Node 给参数
-           * 再加一层引号并把内部的双引号转义成 `\"`，而 cmd 不认这种转义 ——
-           * 命令里带引号时会被悄悄吃掉一部分。
-           *
-           * 实测 `node -e "console.log(1+1)"` 经这条路走：exit 0、**零输出**。
-           * 静默失败比报错更糟：模型以为成功了，然后基于「没有输出」做判断。
-           * 修法和 MCP 那边一样：整条命令外面再包一层引号 + windowsVerbatimArguments，
-           * 让 Node 原样传给 cmd，由 cmd 自己按规则剥。
-           */
-          const shellArgs = isWindows
-            ? ['/d', '/s', '/c', `"${command}"`]
-            : ['-lc', command]
-          const child = spawn(isWindows ? (process.env.comspec || 'cmd.exe') : 'bash', shellArgs, {
-            cwd,
-            windowsHide: true,
-            /* 不继承全量环境：那里面有模型密钥，一条 env 就抄走了 */
-            env: sandboxEnv(),
-            /* POSIX 上开新进程组，超时才能按组杀干净 */
-            detached: !isWindows,
-            windowsVerbatimArguments: isWindows,
-          })
-
-          let output = ''
-          const push = (chunk: Buffer) => {
-            if (output.length < 20_000) output += chunk.toString('utf8')
-          }
-          child.stdout.on('data', push)
-          child.stderr.on('data', push)
-
-          /* 杀进程树：只杀 shell 的话，它起的子进程会变孤儿继续跑 */
-          const timer = setTimeout(() => { killTree(child.pid); child.kill('SIGKILL') }, timeoutMs)
-          const onAbort = () => { killTree(child.pid); child.kill('SIGKILL') }
-          ctx.signal.addEventListener('abort', onAbort, { once: true })
-
-          child.on('error', (error) => {
-            clearTimeout(timer)
-            ctx.signal.removeEventListener('abort', onAbort)
-            /* ENOENT 有两种来源：shell 找不到、cwd 不存在。分开说清楚，
-               否则模型会以为「这台机器没有 shell」然后放弃执行 */
-            const reason = (error as NodeJS.ErrnoException).code === 'ENOENT'
-              ? `无法启动 shell（${isWindows ? 'cmd' : 'bash'}）或工作目录不存在：${cwd}`
-              : error.message
-            resolvePromise({ ok: false, content: `无法执行：${reason}` })
-          })
-
-          child.on('close', (code) => {
-            clearTimeout(timer)
-            ctx.signal.removeEventListener('abort', onAbort)
-            void appendAudit({ at: Date.now(), command, level: risk.level, hits: risk.hits, exit: code })
-            const trimmed = output.length > 20_000 ? `${output.slice(0, 20_000)}\n…（已截断）` : output
-            /* 有副作用的命令要留一句提醒，模型和用户都该知道刚才动了什么 */
-            const note = risk.level === 'caution' ? `\n（有副作用：${risk.hits.join('、')}）` : ''
-            /* 模型最容易犯的错：在 cmd 里写 bash 语法。它看到「不是内部或外部命令」
-               往往会换一条同样错的写法，直接把正确写法告诉它 */
-            const posixHint = isWindows
-              && /不是内部或外部命令|is not recognized as an internal/i.test(trimmed)
-              && /(^|[\s;&|])(ls|head|tail|cat|grep|sed|awk|which|export|test)\b/.test(command)
-              ? '\n提示：当前是 Windows cmd.exe，不是 bash —— 用 dir / type / findstr，不要用 ls / head / grep / $?。'
-              : ''
-
-            resolvePromise({
-              ok: code === 0,
-              content: `exit ${code}${note}${posixHint}\n${trimmed || '(无输出)'}`,
-              summary: `${basename(command.split(' ')[0])} → exit ${code}`,
-            })
-          })
+        const { code, output, failedToStart } = await execShell(command, {
+          cwd,
+          timeoutMs,
+          signal: ctx.signal,
         })
+        if (failedToStart) return { ok: false, content: `无法执行：${failedToStart}` }
+
+        void appendAudit({ at: Date.now(), command, level: risk.level, hits: risk.hits, exit: code })
+        const trimmed = output.length > 20_000 ? `${output.slice(0, 20_000)}\n…（已截断）` : output
+        /* 有副作用的命令要留一句提醒，模型和用户都该知道刚才动了什么 */
+        const note = risk.level === 'caution' ? `\n（有副作用：${risk.hits.join('、')}）` : ''
+        /* 模型最容易犯的错：在 cmd 里写 bash 语法。它看到「不是内部或外部命令」
+           往往会换一条同样错的写法，直接把正确写法告诉它 */
+        const posixHint = isWindows
+          && /不是内部或外部命令|is not recognized as an internal/i.test(trimmed)
+          && /(^|[\s;&|])(ls|head|tail|cat|grep|sed|awk|which|export|test)\b/.test(command)
+          ? '\n提示：当前是 Windows cmd.exe，不是 bash —— 用 dir / type / findstr，不要用 ls / head / grep / $?。'
+          : ''
+
+        return {
+          ok: code === 0,
+          content: `exit ${code}${note}${posixHint}\n${trimmed || '(无输出)'}`,
+          summary: `${basename(command.split(' ')[0])} → exit ${code}`,
+        }
+      }) as Promise<ToolResult>
+    },
+  },
+
+  {
+    name: 'run_script',
+    description: [
+      '把一段脚本写进临时目录并执行，一步完成 —— 不用先 write_file 再 run_command，',
+      '也不会在工作区留下 .ps1/.sh 垃圾。脚本内容直接传，避开命令行引号地狱。',
+      process.platform === 'win32'
+        ? 'language 选 powershell（推荐，能处理中文和复杂引号）或 cmd（.bat）。'
+        : 'language 选 bash，或者 node 跑 Node 脚本。',
+      '适合：探测页面结构、批量处理、跑一段一次性逻辑。返回 stdout/stderr，最多 20KB。',
+    ].join(''),
+    parameters: {
+      type: 'object',
+      properties: {
+        language: { type: 'string', enum: ['powershell', 'cmd', 'node', 'bash'], description: '默认 powershell（Windows）/ bash（其他）' },
+        code: { type: 'string', description: '完整脚本内容' },
+        timeoutMs: { type: 'number', description: '默认 60000，最多 180000' },
+      },
+      required: ['code'],
+    },
+    needsWrite: true,
+    async run(args, ctx) {
+      if (!ctx.fullAccess) return denied()
+      return guard(async () => {
+        const language = str(args.language, process.platform === 'win32' ? 'powershell' : 'bash')
+        const script = str(args.code)
+        if (!script.trim()) return { ok: false, content: 'code 是空的' }
+
+        const timeoutMs = Math.min(180_000, Math.max(1000, num(args.timeoutMs, 60_000)))
+        const ext = ({ powershell: 'ps1', cmd: 'bat', node: 'mjs', bash: 'sh' } as Record<string, string>)[language] ?? 'txt'
+        const dir = join(resolve(ctx.workspaceDir), '.sagent', 'tmp')
+        await mkdir(dir, { recursive: true })
+        /* 随机后缀：同一毫秒里连开两个也不会互相覆盖 */
+        const file = join(dir, `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}.${ext}`)
+        await writeFile(file, script, 'utf8')
+
+        const command = language === 'powershell'
+          ? `powershell -NoProfile -ExecutionPolicy Bypass -File "${file}"`
+          : language === 'node'
+            ? `node "${file}"`
+            : language === 'bash'
+              ? `bash "${file}"`
+              : `call "${file}"`
+
+        /* 危险内容和 run_command 同一套闸门：脚本里写 rm -rf / 照样要问人 */
+        const risk = assessCommand(script)
+        if (risk.level === 'danger') {
+          const allowed = ctx.requestApproval
+            ? await ctx.requestApproval({
+              command: script.slice(0, 2000),
+              level: risk.level,
+              reason: risk.hits.join('、') || '这段脚本可能造成不可逆的破坏',
+            })
+            : false
+          void appendAudit({ at: Date.now(), command: `run_script:${language}`, level: risk.level, hits: risk.hits, blocked: !allowed })
+          if (!allowed) {
+            return {
+              ok: false,
+              content: [
+                `这段脚本没有执行：${risk.hits.join('、') || '风险过高'}。`,
+                '它属于不可逆操作，需要用户点「允许」；没有人确认时一律不跑。',
+              ].join('\n'),
+            }
+          }
+        }
+
+        const started = Date.now()
+        const { code, output, failedToStart } = await execShell(command, {
+          cwd: resolve(ctx.workspaceDir),
+          timeoutMs,
+          signal: ctx.signal,
+        })
+        /* 跑完就删：脚本内容在 trace 里已经有一份，留着只会变成垃圾 */
+        await unlink(file).catch(() => {})
+
+        if (failedToStart) return { ok: false, content: `无法执行：${failedToStart}` }
+
+        void appendAudit({ at: Date.now(), command: `run_script:${language}`, level: risk.level, hits: risk.hits, exit: code })
+        const trimmed = output.length > 20_000 ? `${output.slice(0, 20_000)}\n…（已截断）` : output
+        return {
+          ok: code === 0,
+          content: `exit ${code}（${language}，${Math.round((Date.now() - started) / 1000)}s）\n${trimmed || '(无输出)'}`,
+          summary: `run_script ${language} → exit ${code}`,
+        }
       }) as Promise<ToolResult>
     },
   },

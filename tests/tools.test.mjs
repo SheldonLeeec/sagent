@@ -153,3 +153,43 @@ test('run_command：&& 与管道不被引号修复弄坏', async () => {
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+/* ---------- run_script：一步执行，不留垃圾 ---------- */
+
+test('run_script：写临时文件、执行、返回输出、跑完删掉', async () => {
+  await withWorkspace(async (root) => {
+    const result = await tool('run_script').run({
+      language: 'node',
+      code: 'console.log("hello from script", 1 + 1)',
+    }, ctx(root, true))
+
+    assert.equal(result.ok, true)
+    assert.match(result.content, /hello from script 2/)
+    assert.match(result.content, /exit 0/)
+
+    /* 临时目录里不该留东西 */
+    const { readdir } = await import('node:fs/promises')
+    const left = await readdir(join(root, '.sagent', 'tmp')).catch(() => [])
+    assert.deepEqual(left, [])
+  })
+})
+
+test('run_script：没有完全访问权限就拒绝', async () => {
+  await withWorkspace(async (root) => {
+    const result = await tool('run_script').run({ language: 'node', code: 'console.log(1)' }, ctx(root, false))
+    assert.equal(result.ok, false)
+    assert.match(result.content, /权限|完全访问/)
+  })
+})
+
+test('run_script：脚本报错时 ok=false，但输出照样带回来', async () => {
+  await withWorkspace(async (root) => {
+    const result = await tool('run_script').run({
+      language: 'node',
+      code: 'console.error("boom"); process.exit(3)',
+    }, ctx(root, true))
+    assert.equal(result.ok, false)
+    assert.match(result.content, /exit 3/)
+    assert.match(result.content, /boom/)
+  })
+})

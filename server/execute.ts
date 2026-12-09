@@ -1126,7 +1126,7 @@ export async function executeRun(
         stepToolCalls += 1
         actions.push(describeCall(call.name, args))
         /* 跑命令也算验：它至少产出了可观察的结果（exit 码、测试输出） */
-        if (result.ok && (call.name === 'read_file' || call.name === 'run_command')) lastVerifySeq = toolSeq
+        if (result.ok && (call.name === 'read_file' || call.name === 'run_command' || call.name === 'run_script')) lastVerifySeq = toolSeq
         if (result.ok && WRITE_TOOLS.has(call.name)) {
           const where = typeof args.path === 'string' ? args.path : describeCall(call.name, args)
           writes.push(String(where).slice(0, 60))
