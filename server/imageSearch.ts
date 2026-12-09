@@ -440,3 +440,45 @@ export async function searchImagesAll(query: string, limit: number, signal?: Abo
 
   return out.slice(0, limit)
 }
+
+/**
+ * 查询改写：中文品牌名换成英文，再补一个意图词。
+ *
+ * 「腾龙 28-200 实拍样片」在中文源里搜不到东西，换成 Tamron 往往就有了 ——
+ * 器材的实拍/评测内容大量在英文站点。这里只做确定性的替换，不再调一次模型，
+ * 免得为了改词多等两秒。
+ */
+const BRAND_EN: [RegExp, string][] = [
+  [/腾龙/gi, 'Tamron'],
+  [/索尼/gi, 'Sony'],
+  [/佳能/gi, 'Canon'],
+  [/尼康/gi, 'Nikon'],
+  [/富士/gi, 'Fujifilm'],
+  [/适马/gi, 'Sigma'],
+  [/松下/gi, 'Panasonic'],
+  [/奥林巴斯/gi, 'Olympus'],
+  [/徕卡/gi, 'Leica'],
+  [/哈苏/gi, 'Hasselblad'],
+]
+
+export function expandQueries(query: string, limit = 3): string[] {
+  const out = [query.trim()]
+  const push = (value: string) => {
+    const cleaned = value.replace(/\s+/g, ' ').trim()
+    if (cleaned && !out.includes(cleaned)) out.push(cleaned)
+  }
+
+  const english = BRAND_EN.reduce((text, [pattern, name]) => text.replace(pattern, name), query)
+  if (english !== query) push(english)
+
+  /* 意图词补一路：要样片的补 sample，要评测的补 review */
+  if (/样片|样张|实拍/.test(query)) {
+    push(`${english} sample photos`)
+  } else if (/评测|测评|对比/.test(query)) {
+    push(`${english} review`)
+  } else if (/外观|产品图|长什么样/.test(query)) {
+    push(`${english} product photo`)
+  }
+
+  return out.slice(0, Math.max(1, limit))
+}

@@ -8,7 +8,8 @@ import { verifyImage } from '../imageVerify.ts'
 import { appendAudit, assessCommand, killTree, sandboxEnv } from '../sandbox.ts'
 import { recordChange } from '../changes.ts'
 import type { SessionProposal } from '../../shared/contracts.ts'
-import { queryHasModel, searchImages, searchImagesAll, titleMatchesQuery } from '../imageSearch.ts'
+import { expandQueries, queryHasModel, searchImages, searchImagesAll, titleMatchesQuery } from '../imageSearch.ts'
+import type { ImageHit } from '../imageSearch.ts'
 
 /**
  * 内置工具集：对齐 Claude Code 的最小集（Read / Write / Edit / Bash / Glob / Grep）
@@ -490,8 +491,20 @@ export const builtinTools: Tool[] = [
         const query = str(args.query)
         if (!query.trim()) return { ok: false, content: '搜索词不能为空' }
         const want = Math.min(4, Math.max(1, num(args.count, 3)))
-        /* 多取一些候选：要留出被「核对」淘汰的余量 */
-        const hits = await searchImagesAll(query, 18, ctx.signal)
+        /* 查询改写：中文品牌换英文，再补一路意图词。多路并发，合并去重 */
+        const variants = expandQueries(query)
+        const batches = await Promise.all(variants.map((variant) => searchImagesAll(variant, 12, ctx.signal).catch(() => [])))
+        const merged: ImageHit[] = []
+        const seenUrl = new Set<string>()
+        for (const batch of batches) {
+          for (const hit of batch) {
+            const key = (hit.original ?? hit.thumb ?? '').split('?')[0].toLowerCase()
+            if (!key || seenUrl.has(key)) continue
+            seenUrl.add(key)
+            merged.push(hit)
+          }
+        }
+        const hits = merged.slice(0, 24)
         if (!hits.length) {
           return { ok: false, content: `没有搜到「${query}」的图片。换个更具体的词（人物 + 作品 / 型号 + 场景），或改用 web_fetch 抓图集页。` }
         }
