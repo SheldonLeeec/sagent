@@ -76,6 +76,44 @@ const STEER_AT = 8
 const STUCK_THRESHOLD = 3
 
 /**
+ * 要动手的动词：出现这些词才值得先给计划。
+ *
+ * 为什么按词判而不是按长度：长度只说明话说得多，不说明要动手。
+ * 「解释一下这个模块为什么这么设计」可以很长，但它不需要计划，只需要读和说。
+ */
+const ACTION_WORDS = /改|实现|添加|新增|加一个|重构|修复|修好|迁移|升级|替换|接入|补上|整理|批量|脚本|跑一遍|跑一次|跑一下|执行|重命名|改名|命名|删除|删掉|移动|复制|生成|导出|转换|转成|压缩|解压|归档|排序|写入|创建|新建/
+/** 纯问答的起手式：这些开头的基本是「讲讲」，给计划反而烦 */
+const PURE_QUESTION = /^(什么是|为什么|怎么理解|解释一下|讲讲|介绍一下|对比|区别|原理)/
+
+export function needsPlan(goal: string): boolean {
+  const text = goal.trim()
+  /* 太短的事不值得先写计划：一句话能说完的，计划本身就是噪音 */
+  if (text.length < 24) return false
+  /* 明确说了「帮我改/修一下」就直接算动手，不用再看动词表 */
+  if (/帮我(改|加|写|做|修)|改一下|加一个|修一下|实现一个/.test(text)) return true
+  /* 开头是「解释一下…」时，没有明确动手意图就不给计划 */
+  if (PURE_QUESTION.test(text)) return false
+  return ACTION_WORDS.test(text)
+}
+
+const PLAN_HINT = [
+  '（这是要动手的多步任务：动手前先给 3–6 步计划，每步写清要读/改哪个文件、要跑什么命令、怎么算这一步完成。',
+  '写完直接开始做，不用等我确认；中途改了做法就说明为什么。计划里的步骤要和实际动作对得上。）',
+].join('')
+
+/**
+ * 改完没验的提醒。
+ *
+ * 为什么要有这一句：模型写完文件就收尾是最常见的偷懒方式 —— 它自己也不知道改对没有，
+ * 但会写成「已完成」。这里不是逼它必须验证（有些环境跑不了），是逼它**表态**。
+ */
+const verifyHint = (count: number) => [
+  `（你改过 ${count} 处文件，但之后没有回读、也没有跑命令。收尾前至少做一件：`,
+  '用 read_file 看一眼改动的结果，或者跑一次相关的测试/构建。',
+  '确实没法验证（缺环境、缺依赖）就在回答里写清「未验证」和原因，不要写成「已确认没问题」。）',
+].join('')
+
+/**
  * 偏好候选的冷却：同一个会话十分钟内只问一次。
  *
  * 不设冷却的话，第二条消息之后的每一轮都会多一次小调用 ——
@@ -169,7 +207,7 @@ export async function executeRun(
   memory: MemoryPort = localMemory,
   /* 注入点：偏好候选提炼单独一个客户端。测试里主循环用脚本化假模型，
      两条流共用同一个实例会互相偷步数，所以必须能分开 */
-  options: { candidateClient?: ModelClient } = {},
+  options: { candidateClient?: ModelClient; depth?: boolean } = {},
 ): Promise<void> {
   const run = registry.get(runId)
   if (!run) return
@@ -441,9 +479,23 @@ export async function executeRun(
   const intent = proposeSkill(detectIntentTrigger(request.goal))
   if (intent) messages.push({ role: 'user', content: skillHint(intent) })
 
+  /**
+   * E2：要动手的多步任务，先要一份计划。
+   *
+   * 写在 user 消息里而不是 system 里：system 里那条规则会被后面几十行规则稀释，
+   * 而这是「这一轮」的要求。简单问答不触发 —— 每个问题都来一段计划，比答得快更烦。
+   */
+  const depth = options.depth !== false
+  if (depth && needsPlan(request.goal)) messages.push({ role: 'user', content: PLAN_HINT })
+
   /* 同一轮里各工具调了几次：参数不同也算「同一个策略在重复」 */
   let toolCalls = 0
   const perTool = new Map<string, number>()
+  /* E3：改与验的先后关系。用序号比时间戳省事，也不受时钟精度影响 */
+  let toolSeq = 0
+  let lastWriteSeq = 0
+  let lastVerifySeq = 0
+  let verifyNudged = false
 
   /**
    * 这一轮真正可用的工具 = 内置 + MCP + 已入库技能 + create_skill。
@@ -548,6 +600,21 @@ export async function executeRun(
       const calls = [...pending.values()].filter((call) => call.name)
 
       if (reason !== 'tool_calls' || !calls.length) {
+        /**
+         * E3：它要收尾了，但改过的文件一次都没验。
+         *
+         * 卡在「收尾」这一刻而不是写完就提醒：模型写完文件后常常紧接着就去读/跑，
+         * 那时候提醒是噪音；只有「打算就这么答完」才值得打断一次。
+         * 只打断一次 —— 第二次还不验，说明它确实验不了，让它自己写「未验证」。
+         */
+        if (depth && !closing && writes.length && lastWriteSeq > lastVerifySeq && !verifyNudged) {
+          verifyNudged = true
+          stepLimit = Math.max(stepLimit, step + 1)
+          messages.push({ role: 'assistant', content: text })
+          messages.push({ role: 'user', content: verifyHint(writes.length) })
+          continue
+        }
+
         /* 正文里可能引用了磁盘上不存在的图片（模型没调工具时照着编）。
            流式已经发出去了，这里核对后发一次整段替换，别让用户对着破图猜。 */
         let safe = await dropMissingImageRefs(text).catch(() => ({ text, dropped: [] as string[] }))
@@ -703,9 +770,13 @@ export async function executeRun(
           durationMs: Date.now() - callStarted,
         })
 
+        toolSeq += 1
+        /* 跑命令也算验：它至少产出了可观察的结果（exit 码、测试输出） */
+        if (result.ok && (call.name === 'read_file' || call.name === 'run_command')) lastVerifySeq = toolSeq
         if (result.ok && WRITE_TOOLS.has(call.name)) {
           const where = typeof args.path === 'string' ? args.path : describeCall(call.name, args)
           writes.push(String(where).slice(0, 60))
+          lastWriteSeq = toolSeq
         }
 
         /* 工具返回进上下文前先截断：一轮任务会累积十几条，每条 8k 字符很快就烧掉预算 */

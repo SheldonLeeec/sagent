@@ -116,3 +116,38 @@ test('没开过会时不留空段', () => {
   })
   assert.doesNotMatch(prompt, /本对话开过的会/)
 })
+
+/* ---------- E1 / E4：提示词里关于「想多深」的措辞 ---------- */
+
+const depthPrompt = () => buildSystemPrompt({
+  roleId: 'implementer',
+  fullAccess: true,
+  workspaceDir: 'D:/work',
+  map: { text: '', files: 0 },
+})
+
+test('去掉「别翻仓库」的绝对禁令：该看的要看', () => {
+  const prompt = depthPrompt()
+  assert.doesNotMatch(prompt, /为了显得严谨而把仓库翻一遍/, '这条会把「少看」写成美德')
+  assert.match(prompt, /读到能说清为止/)
+  assert.match(prompt, /读三五个文件是应该的/)
+})
+
+test('「简短」只约束表达，不约束调查', () => {
+  const prompt = depthPrompt()
+  assert.match(prompt, /表达要短，但\*\*调查不必短\*\*/)
+  assert.match(prompt, /别用「看起来没问题」代替「我跑过了」/)
+})
+
+test('有不确定性要标出来，不许编一个圆得过去的答案', () => {
+  const prompt = depthPrompt()
+  assert.match(prompt, /我假设 X/)
+  assert.match(prompt, /不确定就说不知道/)
+  assert.match(prompt, /读不到就说缺什么/)
+})
+
+test('改过文件要验，验不了要写「未验证」', () => {
+  const prompt = depthPrompt()
+  assert.match(prompt, /改过文件就要验/)
+  assert.match(prompt, /未验证/)
+})

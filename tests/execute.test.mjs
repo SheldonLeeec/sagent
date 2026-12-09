@@ -8,7 +8,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRunRegistry } from '../server/runs.ts'
-import { executeRun } from '../server/execute.ts'
+import { executeRun, needsPlan } from '../server/execute.ts'
 
 const provider = {
   id: 'deepseek',
@@ -490,4 +490,105 @@ test('「记住：改用…」：旧说法失效，事件里带上被取代的�
   } finally {
     await rm(root, { recursive: true, force: true })
   }
+})
+
+/* ---------- E 批：先想再做 ---------- */
+
+/** 记录每次请求的 messages（跳过 system），用来断言提示有没有进去 */
+function recorder(steps) {
+  const seen = []
+  let index = 0
+  return {
+    seen,
+    async *stream(input) {
+      seen.push(input.messages.filter((message) => message.role !== 'system').map((message) => message.content ?? '').join('\n---\n'))
+      const step = steps[Math.min(index, steps.length - 1)]
+      index += 1
+      for (const chunk of step) yield chunk
+    },
+  }
+}
+
+test('要动手的多步任务：第一轮就带上「先给计划」的要求', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const client = recorder([[{ type: 'text', text: '好' }, { type: 'done', reason: 'stop' }]])
+    await run(root, client, { goal: '把这个目录里的图片按拍摄日期重命名，并补一个说明文件' })
+    assert.match(client.seen[0], /3–6 步计划/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('纯问答不塞计划：解释类问题保持轻', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const client = recorder([[{ type: 'text', text: '好' }, { type: 'done', reason: 'stop' }]])
+    await run(root, client, { goal: '解释一下这个模块为什么这么设计，有哪些取舍' })
+    assert.equal(/3–6 步计划/.test(client.seen[0]), false)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('改完不验：补一句「回读或跑命令」，而且只补一次', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const client = recorder([
+      [call('write_file', { path: 'a.txt', content: 'hi' }), { type: 'done', reason: 'tool_calls' }],
+      [{ type: 'text', text: '写好了' }, { type: 'done', reason: 'stop' }],
+    ])
+    await run(root, client, { fullAccess: true, goal: '写一个 a.txt' })
+
+    /* 它想收尾的那一轮之后才补提醒，所以是第三轮才看到 */
+    assert.equal(client.seen.filter((item) => /但之后没有回读/.test(item)).length, 1, '只提醒一次')
+    assert.match(client.seen[2] ?? '', /但之后没有回读/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('改完回读：不再补自检提醒', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const client = recorder([
+      [call('write_file', { path: 'a.txt', content: 'hi' }), { type: 'done', reason: 'tool_calls' }],
+      [call('read_file', { path: 'a.txt' }, 'c2'), { type: 'done', reason: 'tool_calls' }],
+      [{ type: 'text', text: '写好了，也看过了' }, { type: 'done', reason: 'stop' }],
+    ])
+    await run(root, client, { fullAccess: true, goal: '写一个 a.txt' })
+    assert.equal(client.seen.some((item) => /但之后没有回读/.test(item)), false)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('depth: false 时两条机制都关掉（回滚用）', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const client = recorder([
+      [call('write_file', { path: 'a.txt', content: 'hi' }), { type: 'done', reason: 'tool_calls' }],
+      [{ type: 'text', text: '写好了' }, { type: 'done', reason: 'stop' }],
+    ])
+    await run(root, client, {
+      fullAccess: true,
+      goal: '把这个目录里的图片按拍摄日期重命名，并补一个说明文件',
+      options: { depth: false },
+    })
+    assert.equal(/3–6 步计划/.test(client.seen[0]), false)
+    assert.equal(client.seen.some((item) => /但之后没有回读/.test(item)), false)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('needsPlan：动手才要计划，纯问不问', () => {
+  assert.equal(needsPlan('把这个目录里的图片按拍摄日期重命名，并补一个说明文件'), true)
+  assert.equal(needsPlan('给 parseConfig 加一个默认值，然后跑一遍测试'), true)
+  assert.equal(needsPlan('解释一下这个模块为什么这么设计，有哪些取舍'), false)
+  assert.equal(needsPlan('看看这个目录'), false)
+  assert.equal(needsPlan('什么是事件溯源？'), false)
+  /* 短请求哪怕带「帮我修」，也不值得先写计划 —— 一句话能说完的事，计划就是噪音 */
+  assert.equal(needsPlan('解释一下这个报错，然后帮我修一下'), false)
+  assert.equal(needsPlan('解释一下这个报错的原因，然后帮我修一下这个函数里的空指针问题'), true)
 })
