@@ -719,6 +719,37 @@ export function App() {
   }
 
   /**
+   * 偏好候选：逐条确认。
+   *
+   * 只写 profile（跨工作区）—— 候选是「这个人怎么工作」，不是这个项目的事实。
+   * 写失败不假装成功：把这一条标成 failed，按钮变成「再试一次」。
+   */
+  const markMemoryCandidate = (entryId: string, index: number, state: 'accepted' | 'dismissed' | 'failed') => {
+    setSpaces((current) => current.map((space) => space.id !== wsId ? space : {
+      ...space,
+      conversations: space.conversations.map((chat) => chat.id !== convId ? chat : {
+        ...chat,
+        entries: chat.entries.map((entry) => entry.id !== entryId ? entry : {
+          ...entry,
+          memoryProposal: entry.memoryProposal
+            ? { items: entry.memoryProposal.items.map((item, at) => at === index ? { ...item, state } : item) }
+            : undefined,
+        }),
+      }),
+    }))
+  }
+
+  const acceptMemoryCandidate = (entryId: string, index: number) => {
+    const item = conversation.entries.find((entry) => entry.id === entryId)?.memoryProposal?.items[index]
+    if (!item) return
+    void api.addMemory({ kind: 'profile', text: item.text })
+      .then(() => markMemoryCandidate(entryId, index, 'accepted'))
+      .catch(() => markMemoryCandidate(entryId, index, 'failed'))
+  }
+
+  const dismissMemoryCandidate = (entryId: string, index: number) => markMemoryCandidate(entryId, index, 'dismissed')
+
+  /**
    * 撤销这条回复改过的文件。
    *
    * 服务端会逐个核 hash：文件在这之后被手工改过就跳过并报冲突，
@@ -997,6 +1028,8 @@ export function App() {
                   onApprove={approveCommand}
                   onSkillProposal={acceptSkillProposal}
                   onDismissSkill={dismissSkillProposal}
+                  onMemoryAccept={acceptMemoryCandidate}
+                  onMemoryDismiss={dismissMemoryCandidate}
                   busy={running}
                   onUndo={undoChangesFor} />
               )}

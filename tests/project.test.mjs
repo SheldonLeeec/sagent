@@ -120,3 +120,27 @@ test('skill.proposed 挂成卡片，不覆盖正文、不进 trace', () => {
   assert.match(entry.skillProposal?.when ?? '', /按日期/)
   assert.equal(entry.trace, undefined, '卡片不该同时留一行灰字')
 })
+
+test('memory.remembered 落成一条「已记住」', () => {
+  const entry = applyEvent({ ...base, text: '好' }, {
+    type: 'memory.remembered',
+    taskId: 'r1',
+    kind: 'profile',
+    text: '以后都用 pnpm',
+  })
+  assert.equal(entry.text, '好', '不该覆盖正文')
+  assert.equal(entry.trace.length, 1)
+  assert.match(entry.trace[0].text, /已记住/)
+  assert.match(entry.trace[0].text, /pnpm/)
+})
+
+test('memory.proposed 挂成候选卡，不自动入库', () => {
+  const entry = applyEvent(base, {
+    type: 'memory.proposed',
+    taskId: 'r1',
+    items: [{ text: '用户偏好用 pnpm' }, { text: '回复尽量短' }],
+  })
+  assert.equal(entry.memoryProposal.items.length, 2)
+  assert.equal(entry.memoryProposal.items[0].text, '用户偏好用 pnpm')
+  assert.equal(entry.memoryProposal.items[0].state, undefined, '默认是待确认')
+})

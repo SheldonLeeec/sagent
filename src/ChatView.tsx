@@ -202,6 +202,48 @@ export function SkillProposalCard({ entry, onAccept, onDismiss, disabled }: {
   )
 }
 
+/**
+ * 偏好候选卡：模型觉得「这条像是长期习惯」，等用户点头。
+ *
+ * 为什么逐条确认而不是整卡接受：一次提炼里可能一条准一条不准，
+ * 全收会把噪声也写进记忆，全拒又浪费了准的那条。
+ */
+export function MemoryProposalCard({ entry, onAccept, onDismiss, disabled }: {
+  entry: Entry
+  onAccept: (entryId: string, index: number) => void
+  onDismiss: (entryId: string, index: number) => void
+  disabled?: boolean
+}) {
+  const proposal = entry.memoryProposal
+  if (!proposal || !proposal.items.length) return null
+  return (
+    <section className="proposal" aria-label="建议记住">
+      <header className="proposal-head">
+        <span className="proposal-kind">建议记住</span>
+        <span className="proposal-topic">这几条看起来是长期偏好</span>
+      </header>
+      {proposal.items.map((item, index) => (
+        <div className="mem-candidate" key={`${index}-${item.text}`}>
+          <span>{item.text}</span>
+          {item.state === 'accepted' ? <em className="candidate-done">已记住</em>
+            : item.state === 'dismissed' ? <em className="candidate-done">已忽略</em>
+              : (
+                <div className="proposal-actions">
+                  <button className="proposal-go" disabled={disabled} onClick={() => onAccept(entry.id, index)}>
+                    {item.state === 'failed' ? '再试一次' : '记住'}
+                  </button>
+                  <button disabled={disabled} onClick={() => onDismiss(entry.id, index)}>不用</button>
+                </div>
+              )}
+        </div>
+      ))}
+      {proposal.items.some((item) => item.state === 'failed') && (
+        <p className="proposal-reason">刚才没写进去（服务可能没起）。可以再点一次，或到设置 → 记忆里手动加。</p>
+      )}
+    </section>
+  )
+}
+
 function CopyButton({ text, label }: { text: string; label: string }) {
   const [copied, setCopied] = useState(false)
   useEffect(() => {
@@ -309,7 +351,7 @@ function ApprovalCard({ entry, onApprove }: {
   )
 }
 
-function AssistantEntry({ entry, onRegenerate, onProposal, onDismissProposal, onEditRoles, onUndo, onApprove, onSkillProposal, onDismissSkill, busy }: {
+function AssistantEntry({ entry, onRegenerate, onProposal, onDismissProposal, onEditRoles, onUndo, onApprove, onSkillProposal, onDismissSkill, onMemoryAccept, onMemoryDismiss, busy }: {
   entry: Entry
   onRegenerate: (entryId: string) => void
   onProposal: (entryId: string) => void
@@ -319,6 +361,8 @@ function AssistantEntry({ entry, onRegenerate, onProposal, onDismissProposal, on
   onApprove: (entryId: string, approvalId: string, allow: boolean) => void
   onSkillProposal: (entryId: string) => void
   onDismissSkill: (entryId: string) => void
+  onMemoryAccept: (entryId: string, index: number) => void
+  onMemoryDismiss: (entryId: string, index: number) => void
   busy: boolean
 }) {
   const [open, setOpen] = useState(false)
@@ -368,6 +412,9 @@ function AssistantEntry({ entry, onRegenerate, onProposal, onDismissProposal, on
       )}
       {!entry.running && entry.skillProposal && (
         <SkillProposalCard entry={entry} onAccept={onSkillProposal} onDismiss={onDismissSkill} disabled={busy} />
+      )}
+      {!entry.running && entry.memoryProposal && (
+        <MemoryProposalCard entry={entry} onAccept={onMemoryAccept} onDismiss={onMemoryDismiss} disabled={busy} />
       )}
       {diffOpen && (
         <DiffPanel runId={entry.id} onClose={() => setDiffOpen(false)} onUndo={() => onUndo(entry.id)} />
@@ -448,7 +495,7 @@ function UserEntry({ entry, onEdit, onRewind }: {
   )
 }
 
-export function ChatView({ conversation, roleName, onRegenerate, onEditUser, onRewind, onPickSample, onProposal, onDismissProposal, onEditRoles, onUndo, onPlanMeeting, onApprove, onSkillProposal, onDismissSkill, busy }: {
+export function ChatView({ conversation, roleName, onRegenerate, onEditUser, onRewind, onPickSample, onProposal, onDismissProposal, onEditRoles, onUndo, onPlanMeeting, onApprove, onSkillProposal, onDismissSkill, onMemoryAccept, onMemoryDismiss, busy }: {
   conversation: Conversation
   roleName: string
   onRegenerate: (entryId: string) => void
@@ -463,6 +510,8 @@ export function ChatView({ conversation, roleName, onRegenerate, onEditUser, onR
   onApprove: (entryId: string, approvalId: string, allow: boolean) => void
   onSkillProposal: (entryId: string) => void
   onDismissSkill: (entryId: string) => void
+  onMemoryAccept: (entryId: string, index: number) => void
+  onMemoryDismiss: (entryId: string, index: number) => void
   /** 有 run 在跑：技能卡不能点，点了也发不出去 */
   busy: boolean
 }) {
@@ -526,7 +575,7 @@ export function ChatView({ conversation, roleName, onRegenerate, onEditUser, onR
         <AssistantEntry entry={entry} key={entry.id} onRegenerate={onRegenerate}
           onProposal={onProposal} onDismissProposal={onDismissProposal} onEditRoles={onEditRoles}
           onUndo={onUndo} onApprove={onApprove} onSkillProposal={onSkillProposal} onDismissSkill={onDismissSkill}
-          busy={busy} />
+          onMemoryAccept={onMemoryAccept} onMemoryDismiss={onMemoryDismiss} busy={busy} />
       ))}
       <div ref={end} className="thread-end" />
     </div>

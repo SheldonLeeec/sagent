@@ -364,7 +364,46 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     return
   }
 
+  /* 记忆：读 + 手动新增 + 改 + 删。自动改写仍然不做，手写的是用户自己的话 */
+  if (method === 'POST' && path === '/api/memory') {
+    const body = await readBody(req, 16 * 1024) as { kind?: unknown; text?: unknown; workspaceId?: unknown }
+    const kind = body.kind
+    if (kind !== 'profile' && kind !== 'project' && kind !== 'daily') {
+      fail(res, 400, 'kind 只能是 profile / project / daily')
+      return
+    }
+    const text = typeof body.text === 'string' ? body.text.trim() : ''
+    if (text.length < 2) {
+      fail(res, 400, '内容太短：至少写两个字，否则记下来也读不出意思')
+      return
+    }
+    const entry = await localMemory.append({
+      kind,
+      text,
+      workspaceId: typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
+      source: 'manual',
+    })
+    send(res, 200, { entry } as unknown as Json)
+    return
+  }
+
   const memoryMatch = /^\/api\/memory\/([^/]+)$/.exec(path)
+  if (memoryMatch && method === 'PATCH') {
+    const body = await readBody(req, 16 * 1024) as { text?: unknown }
+    const text = typeof body.text === 'string' ? body.text.trim() : ''
+    if (!text) {
+      fail(res, 400, '内容不能为空')
+      return
+    }
+    const entry = await localMemory.update(decodeURIComponent(memoryMatch[1]), text)
+    if (!entry) {
+      fail(res, 404, '这条记忆不存在')
+      return
+    }
+    send(res, 200, { entry } as unknown as Json)
+    return
+  }
+
   if (memoryMatch && method === 'DELETE') {
     const removed = await localMemory.forget(decodeURIComponent(memoryMatch[1]))
     send(res, removed ? 200 : 404, removed ? { ok: true } : { error: '这条记忆不存在' })

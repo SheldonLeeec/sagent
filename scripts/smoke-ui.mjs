@@ -219,6 +219,11 @@ async function main() {
       const skillsPane = await evaluate('document.body.innerText.includes("同类步骤做过两遍之后")')
       check('技能面板渲染', openedSkills && skillsPane)
 
+      const openedMemory = await clickInSettings('记忆')
+      await sleep(700)
+      const memoryPane = await evaluate('document.body.innerText.includes("记一条") && document.body.innerText.includes("长期偏好")')
+      check('记忆面板可手动新增', openedMemory && memoryPane)
+
       const openedConnectors = await clickByText('连接器')
       await sleep(700)
       const hasPanel = await evaluate('document.body.innerText.includes("MCP 服务器")')

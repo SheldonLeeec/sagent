@@ -41,6 +41,13 @@ export type Entry = {
    * 「要不要留下」，点确认后仍走同一轮对话，由模型去写代码。
    */
   skillProposal?: SkillProposal & { dismissed?: boolean }
+  /**
+   * 提炼出的偏好候选：等用户点「记住」才入库。
+   *
+   * 和 skillProposal 一样是「建议」，区别是这里的后果更轻（一条记忆 vs 一段代码），
+   * 所以逐条确认，不要求整体接受。
+   */
+  memoryProposal?: { items: { text: string; state?: 'accepted' | 'dismissed' | 'failed' }[] }
   running?: boolean
   stopped?: boolean
   failed?: boolean

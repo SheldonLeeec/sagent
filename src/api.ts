@@ -173,6 +173,16 @@ export const api = {
   forgetMemory: (id: string) =>
     request<{ ok: true }>(`/api/memory/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
+  /* 手动记一条：kind=profile 跨工作区，project/daily 要带 workspaceId */
+  addMemory: (input: { kind: MemoryKind; text: string; workspaceId?: string }) =>
+    request<{ entry: MemoryEntryView }>('/api/memory', { method: 'POST', body: JSON.stringify(input) }),
+
+  updateMemory: (id: string, text: string) =>
+    request<{ entry: MemoryEntryView }>(`/api/memory/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ text }),
+    }),
+
   clearMemory: (workspaceId?: string, kind?: MemoryKind) => {
     const query = new URLSearchParams()
     if (workspaceId) query.set('workspaceId', workspaceId)

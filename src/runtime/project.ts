@@ -76,6 +76,18 @@ export function applyEvent(entry: Entry, event: RunEvent): Entry {
     case 'skill.proposed':
       return { ...entry, skillProposal: event.proposal }
 
+    /* 用户说了「记住：…」，已经写进去了。这条要留痕，否则用户不知道记住了什么 */
+    case 'memory.remembered':
+      return withTrace(entry, {
+        id: nextId(),
+        kind: 'note',
+        text: `已记住（${event.kind === 'profile' ? '长期偏好' : '项目事实'}）：${event.text}`,
+      })
+
+    /* 提炼出的候选：逐条确认，不自动入库 */
+    case 'memory.proposed':
+      return { ...entry, memoryProposal: { items: event.items.map((item) => ({ text: item.text })) } }
+
     case 'run.finished': {
       /* 终态只认这一个事件，且只收尾一次 */
       if (!entry.running) return entry

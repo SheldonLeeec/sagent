@@ -232,6 +232,20 @@ export type RunEvent =
    * 界面只提示、不直接建 —— 建了就要长期维护，得用户点头。
    */
   | { type: 'skill.proposed'; taskId: string; proposal: SkillProposal }
+  /**
+   * 用户说了「记住：…」，已经写进长期记忆。
+   *
+   * 要发出来是因为这件事不可见：记忆改了，提示词变了，下一轮模型的行为就不一样。
+   * 不告诉用户，他既不知道记住了什么，也没机会发现记错了。
+   */
+  | { type: 'memory.remembered'; taskId: string; kind: 'profile' | 'project'; text: string }
+  /**
+   * 提炼出的偏好候选，等用户点「记住」。
+   *
+   * 与 remembered 成对：一个已经写入，一个还没。候选不该自动入库 ——
+   * 模型总结出来的「偏好」很容易是一次性的要求，写进去就洗不掉了。
+   */
+  | { type: 'memory.proposed'; taskId: string; items: { text: string }[] }
   | {
     type: 'task.returned'
     taskId: string

@@ -1,7 +1,8 @@
 import { ModelError, openAICompatClient } from './model.ts'
 import { mkdir } from 'node:fs/promises'
-import { localMemory } from './memory.ts'
+import { localMemory, extractRemember } from './memory.ts'
 import type { MemoryPort } from './memory.ts'
+import { proposeMemoryCandidates } from './memoryCandidates.ts'
 import type { ChatMessage, ModelClient, ToolCall } from './model.ts'
 import type { RunRegistry } from './runs.ts'
 import type { RunRequest } from '../shared/protocol.ts'
@@ -73,6 +74,15 @@ const STEER_AT = 8
 
 const STUCK_THRESHOLD = 3
 
+/**
+ * 偏好候选的冷却：同一个会话十分钟内只问一次。
+ *
+ * 不设冷却的话，第二条消息之后的每一轮都会多一次小调用 ——
+ * 钱不多，但用户看不到它花在哪，这种「隐形开销」最该克制。
+ */
+const CANDIDATE_COOLDOWN = 10 * 60 * 1000
+const candidateAskedAt = new Map<string, number>()
+
 export function describeCall(name: string, args: Record<string, unknown>): string {
   const pick = (key: string) => (typeof args[key] === 'string' ? String(args[key]) : '')
   switch (name) {
@@ -104,8 +114,25 @@ export function parseArgs(raw: string): Record<string, unknown> {
   }
 }
 
-/** 稳定的调用签名：同工具 + 同参数视为一次重复 */
-const signatureOf = (name: string, args: Record<string, unknown>) => {
+/**
+ * 等一个任务，但最多等 ms。
+ *
+ * 为什么不用 Promise.race：race 里那个 setTimeout 不会清，测试进程会被拖住不退出。
+ */
+function withTimeout<T>(task: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(fallback), ms)
+    task.then((value) => {
+      clearTimeout(timer)
+      resolve(value)
+    }).catch(() => {
+      clearTimeout(timer)
+      resolve(fallback)
+    })
+  })
+}
+
+/** 稳定的调用签名：同工具 + 同参数视为一次重复 */const signatureOf = (name: string, args: Record<string, unknown>) => {
   const keys = Object.keys(args).sort()
   return `${name}|${keys.map((key) => `${key}=${JSON.stringify(args[key])}`).join('&')}`
 }
@@ -139,6 +166,9 @@ export async function executeRun(
   client: ModelClient = openAICompatClient,
   /* 注入点：记忆端口。测试给内存实现，生产落 .data/memory */
   memory: MemoryPort = localMemory,
+  /* 注入点：偏好候选提炼单独一个客户端。测试里主循环用脚本化假模型，
+     两条流共用同一个实例会互相偷步数，所以必须能分开 */
+  options: { candidateClient?: ModelClient } = {},
 ): Promise<void> {
   const run = registry.get(runId)
   if (!run) return
@@ -195,6 +225,75 @@ export async function executeRun(
     depth: 0,
     title: request.goal.slice(0, 40) || '对话',
   })
+
+  /**
+   * B1：用户说「记住：…」就当场写进画像，不等模型。
+   *
+   * 为什么不交给模型决定：这是用户明确下的指令，漏掉一次他就会觉得「说了也没用」。
+   * 写在这一步还有一个好处：下面 digest 立刻读得到，同一轮就生效，不用等下一轮。
+   */
+  const explicitMemory = extractRemember(request.goal)
+  if (explicitMemory) {
+    const known = await memory.list('profile').catch(() => [])
+    const dup = known.some((entry) => entry.text === explicitMemory)
+    /* 同一句话重复说不用再存一条：记忆里堆重复项，注入预算就白花了 */
+    const saved = dup || await memory.append({
+      kind: 'profile',
+      text: explicitMemory,
+      workspaceId: request.workspaceId,
+      source: request.runId,
+    }).then(() => true).catch(() => false)
+
+    /* 写失败就说写失败：这里发一句「已记住」而实际没写，比不记更糟 */
+    if (saved) {
+      registry.emit(runId, { type: 'memory.remembered', taskId: runId, kind: 'profile', text: explicitMemory })
+    } else {
+      registry.emit(runId, {
+        type: 'task.note',
+        taskId: runId,
+        text: `没能写进长期记忆（存储不可写）：${explicitMemory}`,
+      })
+    }
+  }
+
+  /**
+   * B2：顺手提炼偏好候选。
+   *
+   * 与主回答并发：候选不该让用户多等。结果在收尾前统一发（见 flushMemoryCandidates）——
+   * 事件必须早于终态，终态之后注册表就不再收了。
+   */
+  const userTurns = request.history.filter((turn) => turn.role === 'user').length
+  const sinceLast = Date.now() - (candidateAskedAt.get(request.conversationId) ?? 0)
+  let candidateTask: Promise<string[]> | null = null
+  if (!explicitMemory && userTurns >= 2 && sinceLast > CANDIDATE_COOLDOWN) {
+    candidateAskedAt.set(request.conversationId, Date.now())
+    if (candidateAskedAt.size > 500) candidateAskedAt.clear()
+    candidateTask = proposeMemoryCandidates({
+      turns: request.history,
+      client: options.candidateClient ?? client,
+      provider,
+      apiKey,
+      model: request.model,
+      signal,
+    }).catch(() => [])
+  }
+
+  /**
+   * 收尾前把候选发出去。
+   *
+   * 最多等 2.5 秒：正常情况它早就回来了（主回答要跑好几秒），
+   * 只有「答得比提炼还快」时才真的等 —— 那时候多等一会儿也比丢掉这条候选强。
+   */
+  const flushMemoryCandidates = async () => {
+    if (!candidateTask) return
+    const items = await withTimeout(candidateTask, 2500, [])
+    if (!items.length) return
+    const known = new Set((await memory.list('profile').catch(() => [])).map((entry) => entry.text))
+    const fresh = items.filter((item) => !known.has(item))
+    if (fresh.length) {
+      registry.emit(runId, { type: 'memory.proposed', taskId: runId, items: fresh.map((text) => ({ text })) })
+    }
+  }
 
   /* 记忆：常驻一小段「我们之前做过什么」。预算按字符算，约 1200 tokens */
   const remembered = await memory.digest(request.workspaceId, 3000).catch(() => '')
@@ -456,6 +555,8 @@ export async function executeRun(
           registry.emit(runId, { type: 'text.replace', taskId: runId, text: safe.text, dropped: safe.dropped.length })
         }
 
+        /* 终态之前把偏好候选发掉：之后注册表就不收事件了 */
+        await flushMemoryCandidates()
         registry.finish(runId, {
           type: 'success',
           result: {
@@ -479,6 +580,7 @@ export async function executeRun(
          直接用现有文字结束，绝不再续命 —— 否则会在这里转不出去 */
       if (closing) {
         const finalText = text.trim() || '工具调用次数已达上限，这一步没能完成。建议缩小范围，或换一种方式（找图直接用 fetch_images）再试。'
+        await flushMemoryCandidates()
         registry.finish(runId, {
           type: 'success',
           result: {
@@ -629,6 +731,7 @@ export async function executeRun(
     })
     void rememberWork(memory, request, writes, '', 'step-limit')
     if (closing) {
+      await flushMemoryCandidates()
       registry.finish(runId, {
         type: 'success',
         result: {

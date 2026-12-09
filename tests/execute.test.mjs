@@ -48,7 +48,7 @@ function quietMemory(seed = '') {
 const call = (name, args, id = 'c1') => ({ type: 'tool_call', index: 0, id, name, argsDelta: JSON.stringify(args) })
 
 async function run(workspaceDir, client, overrides = {}) {
-  const { memory = quietMemory(), ...rest } = overrides
+  const { memory = quietMemory(), options, ...rest } = overrides
   const registry = createRunRegistry()
   const events = []
   registry.create('r1')
@@ -70,7 +70,7 @@ async function run(workspaceDir, client, overrides = {}) {
     ...rest,
   }
 
-  await executeRun(registry, 'r1', request, provider, 'sk-test', client, memory)
+  await executeRun(registry, 'r1', request, provider, 'sk-test', client, memory, options)
   return { snapshot: registry.snapshot('r1'), events, memory }
 }
 
@@ -348,6 +348,114 @@ test('贴了图但解析不出来：明确告诉模型「图确实在」，并�
     assert.match(seen, /不要说你没收到图片/)
     assert.match(seen, /look_at_image/)
     assert.match(seen, /deadbeefdeadbeef/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+/* ---------- B1 / B2：记忆写入与候选 ---------- */
+
+/** 带存储的记忆端口：B1 的去重要读回已写入的画像 */
+function storeMemory() {
+  const entries = []
+  return {
+    entries,
+    async digest() { return '' },
+    async append(entry) {
+      const saved = { id: `m-${entries.length}`, at: Date.now(), ...entry }
+      entries.push(saved)
+      return saved
+    },
+    async list(kind) { return kind ? entries.filter((entry) => entry.kind === kind) : entries },
+    async update() { return null },
+    async forget() { return true },
+    async clear() { return 0 },
+  }
+}
+
+test('「记住：…」当场写进 profile，同一轮就发事件，重复说不重复存', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const memory = storeMemory()
+    const client = scripted([[{ type: 'text', text: '好' }, { type: 'done', reason: 'stop' }]])
+
+    const first = await run(root, client, { memory, goal: '记住：以后都用 pnpm，不要用 npm' })
+    const saved = memory.entries.filter((entry) => entry.kind === 'profile')
+    assert.equal(saved.length, 1)
+    assert.equal(saved[0].text, '以后都用 pnpm，不要用 npm')
+    const event = first.events.find((item) => item.type === 'memory.remembered')
+    assert.ok(event, '要发一条「已记住」，否则用户不知道写进去了')
+    assert.equal(event.kind, 'profile')
+
+    /* 再说一遍同样的：不该多一条 */
+    await run(root, client, { memory, goal: '记住：以后都用 pnpm，不要用 npm' })
+    assert.equal(memory.entries.filter((entry) => entry.kind === 'profile').length, 1)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('没有「记住」就不写记忆：普通对话不该污染画像', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const memory = storeMemory()
+    const client = scripted([[{ type: 'text', text: '好' }, { type: 'done', reason: 'stop' }]])
+    await run(root, client, { memory, goal: '看看这个目录', history: [] })
+    assert.equal(memory.entries.length, 0)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('偏好候选：有历史时提炼出来，作为事件发在终态之前', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const memory = storeMemory()
+    const main = scripted([[{ type: 'text', text: '好' }, { type: 'done', reason: 'stop' }]])
+    const candidate = scripted([[{ type: 'text', text: '{"items":["用户偏好用 pnpm"]}' }, { type: 'done', reason: 'stop' }]])
+
+    const { events } = await run(root, main, {
+      memory,
+      conversationId: 'conv-candidate',
+      goal: '继续改这个页面',
+      history: [
+        { role: 'user', text: '以后都用 pnpm' },
+        { role: 'assistant', text: '好，记下了' },
+        { role: 'user', text: '再改一下标题' },
+      ],
+      options: { candidateClient: candidate },
+    })
+
+    const proposed = events.find((event) => event.type === 'memory.proposed')
+    assert.ok(proposed, '应该发出候选')
+    assert.deepEqual(proposed.items.map((item) => item.text), ['用户偏好用 pnpm'])
+    /* 事件顺序：候选必须在 run.finished 之前，否则界面收不到 */
+    const types = events.map((event) => event.type)
+    assert.ok(types.indexOf('memory.proposed') < types.indexOf('run.finished'))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('偏好候选：已经有同样的画像就不再提', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const memory = storeMemory()
+    await memory.append({ kind: 'profile', text: '用户偏好用 pnpm' })
+    const main = scripted([[{ type: 'text', text: '好' }, { type: 'done', reason: 'stop' }]])
+    const candidate = scripted([[{ type: 'text', text: '{"items":["用户偏好用 pnpm"]}' }, { type: 'done', reason: 'stop' }]])
+
+    const { events } = await run(root, main, {
+      memory,
+      conversationId: 'conv-dup',
+      goal: '继续',
+      history: [
+        { role: 'user', text: 'a' },
+        { role: 'assistant', text: 'b' },
+      ],
+      options: { candidateClient: candidate },
+    })
+    assert.equal(events.some((event) => event.type === 'memory.proposed'), false)
   } finally {
     await rm(root, { recursive: true, force: true })
   }

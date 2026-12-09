@@ -549,6 +549,10 @@ function MemoryPane({ workspace }: { workspace: Workspace }) {
   const [entries, setEntries] = useState<MemoryEntryView[]>([])
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
+  const [draft, setDraft] = useState('')
+  const [draftKind, setDraftKind] = useState<MemoryKind>('profile')
+  const [editingId, setEditingId] = useState('')
+  const [editText, setEditText] = useState('')
 
   const load = async () => {
     setBusy(true)
@@ -564,6 +568,43 @@ function MemoryPane({ workspace }: { workspace: Workspace }) {
   }
 
   useEffect(() => { void load() }, [workspace.id])
+
+  const add = async () => {
+    const text = draft.trim()
+    if (text.length < 2) return
+    setBusy(true)
+    try {
+      /* profile 跨工作区，不带 workspaceId；project/daily 必须带，否则下次注入看不到 */
+      const { entry } = await api.addMemory({
+        kind: draftKind,
+        text,
+        workspaceId: draftKind === 'profile' ? undefined : workspace.id,
+      })
+      setEntries((current) => [...current, entry])
+      setDraft('')
+      setNotice('已记下。下一轮对话开始就会带上它。')
+    } catch (cause) {
+      setNotice(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const saveEdit = async (id: string) => {
+    const text = editText.trim()
+    if (!text) return
+    setBusy(true)
+    try {
+      const { entry } = await api.updateMemory(id, text)
+      setEntries((current) => current.map((item) => item.id === id ? entry : item))
+      setEditingId('')
+      setNotice('改好了。')
+    } catch (cause) {
+      setNotice(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const forget = async (id: string) => {
     setBusy(true)
@@ -602,6 +643,27 @@ function MemoryPane({ workspace }: { workspace: Workspace }) {
 
       {notice && <p className="api-notice">{notice}</p>}
 
+      {/* 手动记一条：模型提炼的候选要用户点一下，这里是自己写 —— 两条路都通到同一份存储 */}
+      <div className="mem-add">
+        <div className="mem-add-head">
+          <select value={draftKind} onChange={(event) => setDraftKind(event.target.value as MemoryKind)}>
+            <option value="profile">长期偏好（跨工作区）</option>
+            <option value="project">项目事实（本工作区）</option>
+            <option value="daily">日志（按天）</option>
+          </select>
+          <span className="mem-hint">{MEMORY_HINT[draftKind]}</span>
+        </div>
+        <textarea
+          value={draft}
+          rows={2}
+          placeholder="例如：以后都用 pnpm，不要用 npm"
+          onChange={(event) => setDraft(event.target.value)}
+        />
+        <button className="api-add" disabled={busy || draft.trim().length < 2} onClick={() => void add()}>
+          <Plus size={14} />记一条
+        </button>
+      </div>
+
       <div className="api-list">
         {groups.map((kind) => {
           const items = entries.filter((entry) => entry.kind === kind)
@@ -617,13 +679,28 @@ function MemoryPane({ workspace }: { workspace: Workspace }) {
               {items.length === 0 && <p className="mem-empty">还没有记录。</p>}
               {items.map((entry) => (
                 <div className="mem-row" key={entry.id}>
-                  <div className="mem-text">{entry.text}</div>
-                  <div className="mem-meta">
-                    <span>{new Date(entry.at).toLocaleString('zh-CN', { hour12: false })}</span>
-                    {entry.source && <code>{entry.source}</code>}
-                    <button className="icon-btn" title="删掉这条" disabled={busy}
-                      onClick={() => void forget(entry.id)}><Trash size={12} /></button>
-                  </div>
+                  {editingId === entry.id ? (
+                    <>
+                      <textarea value={editText} rows={2} onChange={(event) => setEditText(event.target.value)} />
+                      <div className="mem-meta">
+                        <button className="icon-btn" title="保存" disabled={busy || !editText.trim()}
+                          onClick={() => void saveEdit(entry.id)}><Check size={12} /></button>
+                        <button className="icon-btn" title="取消" onClick={() => setEditingId('')}>×</button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="mem-text">{entry.text}</div>
+                      <div className="mem-meta">
+                        <span>{new Date(entry.at).toLocaleString('zh-CN', { hour12: false })}</span>
+                        {entry.source && <code>{entry.source}</code>}
+                        <button className="icon-btn" title="改这一条" disabled={busy}
+                          onClick={() => { setEditingId(entry.id); setEditText(entry.text) }}><Pencil size={12} /></button>
+                        <button className="icon-btn" title="删掉这条" disabled={busy}
+                          onClick={() => void forget(entry.id)}><Trash size={12} /></button>
+                      </div>
+                    </>
+                  )}
                 </div>
               ))}
             </div>

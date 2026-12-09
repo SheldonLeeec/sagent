@@ -256,6 +256,36 @@ test('技能接口：非法名字 400，合法删除后列表里消失', async (
   assert.equal(after.body.skills.some((item) => item.name === 'api-demo'), false)
 })
 
+test('记忆接口：手动新增与修改，空/非法内容要挡', async () => {
+  const added = await json('/api/memory', {
+    method: 'POST',
+    body: JSON.stringify({ kind: 'profile', text: '以后都用 pnpm' }),
+  })
+  assert.equal(added.status, 200)
+  assert.equal(added.body.entry.text, '以后都用 pnpm')
+  assert.equal(added.body.entry.source, 'manual')
+
+  const badKind = await json('/api/memory', { method: 'POST', body: JSON.stringify({ kind: 'nope', text: '随便写点' }) })
+  assert.equal(badKind.status, 400)
+
+  const tooShort = await json('/api/memory', { method: 'POST', body: JSON.stringify({ kind: 'profile', text: 'x' }) })
+  assert.equal(tooShort.status, 400)
+
+  const id = added.body.entry.id
+  const patched = await json(`/api/memory/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ text: '以后都用 pnpm，测试环境除外' }),
+  })
+  assert.equal(patched.status, 200)
+  assert.match(patched.body.entry.text, /测试环境除外/)
+
+  const listed = await json('/api/memory?kind=profile')
+  assert.ok(listed.body.entries.some((entry) => entry.id === id && /测试环境除外/.test(entry.text)))
+
+  const missing = await json('/api/memory/m-nope', { method: 'PATCH', body: JSON.stringify({ text: '改不到' }) })
+  assert.equal(missing.status, 404)
+})
+
 test('收尾：关服务并清临时目录', async () => {
   /* fetch 会保持 keep-alive 连接，不主动断开的话进程不会退出 */
   app.closeAllConnections?.()
