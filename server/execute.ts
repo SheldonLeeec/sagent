@@ -272,6 +272,8 @@ export async function executeRun(
   /* 到达上限后不再「判失败」，而是关掉工具、逼它收口给结论 */
   let closing = false
   let stepLimit = maxSteps
+  /* 第 10 次还换不出结果，就把它从工具表里摘掉：光靠提示它不会换 */
+  const banned = new Set<string>()
   let spentTokens = 0
   let spentChars = 0
 
@@ -314,7 +316,7 @@ export async function executeRun(
         apiKey,
         model: request.model,
         messages,
-        tools: closing ? undefined : toolSchemas(),
+        tools: closing ? undefined : toolSchemas().filter((tool) => !banned.has(tool.name)),
         signal,
       })) {
         if (chunk.type === 'text') {
@@ -423,9 +425,10 @@ export async function executeRun(
         }
         /* 第 10 次：不再只是「提示」，直接禁止再用它 —— 提示语它已经看过了，没用 */
         if (used === 10) {
+          banned.add(call.name)
           messages.push({
             role: 'user',
-            content: `你已经用 ${call.name} 试了 10 次，都没解决问题。从现在起禁止再用它：改用别的工具（找图用 fetch_images），或者直接告诉用户卡在哪、下一步怎么办。不要换个参数再试一次。`,
+            content: `${call.name} 已经从工具列表里移除（你试了 10 次都没解决问题）。改用别的工具（找图用 fetch_images），或者直接告诉用户卡在哪、下一步怎么办。不要再申请用它。`,
           })
         }
 

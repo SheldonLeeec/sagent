@@ -275,8 +275,11 @@ test('同一个工具换着参数刷 16 次：不再判失败，而是关掉工�
   try {
     let step = 0
     let closingSawTools = true
+    let bannedOnce = false
     const client = {
       async *stream(request) {
+        /* 第 10 次之后，这个工具应该从列表里消失：不是劝，是让它调不到 */
+        if (request.tools && !request.tools.some((tool) => tool.name === 'list_dir')) bannedOnce = true
         /* 收口那一轮必须不带工具 —— 这是「换方法」而不是「再试一次」的关键 */
         if (!request.tools) {
           closingSawTools = Boolean(request.tools)
@@ -294,6 +297,7 @@ test('同一个工具换着参数刷 16 次：不再判失败，而是关掉工�
     const { snapshot, events } = await run(root, client)
     assert.equal(snapshot.status, 'done', '不能只给用户一句失败')
     assert.equal(closingSawTools, false, '收口轮不能再给工具')
+    assert.equal(bannedOnce, true, '第 10 次后应把工具从列表里移除')
     assert.match(snapshot.outcome.result.summary, /fetch_images/)
     assert.ok(events.some((event) => event.type === 'task.note' && /改为收口/.test(event.text)))
   } finally {
