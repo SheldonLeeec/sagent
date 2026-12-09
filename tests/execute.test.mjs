@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createRunRegistry } from '../server/runs.ts'
@@ -881,7 +881,7 @@ test('说做了却没做：没动过文件却说「已删除」，要被打回�
     assert.ok(client.batches.length >= 2, '应该被打回一次')
     assert.match(
       client.batches[1].map((message) => message.content ?? '').join('\n'),
-      /没有改动任何文件/,
+      /一次工具都没调/,
     )
     assert.ok(events.some((event) => event.type === 'run.finished'))
   } finally {
@@ -932,4 +932,50 @@ test('配对闸：序列本来就完整时一个字都不改', async () => {
   ]
   assert.equal(ensureToolPairing(messages), 0)
   assert.equal(messages.length, 3)
+})
+
+test('说「目录已建」但路径不存在：打回，别让编造滚下去', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const missing = join(root, '不存在的目录', 'apod_2026_03')
+    const client = recorder([
+      [{ type: 'text', text: `目录已建 ${missing}。先试 03-01。` }, { type: 'done', reason: 'stop' }],
+    ])
+    await run(root, client, { goal: '建目录然后下载' })
+
+    assert.ok(client.batches.length >= 2, '应该被打回')
+    const second = client.batches[1].map((message) => message.content ?? '').join('\n')
+    assert.match(second, /这个路径现在不存在/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('说「已建」但目录真在：不误伤', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const real = join(root, 'apod_2026_03')
+    await mkdir(real, { recursive: true })
+    const client = recorder([
+      [{ type: 'text', text: `目录已建 ${real}，接下来下载。` }, { type: 'done', reason: 'stop' }],
+    ])
+    await run(root, client, { goal: '建目录然后下载' })
+    const joined = client.batches.flat().map((message) => message.content ?? '').join('\n')
+    assert.equal(/这个路径现在不存在/.test(joined), false)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('这一轮一次工具都没调却说「已删除」：打回', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const client = recorder([
+      [{ type: 'text', text: '已删除 60 个文件，下载完成。' }, { type: 'done', reason: 'stop' }],
+    ])
+    await run(root, client, { goal: '清理目录' })
+    assert.match(client.batches[1].map((message) => message.content ?? '').join('\n'), /一次工具都没调/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })

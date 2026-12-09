@@ -1,5 +1,5 @@
 import { ModelError, openAICompatClient } from './model.ts'
-import { mkdir } from 'node:fs/promises'
+import { mkdir, stat } from 'node:fs/promises'
 import { localMemory, extractRemember } from './memory.ts'
 import type { MemoryPort } from './memory.ts'
 import { rememberFact } from './memoryPolicy.ts'
@@ -132,13 +132,40 @@ const reviewHint = (issues: string[]) => [
 /**
  * 「说做了」的说法。
  *
- * 只认「已 + 动作」和「X 完成」这两种明确句式：模型编执行记录时就是这么写的
- * （「已删除」「下载完成」）。不认「已完成」这种泛指，否则一句「已完成分析」也会被拦。
+ * 只认「已 + 动作」和「X 完成」这两种明确句式：模型编执行记录时就是这么写的。
+ * 不认「已完成」这种泛指，否则一句「已完成分析」也会被拦。
  */
-const ACTION_CLAIM = /已(删除|清空|下载|重下|写入|修改|修复|保存|生成|创建|移动|重命名|覆盖|上传)|(删除|下载|清空|重下|写入|修改|修复)完成/
+const ACTION_CLAIM = /已(建|创建|新建|删除|清空|下载|重下|写入|修改|修复|保存|生成|移动|重命名|覆盖|上传|提交)|(删除|下载|清空|重下|写入|修改|修复|创建)完成/
 
-const claimHint = [
-  '（你这一轮没有改动任何文件，但回答里写了「已删除 / 已下载」这类动作。',
+/** 文本里出现的绝对路径：用来核对「说建好了，目录到底在不在」 */
+const PATH_IN_TEXT = /[A-Za-z]:\\[^\s，。；、）)"'「」]+/g
+
+/**
+ * 文本里的动作声明有没有证据。
+ *
+ * 两层：
+ * 1. 说了具体路径 → 直接看磁盘在不在。这条模型编不了，是硬证据。
+ * 2. 没提路径但这一轮一次工具都没调 → 不可能改动任何东西。
+ *
+ * 只认「这一轮」：跨轮的旧事实不该被拿来当证据，也不该被误伤。
+ */
+async function unsupportedClaim(text: string, stepToolCalls: number): Promise<string | null> {
+  if (!ACTION_CLAIM.test(text)) return null
+
+  const paths = [...new Set(text.match(PATH_IN_TEXT) ?? [])].slice(0, 5)
+  for (const path of paths) {
+    const clean = path.replace(/[\\/]+$/, '')
+    if (!clean.includes('\\')) continue
+    const exists = await stat(clean).then(() => true).catch(() => false)
+    if (!exists) return `你写了「${clean}」，但这个路径现在不存在`
+  }
+
+  if (stepToolCalls === 0) return '这一轮一次工具都没调，不可能改动任何文件或目录'
+  return null
+}
+
+const claimHint = (why: string) => [
+  `（${why}。但回答里写了已完成的动作。）`,
   '要么现在真的执行，把工具输出拿出来；要么改成「我还没做，需要你确认」。',
   '不要描述没有发生的事 —— 用户按你说的去目录里看，会发现东西根本没动。）',
 ].join('')
@@ -590,6 +617,8 @@ export async function executeRun(
 
   /* 同一轮里各工具调了几次：参数不同也算「同一个策略在重复」 */
   let toolCalls = 0
+  /* 当前这一步调了几次：跨步累计的 toolCalls 不能用来判断「这一步有没有干活」 */
+  let stepToolCalls = 0
   const perTool = new Map<string, number>()
   /* E3：改与验的先后关系。用序号比时间戳省事，也不受时钟精度影响 */
   let toolSeq = 0
@@ -655,6 +684,8 @@ export async function executeRun(
 
   try {
     for (let step = 0; step < stepLimit; step++) {
+      /* 这一步调了几次工具：判断「说做了」有没有证据，只看这一步 */
+      stepToolCalls = 0
       if (overBudget()) {
         registry.fail(runId, 'timeout', `${budgetReason()}，已中止`)
         return
@@ -772,19 +803,22 @@ export async function executeRun(
         }
 
         /**
-         * 说做了却没做：这一轮没有改动任何文件，回答里却有「已删除 / 下载完成」。
+         * 说做了却没做：这一轮没有改动任何文件，回答里却有「已建 / 已删除 / 下载完成」。
          *
          * 为什么要拦：模型在「要交一份报告」的压力下，会把「应该发生的结果」写成
          * 「已经发生」，而且写得比真的做完还详细。它自己看不出问题 ——
          * 同一个上下文里，它的「记忆」就是它自己编的那套。
-         * 这里不花一次调用，只做一件事：拿工具记录对一下，对不上就让它重说。
+         * 有具体路径的，直接查磁盘；没路径的，看这一轮有没有调过工具。
          */
-        if (!closing && !claimChecked && writes.length === 0 && ACTION_CLAIM.test(text)) {
-          claimChecked = true
-          stepLimit = Math.max(stepLimit, step + 1)
-          messages.push({ role: 'assistant', content: text })
-          messages.push({ role: 'user', content: claimHint })
-          continue
+        if (!closing && !claimChecked) {
+          const why = await unsupportedClaim(text, stepToolCalls).catch(() => null)
+          if (why) {
+            claimChecked = true
+            stepLimit = Math.max(stepLimit, step + 1)
+            messages.push({ role: 'assistant', content: text })
+            messages.push({ role: 'user', content: claimHint(why) })
+            continue
+          }
         }
 
         /* 正文里可能引用了磁盘上不存在的图片（模型没调工具时照着编）。
@@ -982,6 +1016,7 @@ export async function executeRun(
         })
 
         toolSeq += 1
+        stepToolCalls += 1
         actions.push(describeCall(call.name, args))
         /* 跑命令也算验：它至少产出了可观察的结果（exit 码、测试输出） */
         if (result.ok && (call.name === 'read_file' || call.name === 'run_command')) lastVerifySeq = toolSeq

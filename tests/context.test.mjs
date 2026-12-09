@@ -151,3 +151,10 @@ test('改过文件要验，验不了要写「未验证」', () => {
   assert.match(prompt, /改过文件就要验/)
   assert.match(prompt, /未验证/)
 })
+
+test('提示词最前面就有「别编执行记录」这条', () => {
+  const prompt = depthPrompt()
+  const head = prompt.slice(0, prompt.indexOf('规则：'))
+  assert.match(head, /先看这一轮的工具结果/)
+  assert.match(head, /编一条执行记录/)
+})
