@@ -275,11 +275,8 @@ test('同一个工具换着参数刷很多次：不再判失败，而是关掉�
   try {
     let step = 0
     let closingSawTools = true
-    let bannedOnce = false
     const client = {
       async *stream(request) {
-        /* 第 10 次之后，这个工具应该从列表里消失：不是劝，是让它调不到 */
-        if (request.tools && !request.tools.some((tool) => tool.name === 'list_dir')) bannedOnce = true
         /* 收口那一轮必须不带工具 —— 这是「换方法」而不是「再试一次」的关键 */
         if (!request.tools) {
           closingSawTools = Boolean(request.tools)
@@ -295,10 +292,9 @@ test('同一个工具换着参数刷很多次：不再判失败，而是关掉�
     }
 
     /* 阈值调小跑得快：默认是 40 次收口、25 次禁用，这里验的是「收口」这套动作本身 */
-    const { snapshot, events } = await run(root, client, { options: { limits: { sameTool: 16, ban: 10 } } })
+    const { snapshot, events } = await run(root, client, { options: { limits: { sameTool: 16 } } })
     assert.equal(snapshot.status, 'done', '不能只给用户一句失败')
     assert.equal(closingSawTools, false, '收口轮不能再给工具')
-    assert.equal(bannedOnce, true, '第 10 次后应把工具从列表里移除')
     assert.match(snapshot.outcome.result.summary, /fetch_images/)
     assert.ok(events.some((event) => event.type === 'task.note' && /改为收口/.test(event.text)))
   } finally {
@@ -817,33 +813,6 @@ test('没给 id 的 tool_call：补一个稳定 id，别让 tool 消息配不上
     for (const batch of client.batches) assert.equal(brokenPairing(batch), '')
     const assistant = client.batches[1].find((message) => message.toolCalls?.length)
     assert.ok(assistant.toolCalls[0].id, '空 id 会被 API 拒')
-  } finally {
-    await rm(root, { recursive: true, force: true })
-  }
-})
-
-test('第 10 次禁用工具：提示排在 tool 回执之后，不再破坏配对', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
-  try {
-    /* 参数每次都不一样：否则第 3 次就触发「同参数打转」的收口，根本走不到第 10 次 */
-    const tenCalls = Array.from({ length: 10 }, (_, index) => [
-      call('list_dir', { path: `./${index}` }, 'c1'),
-      { type: 'done', reason: 'tool_calls' },
-    ])
-    const client = recorder([...tenCalls, [{ type: 'text', text: '列不出来' }, { type: 'done', reason: 'stop' }]])
-
-    await run(root, client, { goal: '看看目录', options: { limits: { ban: 10 } } })
-
-    for (const [index, batch] of client.batches.entries()) {
-      assert.equal(brokenPairing(batch), '', `第 ${index + 1} 次请求的消息序列坏了`)
-    }
-    /* 第 10 次调用之后才说「已移除」，而且必须排在 tool 消息之后 */
-    const last = client.batches[client.batches.length - 1]
-    const banIndex = last.findIndex((message) => message.role === 'user' && /已经从工具列表里移除/.test(message.content ?? ''))
-    assert.ok(banIndex > 0, '应该发出「已移除」的提示')
-    /* 只要排在所有 tool 回执之后就行：前面可能还夹着一条技能提议 */
-    const lastTool = last.map((message) => message.role).lastIndexOf('tool')
-    assert.ok(banIndex > lastTool, '提示必须排在 tool 回执之后')
   } finally {
     await rm(root, { recursive: true, force: true })
   }

@@ -15,7 +15,7 @@ import { modelForDepth } from './config.ts'
 import { toolRegistry, schemaOf } from './tools/index.ts'
 import type { Tool, ToolContext } from './tools/index.ts'
 import { createSkillLibrary } from './skills/index.ts'
-import { detectBannedTrigger, detectIntentTrigger, detectRepeatTrigger } from './skills/trigger.ts'
+import { detectIntentTrigger, detectRepeatTrigger } from './skills/trigger.ts'
 import type { SkillProposal } from '../shared/contracts.ts'
 import { buildSystemPrompt, buildWorkspaceMap, trimHistory } from './context.ts'
 import { appendDeliveredImages, dropMissingImageRefs } from './images.ts'
@@ -38,11 +38,11 @@ import { describeImage } from './imageVerify.ts'
 /**
  * 一轮最多多少步。
  *
- * 24 步听起来不少，但一次「写脚本 + 跑脚本」就吃掉 2 步 —— 实际只够十次左右的尝试。
- * 真实任务（探页面结构、改正则、批量下载）往往要二十多次，24 会在快跑通时被掐断。
- * 32 是折中：够用，又不至于让跑偏的轮次烧太多。
+ * 这个数不是「预算」，是**防死循环的兜底**。真正该拦的是「同参数三次」「连续五次失败」
+ * 那种原地打转，而不是「做了很多步」——后者往往是任务本身就需要。
+ * 所以给到 400：正常任务永远碰不到，碰到了基本就是失控。
  */
-const DEFAULT_MAX_STEPS = 32
+const DEFAULT_MAX_STEPS = 400
 
 /* 只有这几样会真的改变磁盘，才值得记进「今天做了什么」。
    create_skill 也算：造出一个技能是这一轮最有价值的产出，比改了哪个文件更该留下。 */
@@ -70,7 +70,8 @@ async function rememberWork(
     text: `${goal} → 改了 ${files}${tail}${outcome === 'step-limit' ? '（撞到步数上限）' : ''}`,
   }).catch(() => {})
 }
-const DEFAULT_WALL_CLOCK = 6 * 60 * 1000
+/* 墙钟兜底：一小时。批量下载、装依赖这类任务本来就要跑一阵，6 分钟太短 */
+const DEFAULT_WALL_CLOCK = 60 * 60 * 1000
 /**
  * 单轮 run 的 token 预算。
  *
@@ -82,11 +83,11 @@ const DEFAULT_WALL_CLOCK = 6 * 60 * 1000
 /**
  * 同一个工具最多调多少次。
  *
- * 16 太紧了：写脚本→跑→看报错→改→再跑，这种调试本来就是十几次 run_command。
- * 真正防死循环的是「同参数三次」那条（STUCK_THRESHOLD），这里是粗兜底，放宽到 40。
+ * 这个数也是兜底，不是预算：写脚本→跑→看报错→改→再跑，几十次都正常。
+ * 真正防死循环的是「同参数三次」（STUCK_THRESHOLD），这里放到 200。
  */
-const MAX_SAME_TOOL = 40
-const MAX_TOOL_CALLS = 100
+const MAX_SAME_TOOL = 200
+const MAX_TOOL_CALLS = 1000
 const STEER_AT = 8
 
 const STUCK_THRESHOLD = 3
@@ -396,7 +397,7 @@ export async function executeRun(
     reviewClient?: ModelClient
     review?: boolean
     /** 测试用：把阈值调小，否则要跑几十轮才能覆盖收口分支 */
-    limits?: { sameTool?: number; total?: number; ban?: number }
+    limits?: { sameTool?: number; total?: number }
   } = {},
 ): Promise<void> {
   const run = registry.get(runId)
@@ -679,7 +680,6 @@ export async function executeRun(
   const depth = options.depth !== false && mode === 'deep'
   const maxSameTool = options.limits?.sameTool ?? MAX_SAME_TOOL
   const maxToolCalls = options.limits?.total ?? MAX_TOOL_CALLS
-  const banAt = options.limits?.ban ?? 25
   /* G2：深度模式默认换推理模型（provider 没配就还是原来那个） */
   const model = modelForDepth(provider, request.model, mode)
   if (model !== request.model) {
@@ -1038,25 +1038,13 @@ export async function executeRun(
           stopNote = `停下来：${reason}。不要再调用任何工具，也不要说「我再试一次」。用已经拿到的信息回答：做到了什么、卡在哪、建议用户下一步怎么做（例如换关键词、直接给链接、或改用 fetch_images）。`
           break
         }
-        /* 同一个工具用满 25 次才禁：10 次对「写脚本-跑-改」的节奏来说太早，
-           很多任务会在第 11 次才跑通 */
-        if (used === banAt) {
-          banned.add(call.name)
-          /* 反复失败本身就是「该把正确用法固化成技能」的信号：缺的不是重试，是封装 */
-          const stuck = proposeSkill(detectBannedTrigger({ tool: call.name, used }))
-          if (stuck) hints.push(skillHint(stuck))
-          /**
-           * 只入队，不在这里插消息。
-           *
-           * 早先这里直接 flushHints + push user，位置就在「assistant(tool_calls)」和
-           * 这次调用的 tool 结果之间 —— 消息序列成了 assistant → user → tool，
-           * 下一次请求必被 API 以 400 拒掉（用户看到的「运行中止」）。
-           * 提示必须排在所有 tool 结果之后。
-           */
-          hints.push(
-            `${call.name} 已经从工具列表里移除（你试了 10 次都没解决问题）。改用别的工具（找图用 fetch_images），或者直接告诉用户卡在哪、下一步怎么办。不要再申请用它。`,
-          )
-        }
+        /**
+         * 这里原来有一条「用满 25 次就把工具从列表里移除」的规则。
+         *
+         * 删掉了：它按次数判断，而次数不说明任何问题 —— 批量任务里同一个工具用几十次很正常。
+         * 真打转由下面两条负责：同参数三次、连续五次失败。按次数禁工具只会让正常任务
+         * 在快跑通的时候突然失去工具。
+         */
 
         const signature = signatureOf(call.name, args)
         const repeats = (seen.get(signature) ?? 0) + 1
