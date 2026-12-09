@@ -238,3 +238,55 @@ test('收尾不写记忆：只聊两句、没动文件就不记', async () => {
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('不设 token 上限：花过 60 万也继续跑完', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    let step = 0
+    const client = {
+      async *stream() {
+        step += 1
+        if (step <= 20) {
+          /* 轮换工具：这是测 token 上限，不要撞到「同一工具最多 16 次」的熔断 */
+          const name = ['list_dir', 'read_file', 'glob', 'grep'][step % 4]
+          const args = name === 'grep' ? { pattern: `p${step}`, path: '.' } : { path: `n-${step}` }
+          yield call(name, args, `c${step}`)
+          yield { type: 'usage', inputTokens: 40_000, outputTokens: 0 }
+          yield { type: 'done', reason: 'tool_calls' }
+          return
+        }
+        yield { type: 'text', text: '跑完了' }
+        yield { type: 'done', reason: 'stop' }
+      },
+    }
+
+    const { snapshot } = await run(root, client)
+    assert.equal(snapshot.status, 'done', '预算不该再拦人')
+    const spent = snapshot.outcome?.result?.spend?.tokens ?? 0
+    assert.ok(spent > 600_000, `应超过旧上限，实际 ${spent}`)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('同一个工具换着参数刷 16 次：停下并说清换方法', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    let step = 0
+    const client = {
+      async *stream() {
+        step += 1
+        /* 参数每次都不一样，靠「同签名」拦不住 —— 这正是上次搜图打转的形态 */
+        yield call('list_dir', { path: `dir-${step}` }, `c${step}`)
+        yield { type: 'done', reason: 'tool_calls' }
+      },
+    }
+
+    const { snapshot } = await run(root, client)
+    assert.equal(snapshot.status, 'failed')
+    assert.match(snapshot.outcome.message, /list_dir 已经调了 16 次/)
+    assert.match(snapshot.outcome.message, /换方法/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

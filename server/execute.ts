@@ -62,7 +62,11 @@ const DEFAULT_WALL_CLOCK = 6 * 60 * 1000
  * 不是上下文大小。读几个文档、跑十几轮工具，20 万很容易撞顶 ——
  * 实测「对比项目文档和代码」62 秒就用了 21 万。
  */
-const DEFAULT_TOKEN_BUDGET = 600_000
+/* 同一个工具在一轮里最多调几次：超过就说明「换方法」比「再试一次」更该做 */
+const MAX_SAME_TOOL = 16
+const MAX_TOOL_CALLS = 60
+const STEER_AT = 8
+
 const STUCK_THRESHOLD = 3
 
 export function describeCall(name: string, args: Record<string, unknown>): string {
@@ -102,6 +106,25 @@ const signatureOf = (name: string, args: Record<string, unknown>) => {
   return `${name}|${keys.map((key) => `${key}=${JSON.stringify(args[key])}`).join('&')}`
 }
 
+/**
+ * 把较早的工具结果换成占位符。
+ *
+ * 每一步都会把整段历史重新发给模型；20 多次抓取之后，光「前面抓到的东西」
+ * 就有几十万 token，而且每次重发。界面和记忆里仍保留原文，只是模型不再重复读。
+ */
+function compactToolHistory(messages: ChatMessage[]): void {
+  const indexes = messages.map((message, index) => (message.role === 'tool' ? index : -1)).filter((index) => index >= 0)
+  if (indexes.length <= 8) return
+  for (const index of indexes.slice(0, indexes.length - 8)) {
+    const message = messages[index]
+    if (message.role !== 'tool' || message.content.startsWith('（较早的工具结果已省略')) continue
+    messages[index] = {
+      ...message,
+      content: `（较早的工具结果已省略：${message.content.slice(0, 120).replace(/\s+/g, ' ')}…）`,
+    }
+  }
+}
+
 export async function executeRun(
   registry: RunRegistry,
   runId: string,
@@ -120,7 +143,11 @@ export async function executeRun(
 
   const maxSteps = Math.max(1, request.budget?.maxSteps ?? DEFAULT_MAX_STEPS)
   const wallClock = Math.max(5_000, request.budget?.maxWallClockMs ?? DEFAULT_WALL_CLOCK)
-  const tokenBudget = Math.max(2_000, request.budget?.maxTokens ?? DEFAULT_TOKEN_BUDGET)
+  /* undefined / 0 都表示不设上限；显式给了正数才当硬上限 */
+  const requestedTokens = request.budget?.maxTokens
+  const tokenBudget = requestedTokens === undefined || requestedTokens === 0
+    ? Number.POSITIVE_INFINITY
+    : Math.max(2_000, requestedTokens)
 
   const workspaceDir = request.workspaceDir || process.cwd()
   /* 新建的工作区目录可能还没落盘：先建出来，否则地图与 list_dir 都会撞「目录不存在」 */
@@ -239,6 +266,9 @@ export async function executeRun(
 
   const writes: string[] = []
   const seen = new Map<string, number>()
+  /* 同一轮里各工具调了几次：参数不同也算「同一个策略在重复」 */
+  let toolCalls = 0
+  const perTool = new Map<string, number>()
   let spentTokens = 0
   let spentChars = 0
 
@@ -336,6 +366,21 @@ export async function executeRun(
 
       for (const call of calls) {
         const args = parseArgs(call.args)
+        toolCalls += 1
+        const used = (perTool.get(call.name) ?? 0) + 1
+        perTool.set(call.name, used)
+
+        /* 具体参数可以变，策略没变就是打转：这一步直接把话说清楚，别等 token 烧完 */
+        if (used > MAX_SAME_TOOL || toolCalls > MAX_TOOL_CALLS) {
+          registry.fail(
+            runId,
+            'internal',
+            used > MAX_SAME_TOOL
+              ? `${call.name} 已经调了 ${used - 1} 次，停在这里：换方法（找图改用 fetch_images）或缩小范围，比继续重试有用。`
+              : `这一轮工具调用超过 ${MAX_TOOL_CALLS} 次，已中止：把任务拆小一点再跑。`,
+          )
+          return
+        }
         const signature = signatureOf(call.name, args)
         const repeats = (seen.get(signature) ?? 0) + 1
         seen.set(signature, repeats)
@@ -385,9 +430,13 @@ export async function executeRun(
         }
 
         /* 工具返回进上下文前先截断：一轮任务会累积十几条，每条 8k 字符很快就烧掉预算 */
-        const payload = result.content.slice(0, 6000)
+        const steer = used === STEER_AT
+          ? `\n\n（提示：${call.name} 已调用 ${used} 次。先判断现有信息够不够 —— 找图请改用 fetch_images，不要继续抓页面。）`
+          : ''
+        const payload = `${result.content.slice(0, 6000)}${steer}`
         spentChars += payload.length
         messages.push({ role: 'tool', toolCallId: call.id, content: payload })
+        compactToolHistory(messages)
       }
     }
 

@@ -15,6 +15,7 @@ desktop/release*/
 build/
 release/
 release-app/
+release-app2/
 download/
 releases/
 .sagent/

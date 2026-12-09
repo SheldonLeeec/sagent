@@ -477,7 +477,7 @@ export const builtinTools: Tool[] = [
 
   {
     name: 'fetch_images',
-    description: '看图首选：给一个关键词，自动检索、下载并**用视觉模型核对画面**（是不是同一对象、产品图还是实拍），跳过不相关的，返回能直接显示的 markdown 行。图注里带真实画面描述。只读权限也能用。要精确指定某一张时才用 search_images + fetch_image。',
+    description: '找图/照片第一步就用它：给一个关键词，自动检索、下载并**用视觉模型核对画面**（是不是同一对象、产品图还是实拍），跳过不相关的，返回能直接显示的 markdown 行。图注里带真实画面描述。只读权限也能用。不要先去抓图集页找地址——那是十倍的时间。要精确指定某一张时才用 search_images + fetch_image。',
     parameters: {
       type: 'object',
       properties: {
