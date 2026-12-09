@@ -18,7 +18,9 @@
     "app:pack": "npm run build:server && npm run build && electron-builder --win nsis",
     "app:dir": "npm run build:server && npm run build && electron-builder --win dir",
     "update:manifest": "node scripts/make-update-manifest.mjs",
-    "sign:app": "node scripts/sign-app.mjs"
+    "sign:app": "node scripts/sign-app.mjs",
+    "patch:app": "node scripts/patch-app.mjs",
+    "patch:app": "node scripts/patch-app.mjs"
   },
   "dependencies": {
     "exifr": "^7.1.3",

@@ -1,0 +1,66 @@
+/**
+ * 给已安装的桌面版打补丁：编译 → 覆盖 → 提示重启。
+ *
+ * 为什么可以这么干：electron-builder 把 `build/`（服务端）和 `dist/`（前端）
+ * 放进了 `resources/app.asar.unpacked/`，那是**普通文件目录**，不是 asar 里的只读区。
+ * 所以只改服务端/前端时，替换这两个目录 + 重启应用就够了，不必重打安装包。
+ *
+ * 什么时候**必须**重新打包（`npm run app:pack`）：
+ *   - 改了 `desktop/main.cjs` 或 `desktop/updater.cjs`（它们在 asar 里）
+ *   - 加了新依赖（node_modules 要重新装/重编）
+ *   - 要分发给别人（NSIS 安装包 + latest.json）
+ *
+ * 用法：node scripts/patch-app.mjs [--dir=release-app5] [--skip-build]
+ */
+import { execFileSync } from 'node:child_process'
+import { cp, readdir, rm, stat } from 'node:fs/promises'
+import { join } from 'node:path'
+
+const args = process.argv.slice(2)
+const dirArg = args.find((item) => item.startsWith('--dir='))
+const skipBuild = args.includes('--skip-build')
+
+/** 找最新的 release-appN：按目录名里的数字排，不按时间（时间会被复制/解压打乱） */
+async function newestRelease() {
+  const entries = await readdir('.', { withFileTypes: true })
+  const candidates = entries
+    .filter((entry) => entry.isDirectory() && /^release-app\d+$/.test(entry.name))
+    .map((entry) => ({ name: entry.name, version: Number(entry.name.replace('release-app', '')) }))
+    .sort((left, right) => right.version - left.version)
+  for (const candidate of candidates) {
+    const unpacked = join(candidate.name, 'win-unpacked', 'resources', 'app.asar.unpacked')
+    if (await stat(unpacked).then(() => true).catch(() => false)) return { root: candidate.name, unpacked }
+  }
+  return null
+}
+
+const target = dirArg
+  ? { root: dirArg.slice(6), unpacked: join(dirArg.slice(6), 'win-unpacked', 'resources', 'app.asar.unpacked') }
+  : await newestRelease()
+
+if (!target) {
+  console.error('[patch] 没找到 release-app*/win-unpacked，先跑一次 npm run app:dir')
+  process.exit(1)
+}
+
+if (!skipBuild) {
+  console.log('[patch] 编译服务端与前端…')
+  execFileSync('npm', ['run', 'build:server'], { stdio: 'inherit', shell: true })
+  execFileSync('npm', ['run', 'build'], { stdio: 'inherit', shell: true })
+}
+
+for (const folder of ['build', 'dist']) {
+  const from = join(folder)
+  const to = join(target.unpacked, folder)
+  await stat(from).catch(() => {
+    console.error(`[patch] 缺少 ${folder}/，先编译（去掉 --skip-build）`)
+    process.exit(1)
+  })
+  await rm(to, { recursive: true, force: true })
+  await cp(from, to, { recursive: true })
+  console.log(`[patch] 已替换 ${to}`)
+}
+
+console.log(`\n[patch] ${target.root} 已更新。`)
+console.log('[patch] 现在把 Sagent 完全退出（任务管理器里不要留进程）再打开，新代码才生效。')
+console.log('[patch] 如果改的是 desktop/main.cjs、updater.cjs 或依赖，这条命令不够 —— 要 npm run app:pack。')
