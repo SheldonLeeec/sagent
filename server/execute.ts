@@ -34,7 +34,14 @@ import { describeImage } from './imageVerify.ts'
 /* 步数上限：一次改动往往要「读几个文件 → 改 → 跑校验 → 修」，
    8 步以内做完的情况很少，实测写一个单文件游戏都会撞顶（还因此被判失败）。
    24 步大约是「读 6 个文件、改 3 处、跑 4 次命令」还有余量。 */
-const DEFAULT_MAX_STEPS = 24
+/**
+ * 一轮最多多少步。
+ *
+ * 24 步听起来不少，但一次「写脚本 + 跑脚本」就吃掉 2 步 —— 实际只够十次左右的尝试。
+ * 真实任务（探页面结构、改正则、批量下载）往往要二十多次，24 会在快跑通时被掐断。
+ * 32 是折中：够用，又不至于让跑偏的轮次烧太多。
+ */
+const DEFAULT_MAX_STEPS = 32
 
 /* 只有这几样会真的改变磁盘，才值得记进「今天做了什么」。
    create_skill 也算：造出一个技能是这一轮最有价值的产出，比改了哪个文件更该留下。 */
@@ -651,6 +658,10 @@ export async function executeRun(
   let toolCalls = 0
   /* 当前这一步调了几次：跨步累计的 toolCalls 不能用来判断「这一步有没有干活」 */
   let stepToolCalls = 0
+  /* 连续失败几次：连着五次说明「换个参数再试」已经没用了，得换做法 */
+  let failStreak = 0
+  /* 步数过半还没产出：提醒它先做最小闭环，别继续扩大探测范围 */
+  let progressNudged = false
   const perTool = new Map<string, number>()
   /* E3：改与验的先后关系。用序号比时间戳省事，也不受时钟精度影响 */
   let toolSeq = 0
@@ -1085,6 +1096,22 @@ export async function executeRun(
         if (evidence.length < 200_000) evidence += `\n${result.content.slice(0, 4000)}`
 
         /**
+         * 连续失败：改参数重试是本能，但连着五次失败通常意味着「方向错了」。
+         * 这时候再让它试第六次，就是在原地烧步数。
+         */
+        if (result.ok) {
+          failStreak = 0
+        } else {
+          failStreak += 1
+          if (failStreak >= 5) {
+            failStreak = 0
+            hints.push(
+              '（连续 5 次工具调用都失败了。不要再改参数重试 —— 先用一句话说清卡在哪、已经确认了什么，然后换一个根本不同的做法（换工具、换入口、或者先只做通一条）。）',
+            )
+          }
+        }
+
+        /**
          * 自相矛盾检测：前面说「已建好 / 已写好」，这里的工具却说找不到。
          *
          * 这种矛盾模型自己看不见 —— 它只记得自己说过什么，不记得工具说过什么。
@@ -1099,6 +1126,15 @@ export async function executeRun(
         }
         messages.push({ role: 'tool', toolCallId: call.id, content: payload })
         compactToolHistory(messages)
+      }
+
+      /**
+       * 步数过半还没产出任何文件：说明它在「探测」里打转，而不是在「交付」。
+       * 这个提醒比步数上限来得早，还留得下时间把最小闭环做完。
+       */
+      if (depth && !progressNudged && writes.length === 0 && step === Math.floor(stepLimit * 0.6)) {
+        progressNudged = true
+        hints.push('（已经用掉六成步数，还没产出任何文件。先让最小的一条端到端跑通 —— 拿到一个真实结果，再谈覆盖面。）')
       }
 
       /* 本轮的 tool 结果都回填完了，这时才补提示：位置错了会破坏调用配对 */

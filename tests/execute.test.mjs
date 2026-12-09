@@ -1048,3 +1048,43 @@ test('自相矛盾：说「已写好」但随后读到不存在，要立刻指�
     await rm(root, { recursive: true, force: true })
   }
 })
+
+/* ---------- 策略层：别在探测里把步数烧光 ---------- */
+
+test('连续五次失败：停止改参数重试，要求换做法', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    /* 每次读一个不存在的文件：五个不同路径，签名不同，重复检测拦不住 */
+    const steps = Array.from({ length: 5 }, (_, index) => [
+      call('read_file', { path: `nope-${index}.txt` }, `c${index}`),
+      { type: 'done', reason: 'tool_calls' },
+    ])
+    steps.push([{ type: 'text', text: '换个做法' }, { type: 'done', reason: 'stop' }])
+    const client = recorder(steps)
+
+    await run(root, client, { goal: '读几个文件' })
+    const joined = client.batches.flat().map((message) => message.content ?? '').join('\n')
+    assert.match(joined, /连续 5 次工具调用都失败了/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('步数过半还没产出文件：提醒先做最小闭环', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    /* 参数各不相同：否则第三次就触发「同参数打转」，走不到一半步数 */
+    const steps = Array.from({ length: 6 }, (_, index) => [
+      call('list_dir', { path: `./${index}` }, `c${index}`),
+      { type: 'done', reason: 'tool_calls' },
+    ])
+    steps.push([{ type: 'text', text: '好' }, { type: 'done', reason: 'stop' }])
+    const client = recorder(steps)
+
+    await run(root, client, { goal: '看看目录结构', budget: { maxSteps: 5 } })
+    const joined = client.batches.flat().map((message) => message.content ?? '').join('\n')
+    assert.match(joined, /六成步数/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
