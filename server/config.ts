@@ -25,6 +25,14 @@ export type ProviderRecord = {
   baseUrl: string
   models: string[]
   defaultModel: string
+  /**
+   * 深度模式默认用的推理模型。
+   *
+   * 单独一个字段而不是按名字猜（`-reasoner` 这种）：不同厂商的命名没有约定，
+   * 猜错就会在深度模式下悄悄换成一个不存在的模型。
+   * 没配就继续用用户选的模型 —— 宁可不切，也不能把主流程切坏。
+   */
+  reasoningModel?: string
 }
 
 type Secret = { key: string; host: string }
@@ -38,6 +46,8 @@ const seed: ProviderRecord[] = [
     baseUrl: 'https://api.deepseek.com',
     models: ['deepseek-chat', 'deepseek-reasoner'],
     defaultModel: 'deepseek-chat',
+    /* 实测 deepseek-reasoner 支持工具调用（2026-12-09 用 get_time 探针验证过） */
+    reasoningModel: 'deepseek-reasoner',
   },
 ]
 
@@ -47,13 +57,25 @@ function read(): Config {
   try {
     const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<Config>
     const providers = Array.isArray(parsed.providers) && parsed.providers.length
-      ? parsed.providers
+      ? parsed.providers.map(withSeedDefaults)
       : empty().providers
     const secrets = parsed.secrets && typeof parsed.secrets === 'object' ? parsed.secrets : {}
     return { providers, secrets }
   } catch {
     return empty()
   }
+}
+
+/**
+ * 老配置文件补新字段。
+ *
+ * 不这么做的话，`reasoningModel` 只对「新装的用户」生效 —— 已经存在 config.json 的人
+ * 永远拿不到深度模式的那个模型，而且没有任何提示。只补缺失的字段，用户改过的一律不动。
+ */
+function withSeedDefaults(provider: ProviderRecord): ProviderRecord {
+  if (provider.reasoningModel) return provider
+  const known = seed.find((item) => item.id === provider.id)
+  return known?.reasoningModel ? { ...provider, reasoningModel: known.reasoningModel } : provider
 }
 
 function write(config: Config) {
@@ -69,7 +91,21 @@ function write(config: Config) {
 /** 会议记录等运行数据也放这个目录，测试里可以用 SAGENT_DATA_DIR 隔离 */
 export const dataRoot = dataDir
 
-export function hostOf(baseUrl: string): string {  try {
+/**
+ * 这一轮用哪个模型。
+ *
+ * 只在「用户没有特意选别的模型」时才切到推理模型：他手动选了别的，就是想要那个。
+ * 没配 reasoningModel 的 provider 原样返回 —— 深度模式不等于一定要换模型。
+ */
+export function modelForDepth(provider: ProviderRecord, requested: string, depth: 'fast' | 'deep'): string {
+  if (depth !== 'deep') return requested
+  if (!provider.reasoningModel) return requested
+  if (requested !== provider.defaultModel) return requested
+  return provider.reasoningModel
+}
+
+export function hostOf(baseUrl: string): string {
+  try {
     return new URL(baseUrl).host
   } catch {
     return ''
@@ -143,8 +179,7 @@ export function keyState(id: string): KeyState {
 }
 
 /** 服务端内部用：拿到真正要发出去的密钥。环境变量优先。 */
-export function resolveKey(id: string): string | undefined {
-  const env = process.env[envNameOf(id)]
+export function resolveKey(id: string): string | undefined {  const env = process.env[envNameOf(id)]
   if (env) return env
   if (!keyState(id).configured) return undefined
   return read().secrets[id]?.key

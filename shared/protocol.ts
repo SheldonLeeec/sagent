@@ -52,6 +52,12 @@ export type RunRequest = {
   workspaceDir: string
   /** 是否允许写入与执行，对应界面的「完全访问」 */
   fullAccess: boolean
+  /**
+   * 深度模式：deep 先给计划、改完自检、交付前自查；fast 只做事不铺垫。
+   *
+   * 缺省当 deep：客户端不传就是「要它想清楚」，简单问答靠 needsPlan 自动跳过计划。
+   */
+  depth?: 'fast' | 'deep'
   /** 角色花名册：模型据此判断「这次讨论缺不缺人」 */
   roster?: { id: string; name: string; group: string }[]
   history: ChatTurn[]

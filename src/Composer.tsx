@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Chevron, Cpu, Folder, ImageIcon, Link, Plus, Puzzle, Scissors, Send, Shield, Stop, Chat, Flow, Graduation, Users } from './icons'
+import { Chevron, Cpu, Folder, ImageIcon, Link, Plus, Puzzle, Scissors, Send, Shield, Stop, Chat, Flow, Graduation, Users, Wand } from './icons'
 import { api } from './api'
 import { ContextMenu } from './ContextMenu'
 import type { MenuItem } from './ContextMenu'
@@ -22,6 +22,9 @@ type Props = {
   onChangeRole: (roleId: string) => void
   onRoleUsed: (roleId: string) => void
   onToggleAccess: () => void
+  /** 深度模式：先给计划、改完自检、交付前自查 */
+  deep: boolean
+  onToggleDepth: () => void
   onManageRoles: () => void
   onStop: () => void
   onChangeMode: (mode: Mode) => void
@@ -38,7 +41,7 @@ const COMMON = 5
 
 export function Composer({
   mode, workspace, roleId, roles, groups, usage, draft, running, focusSignal, sendHint,
-  onChangeDraft, onChangeRole, onRoleUsed, onToggleAccess, onManageRoles, onStop, onChangeMode, onSend,
+  onChangeDraft, onChangeRole, onRoleUsed, onToggleAccess, deep, onToggleDepth, onManageRoles, onStop, onChangeMode, onSend,
 }: Props) {
   const [roleOpen, setRoleOpen] = useState(false)
   const [library, setLibrary] = useState(false)
@@ -142,6 +145,12 @@ export function Composer({
           <button className={workspace.fullAccess ? 'chip on' : 'chip'} title="切换写入权限"
             onClick={onToggleAccess}>
             <Shield size={12} />{workspace.fullAccess ? '完全访问' : '只读'}
+          </button>
+          <button className={deep ? 'chip on' : 'chip'} title={deep
+            ? '深度：动手前给计划、改完自检、交付前自查（慢几秒）'
+            : '快速：不铺垫，直接做（复杂任务容易漏验证）'}
+            onClick={onToggleDepth}>
+            <Wand size={12} />{deep ? '深度' : '快速'}
           </button>
           <span className="spacer" />
           <div className="role-picker">

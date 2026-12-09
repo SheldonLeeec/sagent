@@ -48,7 +48,7 @@ function quietMemory(seed = '') {
 const call = (name, args, id = 'c1') => ({ type: 'tool_call', index: 0, id, name, argsDelta: JSON.stringify(args) })
 
 async function run(workspaceDir, client, overrides = {}) {
-  const { memory = quietMemory(), options, ...rest } = overrides
+  const { memory = quietMemory(), options, provider: providerOverride, ...rest } = overrides
   const registry = createRunRegistry()
   const events = []
   registry.create('r1')
@@ -70,7 +70,7 @@ async function run(workspaceDir, client, overrides = {}) {
     ...rest,
   }
 
-  await executeRun(registry, 'r1', request, provider, 'sk-test', client, memory, options)
+  await executeRun(registry, 'r1', request, providerOverride ?? provider, 'sk-test', client, memory, options)
   return { snapshot: registry.snapshot('r1'), events, memory }
 }
 
@@ -497,10 +497,13 @@ test('「记住：改用…」：旧说法失效，事件里带上被取代的�
 /** 记录每次请求的 messages（跳过 system），用来断言提示有没有进去 */
 function recorder(steps) {
   const seen = []
+  const models = []
   let index = 0
   return {
     seen,
+    models,
     async *stream(input) {
+      models.push(input.model)
       seen.push(input.messages.filter((message) => message.role !== 'system').map((message) => message.content ?? '').join('\n---\n'))
       const step = steps[Math.min(index, steps.length - 1)]
       index += 1
@@ -694,6 +697,58 @@ test('自查：没有缺口就不打扰模型；review: false 时根本不调', 
     calls = 0
     await run(root, client, { fullAccess: true, goal: '写一个 a.txt', options: { reviewClient: clean, review: false } })
     assert.equal(calls, 0, '关掉就一次都不该调')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+/* ---------- G 批：分流与模型 ---------- */
+
+test('depth: fast 时不塞计划，模型也不切', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const client = recorder([[{ type: 'text', text: '好' }, { type: 'done', reason: 'stop' }]])
+    const withReasoner = { ...provider, reasoningModel: 'deepseek-reasoner' }
+    await run(root, client, {
+      goal: '把这个目录里的图片按拍摄日期重命名，并补一个说明文件',
+      depth: 'fast',
+      provider: withReasoner,
+    })
+    assert.equal(/3–6 步计划/.test(client.seen[0]), false)
+    assert.equal(client.models[0], 'deepseek-chat', '快速模式不该换模型')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('深度模式：provider 配了推理模型就切过去，并在 trace 里说一声', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const client = recorder([[{ type: 'text', text: '好' }, { type: 'done', reason: 'stop' }]])
+    const { events } = await run(root, client, {
+      goal: '看看目录',
+      depth: 'deep',
+      provider: { ...provider, reasoningModel: 'deepseek-reasoner' },
+    })
+    assert.equal(client.models[0], 'deepseek-reasoner')
+    assert.ok(events.some((event) => event.type === 'task.note' && /deepseek-reasoner/.test(event.text)))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('深度模式：用户手动选了别的模型就不动他的选择', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    const client = recorder([[{ type: 'text', text: '好' }, { type: 'done', reason: 'stop' }]])
+    await run(root, client, {
+      goal: '看看目录',
+      depth: 'deep',
+      model: 'deepseek-reasoner',
+      provider: { ...provider, reasoningModel: 'deepseek-reasoner' },
+    })
+    /* 他选的就是 reasoner：不该被「切回」默认模型，也不该重复报切换 */
+    assert.equal(client.models[0], 'deepseek-reasoner')
   } finally {
     await rm(root, { recursive: true, force: true })
   }

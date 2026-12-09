@@ -57,3 +57,12 @@ test('SSE 切行：跳过 [DONE] 与空行', () => {
   assert.equal(JSON.parse(payloads[0]).choices[0].delta.content, 'a')
   assert.equal(JSON.parse(payloads[1]).choices[0].delta.content, 'b')
 })
+
+test('思维链不进正文：reasoning_content 被丢掉', () => {
+  /* 推理模型会先吐一段 reasoning_content，它不是给用户看的，也不该进上下文 */
+  const onlyReasoning = translate(JSON.stringify({ choices: [{ delta: { reasoning_content: '先想一下：用户要的是端口' } }] }))
+  assert.deepEqual(onlyReasoning, [])
+
+  const both = translate(JSON.stringify({ choices: [{ delta: { reasoning_content: '想完了', content: '改好了' } }] }))
+  assert.deepEqual(both, [{ type: 'text', text: '改好了' }])
+})

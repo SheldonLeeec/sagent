@@ -186,6 +186,10 @@ async function main() {
     check('输入框存在', shell.composer)
     check('侧栏存在', shell.sidebar)
 
+    /* 深度开关是 G1 的界面入口：默认「深度」，切一下应该变「快速」 */
+    const depthLabel = await evaluate('(() => { const node = [...document.querySelectorAll(".composer-bar .chip")].find((item) => /深度|快速/.test(item.textContent || "")); return node ? node.textContent.trim() : "" })()')
+    check('输入区有深度开关', depthLabel.length > 0, depthLabel)
+
     /* 3. 会话里已有的消息渲染出来了（有 .msg 或 .assistant 之类的容器） */
     const messages = await evaluate('document.querySelectorAll("[class*=\\"msg\\"], article, .assistant-body").length')
     check('消息区有内容', messages > 0, `${messages} 个节点`)

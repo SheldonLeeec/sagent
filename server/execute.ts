@@ -10,6 +10,7 @@ import type { RunRegistry } from './runs.ts'
 import type { RunRequest } from '../shared/protocol.ts'
 import type { ProviderRecord } from './config.ts'
 import { scrub } from './config.ts'
+import { modelForDepth } from './config.ts'
 import { toolRegistry, schemaOf } from './tools/index.ts'
 import type { Tool, ToolContext } from './tools/index.ts'
 import { createSkillLibrary } from './skills/index.ts'
@@ -511,7 +512,13 @@ export async function executeRun(
    * 写在 user 消息里而不是 system 里：system 里那条规则会被后面几十行规则稀释，
    * 而这是「这一轮」的要求。简单问答不触发 —— 每个问题都来一段计划，比答得快更烦。
    */
-  const depth = options.depth !== false
+  const mode: 'fast' | 'deep' = request.depth === 'fast' ? 'fast' : 'deep'
+  const depth = options.depth !== false && mode === 'deep'
+  /* G2：深度模式默认换推理模型（provider 没配就还是原来那个） */
+  const model = modelForDepth(provider, request.model, mode)
+  if (model !== request.model) {
+    registry.emit(runId, { type: 'task.note', taskId: runId, text: `深度模式：${request.model} → ${model}` })
+  }
   if (depth && needsPlan(request.goal)) messages.push({ role: 'user', content: PLAN_HINT })
 
   /* 同一轮里各工具调了几次：参数不同也算「同一个策略在重复」 */
@@ -599,7 +606,9 @@ export async function executeRun(
       for await (const chunk of client.stream({
         baseUrl: provider.baseUrl,
         apiKey,
-        model: request.model,
+        /* 主回答用解析后的模型（深度模式下可能是推理模型）；
+           摘要、偏好提炼、自查这些旁路调用仍用 request.model —— 它们要的是快 */
+        model,
         messages,
         tools: closing ? undefined : stepTools.filter((tool) => !banned.has(tool.name)).map(schemaOf),
         signal,

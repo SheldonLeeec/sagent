@@ -52,6 +52,12 @@ export type TaskOrigin = {
   workspaceDir?: string
   /** 是否允许写入与执行（对应界面的「完全访问」） */
   fullAccess?: boolean
+  /**
+   * 这一轮走哪条路：deep 先给计划、改完自检、交付前自查；fast 只做事不铺垫。
+   *
+   * 缺省当 deep —— 这是产品的默认方向；想快就在输入区切成「快速」。
+   */
+  depth?: 'fast' | 'deep'
   /** 角色花名册：服务端靠它判断「这次讨论缺不缺人」，只传名字与分类 */
   roster?: RoleSeat[]
 }

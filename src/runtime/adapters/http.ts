@@ -31,6 +31,7 @@ export function createHttpAdapter(transport: RunTransport): AgentAdapter {
         goal: spec.goal,
         workspaceDir: origin?.workspaceDir ?? '',
         fullAccess: Boolean(origin?.fullAccess),
+        ...(origin?.depth ? { depth: origin.depth } : {}),
         roster: origin?.roster,
         history: spec.history ?? [],
         ...(spec.images?.length ? { images: spec.images } : {}),

@@ -148,6 +148,13 @@ export function App() {
   const [providerError, setProviderError] = useState<string | null>(null)
   const [roleGroups, setRoleGroups] = useState<RoleGroup[]>(() => boot.groups ?? seedGroups)
   const [theme, setTheme] = useState(() => localStorage.getItem('sagent-theme') ?? 'slate')
+  /**
+   * 深度模式：默认开。
+   *
+   * 为什么默认开而不是默认关：这个产品要解决的就是「答得快但想得浅」，
+   * 默认关等于把用户抱怨的行为设成默认。想快的场景在输入区一键切「快速」。
+   */
+  const [deepMode, setDeepMode] = useState(() => localStorage.getItem('sagent-depth') !== 'fast')
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('account')
   const [accounts, setAccounts] = useState<Account[]>(loadAccounts)
   const [accountId, setAccountId] = useState<string | null>(() => loadActiveAccount(loadAccounts()))
@@ -425,6 +432,7 @@ export function App() {
         conversationId,
         workspaceDir: workspace.directory,
         fullAccess: workspace.fullAccess,
+        depth: deepMode ? 'deep' : 'fast',
         /* 花名册：模型靠它判断「这次讨论缺不缺人」 */
         roster: roleList.map((item) => ({
           id: item.id,
@@ -1076,6 +1084,12 @@ export function App() {
               onChangeDraft={setDraft}
               onChangeRole={changeRole}
               onToggleAccess={() => toggleAccess(wsId)}
+              deep={deepMode}
+              onToggleDepth={() => setDeepMode((value) => {
+                const next = !value
+                localStorage.setItem('sagent-depth', next ? 'deep' : 'fast')
+                return next
+              })}
               onRoleUsed={(id) => setRoleUsage((current) => ({ ...current, [id]: (current[id] ?? 0) + 1 }))}
               onManageRoles={() => openSettings('roles')}
               onChangeMode={setMode}
