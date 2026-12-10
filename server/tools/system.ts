@@ -72,15 +72,16 @@ const clip = (text: string, limit: number) => text.length <= limit ? text : `${t
 const systemTools: Tool[] = [
   {
     name: 'http_request',
-    description: '发一个 HTTP 请求（GET/POST/PUT/PATCH/DELETE），返回状态码与响应正文（最多 20KB）。调任意 API、Webhook、内部服务都用它。',
+    description: '发一个 HTTP 请求（GET/POST/PUT/PATCH/DELETE），返回状态码、content-type、字节数与响应正文（最多 20KB）。调任意 API、Webhook、内部服务都用它。加 probe=true 只取响应头（状态码/类型/大小），不下载正文 —— 判断一个地址通不通、文件多大时先用它，别整份下回来。',
     parameters: {
       type: 'object',
       properties: {
         url: { type: 'string', description: '完整地址（http/https）' },
-        method: { type: 'string', description: 'GET / POST / PUT / PATCH / DELETE，默认 GET' },
+        method: { type: 'string', description: 'GET / POST / PUT / PATCH / DELETE，默认 GET；probe=true 时强制 HEAD' },
         headers: { type: 'object', description: '请求头，如 {"Authorization":"Bearer ..."}' },
         body: { type: 'string', description: '请求体；JSON 请自己序列化成字符串' },
         timeoutMs: { type: 'number', description: '超时毫秒，默认 20000' },
+        probe: { type: 'boolean', description: '只探测响应头，不下载正文。看源站是否可用、文件多大时用' },
       },
       required: ['url'],
     },
@@ -88,7 +89,8 @@ const systemTools: Tool[] = [
       return guard(async () => {
         const url = str(args.url).trim()
         if (!/^https?:\/\//i.test(url)) return { ok: false, content: '只支持 http/https 地址。' }
-        const method = (str(args.method, 'GET') || 'GET').toUpperCase()
+        const probe = args.probe === true
+        const method = probe ? 'HEAD' : (str(args.method, 'GET') || 'GET').toUpperCase()
         const headers = (args.headers && typeof args.headers === 'object') ? args.headers as Record<string, string> : {}
         const body = typeof args.body === 'string' ? args.body : undefined
         const timeout = num(args.timeoutMs, 20_000)
@@ -98,23 +100,69 @@ const systemTools: Tool[] = [
         const abort = () => controller.abort()
         ctx.signal.addEventListener('abort', abort, { once: true })
         try {
-          const response = await fetch(url, {
-            method,
+          const request = (verb: string) => fetch(url, {
+            method: verb,
             headers,
-            body: method === 'GET' || method === 'HEAD' ? undefined : body,
+            body: verb === 'GET' || verb === 'HEAD' ? undefined : body,
             redirect: 'follow',
             signal: controller.signal,
           })
-          const text = await response.text()
+
+          let response = await request(method)
+          /* 有些服务器不支持 HEAD（405/501）：退成 GET，但只读响应头，把正文流丢掉 */
+          if (probe && (response.status === 405 || response.status === 501)) {
+            await response.body?.cancel()
+            response = await request('GET')
+          }
+
+          const contentType = response.headers.get('content-type') ?? '(无)'
+          const declared = Number(response.headers.get('content-length') ?? '')
+          const headerLines = [
+            `HTTP ${response.status} ${response.statusText}`,
+            `content-type: ${contentType}`,
+          ]
+
+          /* 探测模式：只要头，正文一个字节都不下 */
+          if (probe) {
+            await response.body?.cancel()
+            const size = Number.isFinite(declared) && declared > 0
+              ? `content-length: ${declared}`
+              : 'content-length: 未知（服务器没返回这个头）'
+            return {
+              ok: response.ok,
+              content: [
+                ...headerLines,
+                size,
+                '',
+                '（只探测，未下载正文。要看内容去掉 probe 或用 GET。）',
+              ].join('\n'),
+              summary: `HEAD ${response.status} · ${Number.isFinite(declared) && declared > 0 ? `${declared}B` : '未知大小'}`,
+            }
+          }
+
+          /* 二进制不转文本：转出来全是乱码，模型没法判断，还白占上下文 */
+          const isText = !contentType || /text\/|json|xml|javascript|svg|csv|x-www-form-urlencoded/i.test(contentType)
+          if (!isText) {
+            const buf = Buffer.from(await response.arrayBuffer())
+            return {
+              ok: response.ok,
+              content: [...headerLines, `bytes: ${buf.length}`, '', `[二进制内容，${buf.length} 字节，未转文本。要看大小用 probe。]`].join('\n'),
+              summary: `${response.status} · ${buf.length}B`,
+            }
+          }
+
+          const raw = await response.text()
+          const bytes = Buffer.byteLength(raw)
+          /* 200 却 0 字节：抓取/下载场景里基本等于「源站哑了」，标成失败，让守卫能拦 */
+          const empty = response.status === 200 && bytes === 0
+          /* 0 字节要明说：这是「源站哑了」的典型信号，不提醒它会在同一域名下反复换路径 */
+          const emptyNote = bytes === 0
+            ? '（返回 0 字节：通常说明源站已失效、被拦截，或这个路径不对。换源，不要在同一域名下反复换路径重试。）'
+            : ''
           return {
-            ok: response.ok,
-            content: [
-              `HTTP ${response.status} ${response.statusText}`,
-              `content-type: ${response.headers.get('content-type') ?? '(无)'}`,
-              '',
-              clip(text, 20 * 1024),
-            ].join('\n'),
-            summary: `${method} ${response.status}`,
+            ok: response.ok && !empty,
+            content: [...headerLines, `bytes: ${bytes}`, '', emptyNote, clip(raw, 20 * 1024)].filter(Boolean).join('\n'),
+            summary: empty ? `${response.status} · 0B（空响应）` : `${response.status} · ${bytes}B`,
           }
         } finally {
           clearTimeout(timer)

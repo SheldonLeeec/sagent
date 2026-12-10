@@ -911,11 +911,23 @@ export const builtinTools: Tool[] = [
           signal: ctx.signal,
         })
         const status = response.statusCode ?? 0
+        const contentType = String(response.headers['content-type'] ?? '(无)')
         const raw = await readAll(response, 1024 * 1024)
-        if (status !== 200) return { ok: false, content: `HTTP ${status}` }
+        const bytes = Buffer.byteLength(raw)
+        if (status !== 200) return { ok: false, content: `HTTP ${status}（${bytes} 字节）` }
+        /* 0 字节是「源站哑了」的典型信号：说清楚，别让它换个路径接着试 */
+        if (bytes === 0) {
+          return {
+            ok: false,
+            content: `HTTP 200 但返回 0 字节（content-type: ${contentType}）。源站可能已失效、被拦截或改版 —— 换源，不要在同一域名下反复换路径。`,
+          }
+        }
 
         const text = htmlToText(raw).slice(0, 20_000)
-        return { ok: true, content: text || '(没有可读文本)' }
+        return {
+          ok: true,
+          content: `${text || '(没有可读文本)'}\n\n（${bytes} 字节 · content-type: ${contentType}）`,
+        }
       }) as Promise<ToolResult>
     },
   },

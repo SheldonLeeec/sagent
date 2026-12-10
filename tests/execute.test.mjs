@@ -1020,11 +1020,11 @@ test('自相矛盾：说「已写好」但随后读到不存在，要立刻指�
 
 /* ---------- 策略层：别在探测里把步数烧光 ---------- */
 
-test('连续五次失败：停止改参数重试，要求换做法', async () => {
+test('确定性失败两次：立刻换路，不等五次', async () => {
   const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
   try {
-    /* 每次读一个不存在的文件：五个不同路径，签名不同，重复检测拦不住 */
-    const steps = Array.from({ length: 5 }, (_, index) => [
+    /* 每次读一个不存在的文件：ENOENT 属于「改参数也没用」，两次就该喊停 */
+    const steps = Array.from({ length: 4 }, (_, index) => [
       call('read_file', { path: `nope-${index}.txt` }, `c${index}`),
       { type: 'done', reason: 'tool_calls' },
     ])
@@ -1033,7 +1033,7 @@ test('连续五次失败：停止改参数重试，要求换做法', async () =>
 
     await run(root, client, { goal: '读几个文件' })
     const joined = client.batches.flat().map((message) => message.content ?? '').join('\n')
-    assert.match(joined, /连续 5 次工具调用都失败了/)
+    assert.match(joined, /连续 2 次遇到/)
   } finally {
     await rm(root, { recursive: true, force: true })
   }
