@@ -693,6 +693,14 @@ export async function executeRun(
   let stepToolCalls = 0
   /* 连续失败几次：连着五次说明「换个参数再试」已经没用了，得换做法 */
   let failStreak = 0
+  /**
+   * 连续「确定性失败」几次。
+   *
+   * 404 / 0 字节 / 文件不存在 / 格式不支持，这类错误改参数重试一百次也一样，
+   * 等五次才收口是在原地烧步数。两次就提醒换路；超时、429、5xx 这类瞬态错误
+   * 仍走 failStreak 的五次，不然网络抖一下就被迫改方案。
+   */
+  let permanentStreak = 0
   /* 步数过半还没产出：提醒它先做最小闭环，别继续扩大探测范围 */
   let progressNudged = false
   const perTool = new Map<string, number>()
@@ -822,12 +830,12 @@ export async function executeRun(
         if (chunk.type === 'text') {
           /* 只发给界面：这一轮的正文不带上空行，历史消息本来就是分开的 */
           if (!roundStarted && step > 0) {
-            registry.emit(runId, { type: 'text.delta', taskId: runId, text: '\n\n' })
+            registry.emit(runId, { type: 'text.delta', taskId: runId, text: '\n\n', round: step })
           }
           roundStarted = true
           text += chunk.text
           spentChars += chunk.text.length
-          registry.emit(runId, { type: 'text.delta', taskId: runId, text: chunk.text })
+          registry.emit(runId, { type: 'text.delta', taskId: runId, text: chunk.text, round: step })
         } else if (chunk.type === 'tool_call') {
           const current = pending.get(chunk.index) ?? { id: '', name: '', args: '' }
           pending.set(chunk.index, {
@@ -858,6 +866,8 @@ export async function executeRun(
          */
         if (depth && !closing && writes.length && lastWriteSeq > lastVerifySeq && !verifyNudged) {
           verifyNudged = true
+          /* 这一稿要被打回重写：告诉界面把它降级，别当成交付留在正文里 */
+          registry.emit(runId, { type: 'text.retract', taskId: runId, round: step })
           stepLimit = Math.max(stepLimit, step + 1)
           messages.push({ role: 'assistant', content: text })
           messages.push({ role: 'user', content: verifyHint(writes.length) })
@@ -884,6 +894,7 @@ export async function executeRun(
             signal,
           }).catch(() => [])
           if (issues.length) {
+            registry.emit(runId, { type: 'text.retract', taskId: runId, round: step })
             stepLimit = Math.max(stepLimit, step + 1)
             messages.push({ role: 'assistant', content: text })
             messages.push({ role: 'user', content: reviewHint(issues) })
@@ -907,6 +918,7 @@ export async function executeRun(
             registry.emit(runId, { type: 'task.note', taskId: runId, text: `拦住一句没证据的完成声明：${why}` })
             if (!claimChecked) {
               claimChecked = true
+              registry.emit(runId, { type: 'text.retract', taskId: runId, round: step })
               stepLimit = Math.max(stepLimit, step + 1)
               messages.push({ role: 'assistant', content: text })
               messages.push({ role: 'user', content: claimHint(why) })
@@ -925,7 +937,7 @@ export async function executeRun(
         safe = { text: appendDeliveredImages(safe.text, deliveredImages), dropped: safe.dropped }
 
         if (safe.text !== text) {
-          registry.emit(runId, { type: 'text.replace', taskId: runId, text: safe.text, dropped: safe.dropped.length })
+          registry.emit(runId, { type: 'text.replace', taskId: runId, text: safe.text, dropped: safe.dropped.length, round: step })
         }
 
         /* 收尾前把这一轮自己留下的调试脚本、日志归拢到 .sagent/scratch/：
@@ -1135,11 +1147,28 @@ export async function executeRun(
          * 连续失败：改参数重试是本能，但连着五次失败通常意味着「方向错了」。
          * 这时候再让它试第六次，就是在原地烧步数。
          */
+        /**
+         * 连续失败：改参数重试是本能，但要分两种。
+         *
+         * 404 / 0 字节 / 文件不存在 / 格式不支持是「确定性失败」——再试也一样，
+         * 两次就喊停，别等五次把步数烧光。超时、429、5xx 是瞬态，仍给五次，
+         * 不然网络抖一下就被迫改方案。
+         */
+        const PERMANENT_FAIL = /HTTP (400|401|403|404|405|410|451)\b|返回 0 字节|0 字节|ENOENT|no such file|not found|不存在|找不到|unsupported media/i
         if (result.ok) {
           failStreak = 0
+          permanentStreak = 0
         } else {
           failStreak += 1
-          if (failStreak >= 5) {
+          permanentStreak = PERMANENT_FAIL.test(result.content) ? permanentStreak + 1 : 0
+
+          if (permanentStreak >= 2) {
+            permanentStreak = 0
+            failStreak = 0
+            hints.push(
+              '（连续 2 次遇到「改参数也没用」的错误：404 / 0 字节 / 文件不存在 / 格式不支持。这不是重试能解决的 —— 立刻换源或换做法，不要在同一路径上继续试。）',
+            )
+          } else if (failStreak >= 5) {
             failStreak = 0
             hints.push(
               '（连续 5 次工具调用都失败了。不要再改参数重试 —— 先用一句话说清卡在哪、已经确认了什么，然后换一个根本不同的做法（换工具、换入口、或者先只做通一条）。）',

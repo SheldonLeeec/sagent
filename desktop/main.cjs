@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, Tray, nativeImage, shell, dialog } = require('electron')
+const { app, BrowserWindow, Menu, Tray, nativeImage, shell, dialog, Notification, ipcMain } = require('electron')
 const { spawn } = require('node:child_process')
 const http = require('node:http')
 const net = require('node:net')
@@ -15,6 +15,9 @@ const { checkForUpdate, downloadUpdate } = require('./updater.cjs')
  *
  * 数据放在 app.getPath('userData')，不跟安装目录混在一起，升级不会丢。
  */
+
+/* Windows 上不设这个，通知会显示成 electron 或干脆不弹 */
+app.setAppUserModelId('com.sagent.desktop')
 
 let server = null
 let win = null
@@ -79,6 +82,33 @@ function startServer(port) {
   return child
 }
 
+/**
+ * 任务跑完、窗口又在后台时，弹系统通知。
+ *
+ * 页面在后台自己弹不出可靠的通知（Electron 里 Web Notification 依赖系统权限，
+ * 窗口最小化到托盘后页面还可能被节流）。交给主进程用 Electron 的 Notification。
+ * 点通知把窗口拉回来 —— 否则用户只看到一条提示，还得自己去托盘里找。
+ */
+ipcMain.on('sagent:notify-done', (_event, payload = {}) => {
+  if (!Notification.isSupported()) return
+  const title = typeof payload.title === 'string' && payload.title ? payload.title : '任务已完成'
+  const body = typeof payload.body === 'string' ? payload.body : ''
+  const notice = new Notification({
+    title,
+    body,
+    icon: path.join(__dirname, 'icon.png'),
+    /* 声音由页面统一播：系统通知音各机器不一样，有的还被「专注助手」吞掉 */
+    silent: true,
+  })
+  notice.on('click', () => {
+    if (!win) return
+    if (win.isMinimized()) win.restore()
+    win.show()
+    win.focus()
+  })
+  notice.show()
+})
+
 function createWindow(port) {
   win = new BrowserWindow({
     width: 1360,
@@ -92,6 +122,7 @@ function createWindow(port) {
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
+      preload: path.join(__dirname, 'preload.cjs'),
       spellcheck: false,
     },
   })

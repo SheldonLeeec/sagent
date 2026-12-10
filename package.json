@@ -19,7 +19,6 @@
     "app:dir": "npm run build:server && npm run build && electron-builder --win dir",
     "update:manifest": "node scripts/make-update-manifest.mjs",
     "sign:app": "node scripts/sign-app.mjs",
-    "patch:app": "node scripts/patch-app.mjs",
     "patch:app": "node scripts/patch-app.mjs"
   },
   "dependencies": {
@@ -54,6 +53,7 @@
       "dist/**/*",
       "build/**/*",
       "desktop/main.cjs",
+      "desktop/preload.cjs",
       "desktop/icon.png",
       "package.json",
       "desktop/updater.cjs"

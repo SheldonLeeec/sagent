@@ -15,6 +15,24 @@ export type TraceItem = {
   duration?: number
 }
 
+/**
+ * 一条回复里的有序片段。
+ *
+ * 为什么不是「一个字符串 + 一个工具数组」：模型和工具是交替说话的
+ * （先说一句、调个工具、再说一句、给结论），拆成两个数组就再也拼不回真实顺序。
+ * parts 按事件发生的先后排列，谁先发生谁在前 —— 数据层保序，渲染层再决定谁常显谁折叠。
+ *
+ * - text：模型这一轮说的话（过程）
+ * - tool：一次工具调用，id 即 callId，详情仍去 trace 里查（耗时 / 命令 / 改动文件）
+ * - note：关键节点（task.note / 压缩上下文 / 记住偏好）
+ * - answer：收尾结论，跑完后常显
+ */
+export type Part =
+  | { kind: 'text'; id: string; text: string; round?: number; retracted?: boolean }
+  | { kind: 'tool'; id: string }
+  | { kind: 'note'; id: string; text: string }
+  | { kind: 'answer'; id: string; text: string }
+
 export type Entry = {
   id: string
   kind: 'user' | 'reply' | 'agenda' | 'decision' | 'result' | 'handoff' | 'error' | 'meeting'
@@ -26,6 +44,11 @@ export type Entry = {
   round?: number
   activities?: { id: string; title: string; detail?: string }[]
   trace?: TraceItem[]
+  /**
+   * 按事件顺序排列的片段。老会话没有这个字段，渲染层要能退回 trace。
+   * 运行中它就是「过程」，跑完后最后一段被定为 answer，前面的都折叠。
+   */
+  parts?: Part[]
   /** 用户消息附带的图片 id（来自 /api/uploads） */
   images?: string[]
   /** 会议结论回流到对话：卡片的身份与纪要位置 */

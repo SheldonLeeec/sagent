@@ -1,4 +1,4 @@
-import type { Entry, TraceItem } from '../data'
+import type { Entry, Part, TraceItem } from '../data'
 import type { RunEvent } from '../../shared/contracts'
 
 /**
@@ -6,6 +6,9 @@ import type { RunEvent } from '../../shared/contracts'
  *
  * 这里是 runtime 与 UI 的唯一接触面：界面不再知道「定时器」或「模型 chunk」，
  * 只把 RunEvent 折进 Entry。以后加层级、加节点，改的是这里，不是 ChatView。
+ *
+ * 关键约定：正文不再是一个越拼越长的字符串，而是按事件顺序排列的 parts。
+ * 模型和工具是交替说话的，只有保序才能把「过程」和「结论」分开。
  */
 
 let seq = 0
@@ -19,11 +22,74 @@ function patchTrace(entry: Entry, id: string, patch: (item: TraceItem) => TraceI
   return { ...entry, trace: (entry.trace ?? []).map((item) => (item.id === id ? patch(item) : item)) }
 }
 
+/** parts 里所有正文片段拼起来：运行中给流式正文用，等价于旧版的 entry.text */
+function textOf(parts: Part[]): string {
+  return parts.map((part) => (part.kind === 'text' || part.kind === 'answer' ? part.text : '')).join('')
+}
+
+/** 末尾是同一轮的 text 片段就接着写，否则新起一段（跨轮/工具打断都会断开） */
+function appendText(parts: Part[], text: string, round?: number): Part[] {
+  const last = parts[parts.length - 1]
+  if (last && last.kind === 'text' && last.round === round) {
+    return [...parts.slice(0, -1), { ...last, text: last.text + text }]
+  }
+  return [...parts, { kind: 'text', id: nextId(), text, round }]
+}
+
+/** 最后一段正文的下标：注意末尾可能是 tool/note（收尾时服务端会先补几条节点） */
+function lastTextIndex(parts: Part[]): number {
+  for (let index = parts.length - 1; index >= 0; index -= 1) {
+    const kind = parts[index].kind
+    if (kind === 'text' || kind === 'answer') return index
+  }
+  return -1
+}
+
+/** 整段替换：服务端发来的始终是「最后一轮」的完整正文（图片修正时用） */
+function replaceLastText(parts: Part[], text: string): Part[] {
+  const index = lastTextIndex(parts)
+  if (index < 0) return [...parts, { kind: 'text', id: nextId(), text }]
+  return [...parts.slice(0, index), { ...parts[index], text } as Part, ...parts.slice(index + 1)]
+}
+
+function appendPart(entry: Entry, part: Part): Entry {
+  return { ...entry, parts: [...(entry.parts ?? []), part] }
+}
+
+/**
+ * 收尾定案：把最后一段正文标成结论。
+ *
+ * 没有这一步，过程话术和结论永远是同一堆文字 —— 用户得自己从里面找答案。
+ * 定案后：answer 常显，前面的 text/tool/note 折叠。
+ *
+ * 关键：不能只看数组末尾。收尾时服务端会先发几条 task.note（临时文件、改动统计），
+ * 末尾往往不是文字。只看末尾就会新加一个 answer，把结论原文留在过程区，
+ * 造成「自言自语又出现在交付里」。所以要从后往前找第一段正文。
+ */
+function settleAnswer(parts: Part[], answerText: string): Part[] {
+  const index = lastTextIndex(parts)
+  if (index < 0) return [...parts, { kind: 'answer', id: nextId(), text: answerText }]
+  return [
+    ...parts.slice(0, index),
+    { kind: 'answer', id: parts[index].id, text: answerText },
+    ...parts.slice(index + 1),
+  ]
+}
+
+/** 最后一段正文（失败 / 中断时拿它拼结论） */
+function lastText(parts: Part[]): string {
+  for (let index = parts.length - 1; index >= 0; index -= 1) {
+    const part = parts[index]
+    if (part.kind === 'text' || part.kind === 'answer') return part.text
+  }
+  return ''
+}
+
 export function applyEvent(entry: Entry, event: RunEvent): Entry {
   switch (event.type) {
-    case 'tool.call':
+    case 'tool.call': {
       /* 用 callId 当行 id，后面的 tool.result 才能补耗时与结果 */
-      return withTrace(entry, {
+      const next = withTrace(entry, {
         id: event.callId,
         kind: 'progress',
         text: event.text ?? [event.tool, event.target].filter(Boolean).join('：'),
@@ -31,6 +97,9 @@ export function applyEvent(entry: Entry, event: RunEvent): Entry {
         command: event.command,
         files: event.files,
       })
+      /* 工具也进 parts：它把前后两段正文隔开，顺序才留得住 */
+      return appendPart(next, { kind: 'tool', id: event.callId })
+    }
 
     case 'tool.result':
       return patchTrace(entry, event.callId, (item) => ({
@@ -45,23 +114,44 @@ export function applyEvent(entry: Entry, event: RunEvent): Entry {
         approval: { id: event.approvalId, command: event.command, reason: event.reason, level: event.level },
       }
 
-    case 'task.note':
-      return withTrace(entry, { id: nextId(), kind: 'note', text: event.text })
+    case 'task.note': {
+      const id = nextId()
+      const next = withTrace(entry, { id, kind: 'note', text: event.text })
+      return appendPart(next, { kind: 'note', id, text: event.text })
+    }
 
-    case 'context.compacted':
-      return withTrace(entry, {
-        id: nextId(),
+    case 'context.compacted': {
+      const id = nextId()
+      const next = withTrace(entry, {
+        id,
         kind: 'progress',
         text: `压缩上下文，丢弃 ${event.dropped} 条`,
         detail: event.summary,
       })
+      return appendPart(next, { kind: 'note', id, text: `压缩上下文，丢弃 ${event.dropped} 条` })
+    }
 
-    case 'text.delta':
-      return { ...entry, text: (entry.text ?? '') + event.text }
+    case 'text.delta': {
+      const parts = appendText(entry.parts ?? [], event.text, event.round)
+      return { ...entry, parts, text: textOf(parts) }
+    }
+
+    /**
+     * 这一轮被服务端判定不能用（真实性守卫 / 交付前自查打回重写）。
+     * 标成 retracted，界面把它放进折叠区，不参与交付。
+     */
+    case 'text.retract': {
+      const parts = (entry.parts ?? []).map((part) =>
+        part.kind === 'text' && part.round === event.round ? { ...part, retracted: true } : part,
+      )
+      return { ...entry, parts }
+    }
 
     /* 服务端核出正文里有不存在的图片地址，整段换成修正后的版本 */
-    case 'text.replace':
-      return { ...entry, text: event.text }
+    case 'text.replace': {
+      const parts = replaceLastText(entry.parts ?? [], event.text)
+      return { ...entry, parts, text: textOf(parts) }
+    }
 
     /* 模型提议开会/开工：挂到消息上，等用户点确认 */
     case 'session.proposed':
@@ -77,13 +167,13 @@ export function applyEvent(entry: Entry, event: RunEvent): Entry {
       return { ...entry, skillProposal: event.proposal }
 
     /* 用户说了「记住：…」，已经写进去了。这条要留痕，否则用户不知道记住了什么 */
-    case 'memory.remembered':
-      return withTrace(entry, {
-        id: nextId(),
-        kind: 'note',
-        text: `已记住（${event.kind === 'profile' ? '长期偏好' : '项目事实'}）：${event.text}`
-          + (event.superseded ? `（旧说法「${event.superseded}」已失效）` : ''),
-      })
+    case 'memory.remembered': {
+      const text = `已记住（${event.kind === 'profile' ? '长期偏好' : '项目事实'}）：${event.text}`
+        + (event.superseded ? `（旧说法「${event.superseded}」已失效）` : '')
+      const id = nextId()
+      const next = withTrace(entry, { id, kind: 'note', text })
+      return appendPart(next, { kind: 'note', id, text })
+    }
 
     /* 提炼出的候选：逐条确认，不自动入库 */
     case 'memory.proposed':
@@ -106,6 +196,15 @@ export function applyEvent(entry: Entry, event: RunEvent): Entry {
       const note = outcome.type === 'failed'
         ? `\n\n> 运行中止：${outcome.message}`
         : ''
+      /**
+       * 定案：成功的结论用服务端给的 summary（它就是收尾轮的正文，权威）；
+       * 失败/中断没有完整结论，用最后一段正文 + 提示，避免把过程话术也当成结论。
+       */
+      const parts = entry.parts ?? []
+      const answerText = outcome.type === 'success'
+        ? tail
+        : `${lastText(parts)}${note}`.trim() || tail
+      const settled = parts.length ? settleAnswer(parts, answerText) : parts
       return {
         ...entry,
         running: false,
@@ -113,11 +212,27 @@ export function applyEvent(entry: Entry, event: RunEvent): Entry {
         failed: outcome.type === 'failed',
         elapsed: spent,
         ms: spent,
-        text: entry.text ? `${entry.text}${note}` : (note.trim() || tail),
+        text: answerText,
+        parts: settled.length ? settled : undefined,
       }
     }
 
     default:
       return entry
+  }
+}
+
+/**
+ * 外部恢复场景用：刷新时正在跑的回复、服务端补回的历史运行。
+ *
+ * 它们没有经过 run.finished，parts 里最后一段还停在 text。
+ * 这里补一次定案，免得「过程」和「结论」又混在一起。
+ */
+export function settleEntry(entry: Entry, answerText: string): Entry {
+  const parts = entry.parts ?? []
+  return {
+    ...entry,
+    text: answerText,
+    parts: parts.length ? settleAnswer(parts, answerText) : undefined,
   }
 }

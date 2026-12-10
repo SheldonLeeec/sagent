@@ -14,11 +14,7 @@ desktop/release*/
 # 打包产物
 build/
 release/
-release-app/
-release-app2/
-release-app3/
-release-app4/
-release-app5/
+release-app*/
 download/
 releases/
 sagent_download/

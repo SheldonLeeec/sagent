@@ -221,14 +221,22 @@ export type RunEvent =
     durationMs?: number
   }
   | { type: 'task.note'; taskId: string; text: string }
-  | { type: 'text.delta'; taskId: string; text: string }
+  | { type: 'text.delta'; taskId: string; text: string; round?: number }
   /**
    * 整段替换已流出的正文。
    *
    * 用途单一：收尾时发现正文里引用了不存在的图片地址（模型偶尔会编），
    * 流式已把原文送到前端，只能发一次修正把它换掉。
    */
-  | { type: 'text.replace'; taskId: string; text: string; dropped: number }
+  | { type: 'text.replace'; taskId: string; text: string; dropped: number; round?: number }
+  /**
+   * 这一轮的话被判定不能用。
+   *
+   * 真实性守卫（说了没证据的完成声明）和交付前自查拦下时，会让模型重写；
+   * 被拦下的那一稿是模型自己都否掉的中间稿，留在正文里就是「先说错、再更正」。
+   * 前端收到后把它降级到折叠区，不参与交付。
+   */
+  | { type: 'text.retract'; taskId: string; round?: number }
   /** 模型提议开会/开工。只是提议，用户点确认才真的开始 */
   | { type: 'session.proposed'; taskId: string; proposal: SessionProposal }
   /**

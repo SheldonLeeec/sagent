@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { DiffPanel } from './DiffPanel'
 import { Chevron, Copy, Pencil, Refresh, Clock, Folder, Spark, Cpu, Check } from './icons'
-import type { Conversation, Entry, TraceItem } from './data'
+import type { Conversation, Entry, Part, TraceItem } from './data'
 import { Markdown } from './MarkdownView'
 import { thumbSrc } from './img'
 
@@ -117,6 +117,56 @@ function TraceList({ items, live }: { items: TraceItem[]; live?: boolean }) {
       <button className="trace-fold" onClick={() => setExpanded(true)}>
         还有 {items.length - TRACE_FOLD_AT} 条 · 展开
       </button>
+    </div>
+  )
+}
+
+/**
+ * 这段文字是「内容」还是「过程话术」。
+ *
+ * 判据不是发生在第几轮，而是有没有结构：围栏组件、图片、表格——
+ * 这些是模型真正做出来的东西，不该因为「发生在中间」就被折叠。
+ * 只有纯口头的过渡（「我先看看」「换个方式」）才进折叠区。
+ */
+function isRichText(text: string): boolean {
+  return /:::|!\[|\n\s*\|/.test(text) || text.trim().length > 300
+}
+
+/**
+ * 这段是在「跟用户对话」，不是「给用户答案」。
+ *
+ * 典型形态：道歉、解释上一轮哪里错了、摆出 A/B 让用户选、问「要不要我再…」。
+ * 这类话即使很长、带表格，也不该出现在交付正文里 —— 用户要的是结果，不是过程里的商量。
+ */
+function isProcessTalk(text: string): boolean {
+  return /你希望我|要不要我|由你决定|你想让我|你说得对|我上一轮|上一轮我|修正清单|先说明|需要说明的是|我判断是这个原因|我还没拿到|这是计划，不是结果|凭印象|补一句上一轮|我确实没有/.test(text)
+}
+
+/**
+ * 跑完之后的过程：按 parts 的真实顺序铺开。
+ *
+ * 为什么不用 trace：trace 只有工具调用，模型中间说的话不在里面，
+ * 顺序也被拆散了。parts 才是「说一句 → 调个工具 → 再说一句」的原始次序。
+ * 工具行仍复用 TraceRow，去 trace 里查耗时和改动文件。
+ */
+function ProcessList({ parts, trace }: { parts: Part[]; trace: TraceItem[] }) {
+  const byId = new Map(trace.map((item) => [item.id, item]))
+  const rows = parts.filter((part) => part.kind !== 'answer')
+  if (!rows.length) return null
+  return (
+    <div className="trace process">
+      {rows.map((part) => {
+        if (part.kind === 'text') {
+          return (
+            <div className="process-text" key={part.id}>
+              <Markdown text={part.text} />
+            </div>
+          )
+        }
+        const item = byId.get(part.id)
+          ?? (part.kind === 'note' ? { id: part.id, kind: 'note' as const, text: part.text } : undefined)
+        return item ? <TraceRow key={part.id} item={item} /> : null
+      })}
     </div>
   )
 }
@@ -371,6 +421,22 @@ function AssistantEntry({ entry, onRegenerate, onProposal, onDismissProposal, on
   const now = useClock(entry.running)
   const elapsed = entry.running && entry.startedAt ? now - entry.startedAt : entry.elapsed ?? entry.ms
   const trace = entry.trace ?? []
+  const parts = entry.parts ?? []
+  /**
+   * 有结构的内容（卡片 / 图组 / 表格 / 长文）留在正文，
+   * 只有纯过渡话术进折叠区。
+   *
+   * 之前只认「最后一段」是结论，结果中间那轮做出来的完整报告被折叠，
+   * 最后只剩一句收尾 —— 用户要看的成果反而藏起来了。
+   */
+  const isContent = (part: Part): boolean =>
+    part.kind === 'text' && !part.retracted && isRichText(part.text) && !isProcessTalk(part.text)
+  const contentParts = parts.filter(isContent)
+  const processParts = parts.filter((part) => part.kind !== 'answer' && !isContent(part))
+  /* 结论本身若是自我检讨/商量，就不能占正文主位，否则整条交付看起来答非所问 */
+  const answerIsTalk = Boolean(entry.text) && isProcessTalk(entry.text)
+  /* 有 parts 用 parts 铺过程（保序），老会话没有 parts 就退回 trace */
+  const hasProcess = processParts.length > 0 || trace.length > 0
 
   return (
     <article className={entry.running ? 'entry running' : 'entry'}>
@@ -384,28 +450,46 @@ function AssistantEntry({ entry, onRegenerate, onProposal, onDismissProposal, on
         <>
           {trace.length > 0 && <TraceList items={trace} live />}
           {/* 运行中也要把已收到的文字画出来，否则用户只能干等，最后「一口气」蹦出来 */}
-          {entry.text
-            ? (
-              <div className="assistant-body streaming">
-                <Markdown text={entry.text} streaming />
-                <span className="type-caret" />
-              </div>
-            )
-            : <p className="trace-wait"><i />等待模型响应…</p>}
+          {entry.text && (
+            <div className="assistant-body streaming">
+              <Markdown text={entry.text} streaming />
+              <span className="type-caret" />
+            </div>
+          )}
+          {/* 最下面常驻一条运行状态：小点在跳，用户才知道它还在干活，而不是卡住了 */}
+          <div className="run-live" role="status" aria-live="polite">
+            <span className="run-dots" aria-hidden><i /><i /><i /></span>
+            <span>{entry.text ? '正在运行' : '正在思考'}</span>
+          </div>
         </>
       ) : (
         <>
-          {(trace.length > 0 || elapsed !== undefined) && (
-            <button className={entry.failed ? 'run-summary failed' : 'run-summary'} aria-expanded={open} onClick={() => { if (trace.length) setOpen((value) => !value) }}>
+          {/* 结论在上、过程在下：展开过程时不该把答案挤出视野 */}
+          {entry.text && !answerIsTalk && <div className="assistant-body"><Markdown text={entry.text} /></div>}
+          {/* 收尾若是检讨/商量，降级成说明，别占正文主位 */}
+          {entry.text && answerIsTalk && (
+            <div className="assistant-body answer-talk"><Markdown text={entry.text} /></div>
+          )}
+          {/* 中间轮次做出来的卡片 / 图组 / 长文：是成果，不是过程，完整显示 */}
+          {contentParts.map((part) => (
+            <div className="assistant-body" key={part.id}>
+              <Markdown text={part.kind === 'text' ? part.text : ''} />
+            </div>
+          ))}
+          {(hasProcess || elapsed !== undefined) && (
+            <button className={entry.failed ? 'run-summary failed' : 'run-summary'} aria-expanded={open} onClick={() => { if (hasProcess) setOpen((value) => !value) }}>
               <span>{entry.failed ? '失败' : entry.stopped ? '已停止' : '已完成'} {fmtDuration(elapsed)}</span>
-              {trace.length > 0 && <Chevron size={11} className="chev" />}
+              {hasProcess && <Chevron size={11} className="chev" />}
             </button>
           )}
-          {open && trace.length > 0 && <TraceList items={trace} />}
+          {open && hasProcess && (
+            processParts.length > 0
+              ? <ProcessList parts={parts} trace={trace} />
+              : <TraceList items={trace} />
+          )}
         </>
       )}
 
-      {!entry.running && entry.text && <div className="assistant-body"><Markdown text={entry.text} /></div>}
       <ApprovalCard entry={entry} onApprove={onApprove} />
       {!entry.running && entry.proposal && (
         <ProposalCard entry={entry} onAccept={onProposal} onDismiss={onDismissProposal} onEditRoles={onEditRoles} />

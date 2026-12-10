@@ -1242,6 +1242,26 @@ label { display: grid; gap: 5px; color: var(--text); font-size: 12px; }
 
 /* ---------- 对话运行态：过程行 + 关键节点 ---------- */
 .entry.running .assistant-heading .meta.live { color: var(--accent); }
+
+/* 运行中底部的状态条：三个点轮流亮，表示还在干活 */
+.run-live {
+  display: flex; align-items: center; gap: 8px;
+  padding: 10px 2px 2px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.run-dots { display: inline-flex; gap: 3px; }
+.run-dots i {
+  width: 5px; height: 5px; border-radius: 50%;
+  background: var(--accent);
+  animation: runDot 1.2s ease-in-out infinite;
+}
+.run-dots i:nth-child(2) { animation-delay: .16s; }
+.run-dots i:nth-child(3) { animation-delay: .32s; }
+@keyframes runDot {
+  0%, 60%, 100% { opacity: .25; transform: translateY(0); }
+  30% { opacity: 1; transform: translateY(-3px); }
+}
 .trace { display: grid; gap: 1px; margin: 2px 0 8px; }
 
 .trace-row {
@@ -1261,6 +1281,21 @@ label { display: grid; gap: 5px; color: var(--text); font-size: 12px; }
 .trace-row.note .trace-head { padding-block: 8px; }
 .trace-row.note .trace-text { color: var(--text); font-size: 13.5px; line-height: 1.7; }
 .trace-row.note .trace-icon { color: var(--accent); margin-top: 4px; }
+
+/* 过程里模型说的话：灰一点、小一点，和工具行区分开，但别抢结论的注意力 */
+.process-text {
+  padding: 4px 8px 6px 30px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+.process-text > :first-child, .process-text .md > :first-child { margin-top: 0; }
+.process-text > :last-child, .process-text .md > :last-child { margin-bottom: 0; }
+.process-text h1, .process-text h2, .process-text h3 { font-size: 13px; margin: 8px 0 4px; }
+.process-text pre { font-size: 11.5px; }
+
+/* 收尾如果是检讨/商量：弱化成说明，不占结论的位置 */
+.answer-talk { color: var(--muted); font-size: 13px; }
 
 .trace-chev { flex: none; margin-top: 4px; color: var(--muted-2); transition: transform .16s ease; }
 .trace-row.open .trace-chev { transform: rotate(90deg); }

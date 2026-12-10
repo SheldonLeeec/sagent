@@ -26,11 +26,12 @@ import { createRunStore } from './runtime/runStore'
 import { createMockAdapter } from './runtime/adapters/mock'
 import { createHttpAdapter } from './runtime/adapters/http'
 import { createHttpTransport } from './runtime/transport'
-import { applyEvent } from './runtime/project'
+import { applyEvent, settleEntry } from './runtime/project'
 import { chatSpec } from './runtime/spec'
 import { api, toProvider } from './api'
 import { createServerStore } from './runtime/store'
 import type { Store } from './runtime/store'
+import { inBackground, notifyTaskDone, playDoneSound } from './notify'
 
 /** 会话/工作区 id 用时间戳 + 递增，避免刷新后 seq 归零撞号。 */
 let localSeq = 0
@@ -61,7 +62,7 @@ function reviveWorkspaces(list: Workspace[]): Workspace[] {
     conversations: workspace.conversations.map((chat) => ({
       ...chat,
       entries: chat.entries.map((entry) => entry.running
-        ? { ...entry, running: false, stopped: true, text: entry.text || '上次运行被中断，没有留下结论。' }
+        ? settleEntry({ ...entry, running: false, stopped: true }, entry.text || '上次运行被中断，没有留下结论。')
         : entry),
     })),
   }))
@@ -126,13 +127,12 @@ export function App() {
             const hit = found.find((item) => item.runId === entry.id)
             if (!hit) return entry
             const status = hit.run.status
-            return {
+            return settleEntry({
               ...entry,
               running: false,
               stopped: status !== 'done',
               failed: status === 'failed',
-              text: hit.run.summary || entry.text,
-            }
+            }, hit.run.summary || entry.text)
           }),
         })),
       })))
@@ -450,7 +450,23 @@ export function App() {
       ...(images?.length ? { images } : {}),
     })
     runs.start(spec, {
-      onEvent: (event) => updateEntry(workspaceId, conversationId, entryId, (entry) => applyEvent(entry, event)),
+      onEvent: (event) => {
+        updateEntry(workspaceId, conversationId, entryId, (entry) => applyEvent(entry, event))
+        if (event.type !== 'run.finished') return
+        const outcome = event.outcome
+        /* 自己按的停止不提醒；人就在窗口前也不打扰 */
+        if (outcome.type === 'cancelled' || !inBackground()) return
+        const kind = outcome.type === 'success'
+          ? 'success'
+          : outcome.type === 'failed' ? 'failed' : 'interrupt'
+        const summary = outcome.type === 'success'
+          ? outcome.result.summary
+          : outcome.type === 'failed'
+            ? outcome.message
+            : outcome.type === 'interrupt' ? (outcome.interrupts[0]?.text ?? '') : ''
+        notifyTaskDone(summary, kind)
+        playDoneSound()
+      },
     })
   }
 
@@ -873,7 +889,7 @@ export function App() {
       .find((entry) => entry.kind === 'user')?.text ?? conversation.title
     const startedAt = Date.now()
     updateEntry(wsId, convId, entryId, (entry) => ({
-      ...entry, text: '', trace: [], running: true, stopped: false,
+      ...entry, text: '', trace: [], parts: [], running: true, stopped: false,
       startedAt, elapsed: undefined, ms: undefined,
     }))
     startRun(wsId, convId, entryId, goal, conversation.entries.slice(0, Math.max(index, 0)))
