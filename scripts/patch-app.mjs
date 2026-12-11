@@ -44,7 +44,27 @@ function runningApp() {
   }
 }
 
-/** 找最新的 release-appN：按目录名里的数字排，不按时间（时间会被复制/解压打乱） */
+/**
+ * 桌面快捷方式指向的那一份 —— 也就是用户真正在双击的那个。
+ *
+ * 这条排在 release-appN 之前是有原因的：release-appN 是打包中间产物，
+ * 用户装完就把 exe 拷到别处（sagent_download）在用了。补丁打到中间产物上，
+ * 用户看到的是「明明修了却没生效」—— 这件事已经发生过一次。
+ */
+async function installedApp() {
+  for (const name of ['sagent_download', 'Sagent', 'sagent']) {
+    const unpacked = join(name, 'resources', 'app.asar.unpacked')
+    if (await stat(unpacked).then(() => true).catch(() => false)) return { root: name, unpacked }
+  }
+  return null
+}
+
+/**
+ * 找最新的 release-appN：按目录名里的数字排，不按时间（时间会被复制/解压打乱）。
+ *
+ * 必须验 dist/index.html 在 —— 删到一半的目录会只剩 app.asar，
+ * 挑中它等于把补丁打进一个空壳，而且不会报错。
+ */
 async function newestRelease() {
   const entries = await readdir('.', { withFileTypes: true })
   const candidates = entries
@@ -53,7 +73,8 @@ async function newestRelease() {
     .sort((left, right) => right.version - left.version)
   for (const candidate of candidates) {
     const unpacked = join(candidate.name, 'win-unpacked', 'resources', 'app.asar.unpacked')
-    if (await stat(unpacked).then(() => true).catch(() => false)) return { root: candidate.name, unpacked }
+    if (!existsSync(join(unpacked, 'dist', 'index.html'))) continue
+    return { root: candidate.name, unpacked }
   }
   return null
 }
@@ -66,10 +87,10 @@ function unpackedOf(root) {
 
 const target = dirArg
   ? { root: dirArg.slice(6), unpacked: unpackedOf(dirArg.slice(6)) }
-  : runningApp() ?? await newestRelease()
+  : runningApp() ?? await installedApp() ?? await newestRelease()
 
 if (!target) {
-  console.error('[patch] 没找到正在运行的应用，也没有 release-app*/win-unpacked')
+  console.error('[patch] 没找到正在运行的应用，也没有装好的目录（sagent_download / release-appN）')
   process.exit(1)
 }
 
