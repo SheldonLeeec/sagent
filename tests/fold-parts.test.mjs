@@ -88,3 +88,47 @@ test('被打回的草稿不进 entry.text（运行中也不该把旧答案混进
   const { content } = splitParts(entry.parts)
   assert.deepEqual(content.map((part) => part.id), ['b'])
 })
+
+/* ── 产物不随文字撤回 ── */
+
+const ART = ':::artifact {"id":"eclipse-geometry","title":"月食几何","kind":"html"}\n<div>canvas</div>\n:::'
+
+test('被 claim 拦截时，段落里的产物留下、文字折叠（2026-12-11：月食交互模型被藏进「已完成」）', async () => {
+  const { applyEvent } = await import('../src/runtime/project.ts')
+  let entry = replyEntry([])
+  entry = applyEvent(entry, { type: 'text.delta', taskId: 'r', text: `这是模型本身。\n\n${ART}\n\n拖动看结果。`, round: 0 })
+  entry = applyEvent(entry, { type: 'text.retract', taskId: 'r', round: 0 })
+
+  const { content, process } = splitParts(entry.parts ?? [])
+  assert.ok(content.some((part) => String(part.text).includes('eclipse-geometry')), '产物必须留在正文')
+  assert.ok(!content.some((part) => String(part.text).includes('拖动看结果')), '文字该折叠')
+  assert.ok(process.every((part) => part.kind === 'text' && part.retracted))
+})
+
+test('没含产物的段落，撤回行为不变（整段折叠）', async () => {
+  const { applyEvent } = await import('../src/runtime/project.ts')
+  let entry = replyEntry([])
+  entry = applyEvent(entry, { type: 'text.delta', taskId: 'r', text: '纯文字草稿', round: 0 })
+  entry = applyEvent(entry, { type: 'text.retract', taskId: 'r', round: 0 })
+
+  const { content, process } = splitParts(entry.parts ?? [])
+  assert.equal(content.length, 0)
+  assert.deepEqual(process.map((part) => part.kind), ['text'])
+})
+
+test('定案时，早轮次里的产物不会被当成过渡话折掉', () => {
+  const before = [
+    { kind: 'text', id: 'a', text: `先给一版。\n\n${ART}\n\n以上。`, round: 0, retracted: true },
+    { kind: 'text', id: 'b', text: '这是模型本身。', round: 1 },
+    { kind: 'text', id: 'c', text: '最终答案', round: 2 },
+  ]
+  const settled = settleEntry(replyEntry(before), '最终答案')
+  const { content } = splitParts(settled.parts)
+
+  assert.ok(!content.some((part) => String(part.text).includes('这是模型本身')), '过渡话该折叠')
+  /* 产物原本在被打回的那段里 —— 它不该跟着消失，也不该被标成过渡话 */
+  const all = settled.parts ?? []
+  const withArtifact = all.filter((part) => String(part.text ?? '').includes('eclipse-geometry'))
+  assert.ok(withArtifact.length > 0, '产物不该消失')
+  assert.ok(withArtifact.every((part) => !part.superseded && !part.retracted), '产物不该被折叠')
+})

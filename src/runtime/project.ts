@@ -43,6 +43,33 @@ function appendText(parts: Part[], text: string, round?: number): Part[] {
   return [...parts, { kind: 'text', id: nextId(), text, round }]
 }
 
+/**
+ * 把一段正文按「产物围栏」切开，保持原有顺序。
+ *
+ * 为什么必须切开：产物和文字在同一段 markdown 里，而 `text.retract` 是按整段撤回的。
+ * 一句数字没证据被打回，整块产物就跟着消失 —— 而模型重写时往往不再带产物，
+ * 用户永远看不到那个已经画出来的模型（2026-12-11 实测：月食交互模型被折叠）。
+ *
+ * 规则：**产物是已经渲染出来的成果，不随文字撤回。**
+ */
+const ARTIFACT_BLOCK = /^:::(?:artifact|canvas|viz|figure|widget)\b[\s\S]*?\n:::[ \t]*(?=\n|$)/gm
+
+function sliceArtifacts(text: string): { text: string; keep: boolean }[] {
+  const out: { text: string; keep: boolean }[] = []
+  let last = 0
+  ARTIFACT_BLOCK.lastIndex = 0
+  for (let match = ARTIFACT_BLOCK.exec(text); match; match = ARTIFACT_BLOCK.exec(text)) {
+    if (match.index > last) out.push({ text: text.slice(last, match.index), keep: false })
+    out.push({ text: match[0], keep: true })
+    last = match.index + match[0].length
+  }
+  if (last < text.length) out.push({ text: text.slice(last), keep: false })
+  return out.filter((piece) => piece.text.trim())
+}
+
+/** 含产物围栏的正文：里面有一块不能折的东西 */
+const hasArtifact = (text: string): boolean => /^:::(?:artifact|canvas|viz|figure|widget)\b/m.test(text)
+
 /** 最后一段正文的下标：注意末尾可能是 tool/note（收尾时服务端会先补几条节点） */
 function lastTextIndex(parts: Part[]): number {
   for (let index = parts.length - 1; index >= 0; index -= 1) {
@@ -88,20 +115,32 @@ function settleAnswer(parts: Part[], answerText: string): Part[] {
    */
   const rewritten = parts.some((part) => part.kind === 'text' && part.retracted)
 
-  return parts.map((part, at): Part => {
-    if (at === index) return { kind: 'answer', id: part.id, text: answerText }
-    if (
-      rewritten
-      && part.kind === 'text'
+  return parts.flatMap((part, at): Part[] => {
+    if (at === index) return [{ kind: 'answer', id: part.id, text: answerText }]
+    if (part.kind !== 'text') return [part]
+
+    const supersededNow = rewritten
       && !part.retracted
       && part.round !== undefined
       && answerRound !== undefined
       && part.round < answerRound
-    ) {
-      /* 「你说得对，两处都需要处理」「维基百科超时了」这类过渡话，定案后属于过程 */
-      return { ...part, superseded: true }
+
+    /**
+     * 含产物的段要拆开：产物是已经渲染出来的成果，不跟着文字走。
+     * 两种情形都兜住 —— 刚被撤回的（retracted），和定案时发现的过渡话（superseded）。
+     */
+    if (hasArtifact(part.text) && (part.retracted || supersededNow)) {
+      return sliceArtifacts(part.text).map((piece): Part => (
+        piece.keep
+          ? { kind: 'text', id: nextId(), text: piece.text, round: part.round }
+          : part.retracted
+            ? { kind: 'text', id: nextId(), text: piece.text, round: part.round, retracted: true }
+            : { kind: 'text', id: nextId(), text: piece.text, round: part.round, superseded: true }
+      ))
     }
-    return part
+
+    if (supersededNow) return [{ ...part, superseded: true }]
+    return [part]
   })
 }
 
@@ -170,9 +209,18 @@ export function applyEvent(entry: Entry, event: RunEvent): Entry {
      * 标成 retracted，界面把它放进折叠区，不参与交付。
      */
     case 'text.retract': {
-      const parts = (entry.parts ?? []).map((part) =>
-        part.kind === 'text' && part.round === event.round ? { ...part, retracted: true } : part,
-      )
+      const parts = (entry.parts ?? []).flatMap((part): Part[] => {
+        if (part.kind !== 'text' || part.round !== event.round || part.retracted) return [part]
+        /* 一块都没切出来（没有产物）就整段撤回，跟原来一样 */
+        if (!hasArtifact(part.text)) return [{ ...part, retracted: true }]
+        return sliceArtifacts(part.text).map((piece): Part => ({
+          kind: 'text',
+          id: nextId(),
+          text: piece.text,
+          round: piece.keep ? part.round : undefined,
+          ...(piece.keep ? {} : { retracted: true }),
+        }))
+      })
       return { ...entry, parts }
     }
 
