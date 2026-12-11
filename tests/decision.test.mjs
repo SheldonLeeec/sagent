@@ -247,3 +247,36 @@ test('不相干的请求不会被模板路由误伤', () => {
   const out = decide({ userTurn: '讲讲阿波罗登月的流程', text: '第一步是发射，然后进入停泊轨道，接着做地月转移。' })
   assert.ok(!out.some((item) => item.template === 'liuyao'))
 })
+
+/* ── 空间关系：不需要动手，但表格表达不了 ── */
+
+test('月食原理 → 静态 SVG，不是表格（2026-12-11 实测：模型只给了 markdown 表格）', () => {
+  const out = run(
+    '给我展示一下月食的原理',
+    '地球在背后投出一个圆锥形的影子。本影锥在月球距离处直径约是月球的 2.6 倍。'
+    + '月球轨道相对黄道面倾斜约 5.1°，多数满月从影子上下方掠过。',
+  )
+  assert.equal(out[0]?.shape, 'svg')
+  assert.equal(out[0]?.role, 'overview')
+})
+
+test('「展示」也算「做」：不该被第一道闸门拦掉', () => {
+  const out = run('展示一下地球的影锥', '本影和半影是两个同轴的锥。')
+  assert.ok(out.length > 0)
+})
+
+test('纯解释且没有空间关系：仍然不出图', () => {
+  const out = run(
+    '为什么天是蓝的',
+    '大气分子对短波长的散射更强，蓝光被散射到各个方向，所以你抬头看到的是蓝的。',
+  )
+  assert.deepEqual(out, [])
+})
+
+test('有并列项的普通对比仍然给表格，不被空间规则抢走', () => {
+  const out = run(
+    '对比一下这几种存储',
+    '| 类型 | 速度 | 成本 |\n| SSD | 快 | 高 |\n| HDD | 慢 | 低 |\n| 磁带 | 最慢 | 最低 |',
+  )
+  assert.equal(out[0]?.shape, 'table')
+})

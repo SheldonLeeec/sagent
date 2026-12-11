@@ -46,7 +46,7 @@ const TEMPLATES: { match: RegExp; template: string; reason: string }[] = [
 ]
 
 /** 第 1 关：用户下一步是「读」还是「做」 */
-const ACTION = /(怎么|如何|步骤|流程|对比|比较|选|挑|哪个|区别|差别|看看|画|图|表|模拟|调|拖|试|算|多少|多久|多大|填|记录|设计|样式|配色|排版|页面|界面|首页|结构|原理|分级|写|生成|做一|整一|来一|帮我)/
+const ACTION = /(怎么|如何|步骤|流程|对比|比较|选|挑|哪个|区别|差别|看看|画|图|表|展示|演示|模拟|调|拖|试|算|多少|多久|多大|填|记录|设计|样式|配色|排版|页面|界面|首页|结构|原理|分级|写|生成|做一|整一|来一|帮我)/
 
 /** 反向闸门：这些是在问判断/立场，给文字更诚实 */
 const JUDGEMENT = /(你觉得|你认为|你建议|好不好|值得吗|该不该|是不是|有没有必要|靠不靠谱|值不值)/
@@ -57,6 +57,15 @@ const HIERARCHY = /(包括|分为|分为|由.{0,6}组成|上层|下层|外面|�
 
 /** 第 4 关：必须动手 */
 const INTERACTIVE = /(如果.{0,10}会|改变.{0,6}会|随.{0,6}变化|调大|调小|参数|滑块|拖|模拟|随时间|变化趋势)/
+
+/**
+ * 第 4 关（前半）：空间关系。
+ *
+ * 和 INTERACTIVE 分开是因为它们常被混为一谈 —— 月食不需要拖任何东西就能说清，
+ * 但它的本质是「月球进了影锥的哪一段」，表格列不出来。把两者绑在一起，
+ * 「不用动手」就会被误判成「不用画图」，最后交一张表格了事（2026-12-11 实测）。
+ */
+const SPATIAL = /(影锥|本影|半影|遮挡|挡住|挡光|倒影|影子|轨道面|黄道|轨道倾[斜角]|倾角|剖面|截面|几何|球面|极轴|仰角|方位角|掠过|上方.{0,4}掠过|下方.{0,4}掠过)/
 /** 第 4 关：外观 */
 const APPEARANCE = /(设计|样式|配色|排版|字体|首页|界面|页面|布局|视觉|好看)/
 /** 第 5 关：缺的信息只能由用户给 */
@@ -123,9 +132,10 @@ export function decide(features: Features): Proposal[] {
   const hasHierarchy = HIERARCHY.test(text)
   const wantsVisual = APPEARANCE.test(turn)
   const wantsInteractive = INTERACTIVE.test(turn) || INTERACTIVE.test(text)
+  const wantsSpatial = SPATIAL.test(turn) || SPATIAL.test(text)
   /* 用户明确要「看外观」或「自己动手」时，结构由产物本身提供 —— 正文不必是列表 */
   const structured = bullets >= 3 || rows >= 3 || nums >= 4 || hasSequence || hasHierarchy
-    || needsInput || wantsVisual || wantsInteractive
+    || needsInput || wantsVisual || wantsInteractive || wantsSpatial
   if (!structured) return []
 
   /* 太短的回答撑不起一张图：十几个字配一张卡，是「为了丰富」而不是「为了说清」 */
@@ -138,9 +148,12 @@ export function decide(features: Features): Proposal[] {
     proposals.push({ role: 'input', shape: 'form', reason: '缺的信息只能由用户给，问一句不如给张表' })
   }
 
-  /* 闸门 4：外观 / 动手 —— 这两类声明式组件表达不了 */
+  /* 闸门 4：外观 / 空间 / 动手 —— 这三类声明式组件表达不了 */
   if (wantsVisual) {
     proposals.push({ role: 'overview', shape: 'mockup', reason: '用户在问外观，静态图表答不了' })
+  } else if (wantsSpatial && !wantsInteractive) {
+    /* 空间关系不需要动手，但表格排不出来 —— 给静态图 */
+    proposals.push({ role: 'overview', shape: 'svg', reason: '是空间关系，表格表达不了谁在谁的影子里' })
   } else if (wantsInteractive) {
     proposals.push({ role: 'evidence', shape: 'interactive', reason: '要改变量才说得清，给可调参数' })
   } else {
@@ -178,7 +191,7 @@ export function explain(features: Features): string[] {
     `正文长度：${text.trim().length}`,
     `并列项 ${bulletLines(text)} / 表格行 ${tableRows(text)} / 数值 ${numbers(text)}`,
     `先后 ${SEQUENCE.test(text)} / 层级 ${HIERARCHY.test(text)}`,
-    `外观 ${APPEARANCE.test(turn)} / 动手 ${INTERACTIVE.test(turn) || INTERACTIVE.test(text)}`,
+    `外观 ${APPEARANCE.test(turn)} / 空间 ${SPATIAL.test(turn) || SPATIAL.test(text)} / 动手 ${INTERACTIVE.test(turn) || INTERACTIVE.test(text)}`,
     `判断类提问：${JUDGEMENT.test(turn)}`,
     `在反问用户：${ASK_BACK.test(text)}`,
   ]
