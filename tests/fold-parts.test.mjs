@@ -35,3 +35,56 @@ test('被打回的草稿仍进折叠区，工具与系统提示照旧', () => {
   assert.deepEqual(content.map((part) => part.id), ['b'])
   assert.deepEqual(process.map((part) => part.kind), ['text', 'note', 'tool'])
 })
+
+/* ── 多轮重写：过渡话不该留在正文 ── */
+
+import { settleEntry } from '../src/runtime/project.ts'
+
+const replyEntry = (parts) => ({ id: 'e', kind: 'reply', title: '实现工程师', text: '', parts })
+
+test('被打回重写后，早于最终答案的过程话进折叠区（2026-12-11 实测：正文区混入「你说得对，两处都需要处理」）', () => {
+  const before = [
+    { kind: 'text', id: 't0', text: '为了讲得准确，我先查看工作区里的原始素材清单。', round: 0, retracted: true },
+    { kind: 'tool', id: 'c1' },
+    { kind: 'text', id: 't1', text: '你说得对，两处都需要处理。', round: 1 },
+    { kind: 'tool', id: 'c2' },
+    { kind: 'text', id: 't2', text: '维基百科超时了。改用 NASA 官方来源。', round: 2 },
+    { kind: 'tool', id: 'c3' },
+    { kind: 'text', id: 't3', text: '最后要核实三个数字。', round: 3 },
+  ]
+  const settled = settleEntry(replyEntry(before), '查完了。订正表……')
+  const { content, process } = splitParts(settled.parts)
+
+  assert.equal(content.length, 0, '正文区不该有过程话术')
+  assert.equal(settled.text, '查完了。订正表……', '结论由服务端的 summary 定案')
+  assert.ok(
+    process.some((part) => part.kind === 'text' && part.superseded),
+    '过渡话应标成已替代',
+  )
+  assert.ok(process.some((part) => part.kind === 'text' && part.retracted))
+})
+
+test('没被打回的多轮：中间轮次的正文仍然是成果，保持常显', () => {
+  const before = [
+    { kind: 'text', id: 't0', text: '第一步先盘点素材，已经列成清单。', round: 0 },
+    { kind: 'tool', id: 'c1' },
+    { kind: 'text', id: 't1', text: '第二步做图，四张都取到了。', round: 1 },
+    { kind: 'tool', id: 'c2' },
+    { kind: 'text', id: 't2', text: '第三步收口。', round: 2 },
+  ]
+  const settled = settleEntry(replyEntry(before), '最终结论。')
+  const { content } = splitParts(settled.parts)
+
+  assert.equal(content.length, 2, '前两轮的正文应当常显')
+  assert.ok(content.every((part) => !part.superseded))
+})
+
+test('被打回的草稿不进 entry.text（运行中也不该把旧答案混进正文）', () => {
+  const entry = replyEntry([
+    { kind: 'text', id: 'a', text: '旧的错答案', round: 0, retracted: true },
+    { kind: 'text', id: 'b', text: '新的答案', round: 1 },
+  ])
+  /* textOf 在 text.delta 时更新 entry.text */
+  const { content } = splitParts(entry.parts)
+  assert.deepEqual(content.map((part) => part.id), ['b'])
+})

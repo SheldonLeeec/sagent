@@ -28,7 +28,7 @@ export type TraceItem = {
  * - answer：收尾结论，跑完后常显
  */
 export type Part =
-  | { kind: 'text'; id: string; text: string; round?: number; retracted?: boolean }
+  | { kind: 'text'; id: string; text: string; round?: number; retracted?: boolean; superseded?: boolean }
   | { kind: 'tool'; id: string }
   | { kind: 'note'; id: string; text: string }
   | { kind: 'answer'; id: string; text: string }

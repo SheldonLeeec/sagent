@@ -24,7 +24,14 @@ function patchTrace(entry: Entry, id: string, patch: (item: TraceItem) => TraceI
 
 /** parts 里所有正文片段拼起来：运行中给流式正文用，等价于旧版的 entry.text */
 function textOf(parts: Part[]): string {
-  return parts.map((part) => (part.kind === 'text' || part.kind === 'answer' ? part.text : '')).join('')
+  return parts
+    .map((part) => {
+      if (part.kind === 'answer') return part.text
+      /* 被打回、被替代的草稿不进正文 —— 否则运行中会把旧答案和过程话术混在一起显示 */
+      if (part.kind === 'text') return part.retracted || part.superseded ? '' : part.text
+      return ''
+    })
+    .join('')
 }
 
 /** 末尾是同一轮的 text 片段就接着写，否则新起一段（跨轮/工具打断都会断开） */
@@ -69,11 +76,33 @@ function appendPart(entry: Entry, part: Part): Entry {
 function settleAnswer(parts: Part[], answerText: string): Part[] {
   const index = lastTextIndex(parts)
   if (index < 0) return [...parts, { kind: 'answer', id: nextId(), text: answerText }]
-  return [
-    ...parts.slice(0, index),
-    { kind: 'answer', id: parts[index].id, text: answerText },
-    ...parts.slice(index + 1),
-  ]
+
+  const target = parts[index]
+  /* 只有 text 带 round；answer 是自己刚造出来的，不带 */
+  const answerRound = target.kind === 'text' ? target.round : undefined
+  /**
+   * 这一轮被打回过吗（存在 retracted 草稿）。
+   *
+   * 只有被打回过的会话才动更早轮次的正文 —— 那时它们已经被重写替代，
+   * 是「过程」。没被打回的会话保持原位常显（中间轮次的长文就是成果，不能折）。
+   */
+  const rewritten = parts.some((part) => part.kind === 'text' && part.retracted)
+
+  return parts.map((part, at): Part => {
+    if (at === index) return { kind: 'answer', id: part.id, text: answerText }
+    if (
+      rewritten
+      && part.kind === 'text'
+      && !part.retracted
+      && part.round !== undefined
+      && answerRound !== undefined
+      && part.round < answerRound
+    ) {
+      /* 「你说得对，两处都需要处理」「维基百科超时了」这类过渡话，定案后属于过程 */
+      return { ...part, superseded: true }
+    }
+    return part
+  })
 }
 
 /** 最后一段正文（失败 / 中断时拿它拼结论） */
@@ -235,9 +264,11 @@ export function applyEvent(entry: Entry, event: RunEvent): Entry {
  */
 export function splitParts(parts: Part[]): { content: Part[]; process: Part[] } {
   return {
-    content: parts.filter((part) => part.kind === 'text' && !part.retracted),
+    content: parts.filter((part) => part.kind === 'text' && !part.retracted && !part.superseded),
     process: parts.filter((part) =>
-      part.kind === 'tool' || part.kind === 'note' || (part.kind === 'text' && part.retracted)),
+      part.kind === 'tool'
+      || part.kind === 'note'
+      || (part.kind === 'text' && (part.retracted || part.superseded))),
   }
 }
 
