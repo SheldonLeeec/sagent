@@ -182,7 +182,7 @@ const COUNT_CLAIM = /(?:共|一共|总计|合计)\s*(\d{1,4})\s*(?:个|张|份|�
  *
  * 只认「这一轮」：跨轮的旧事实不该被拿来当证据，也不该被误伤。
  */
-async function unsupportedClaim(text: string, stepToolCalls: number, evidence: string): Promise<string | null> {
+export async function unsupportedClaim(text: string, stepToolCalls: number, evidence: string): Promise<string | null> {
   /**
    * 量出来的数字先查，且不看动词。
    *
@@ -190,9 +190,22 @@ async function unsupportedClaim(text: string, stepToolCalls: number, evidence: s
    * 只要这个数在工具输出里找不到，就是凭空来的。数字比动词诚实。
    */
   const flat = evidence.replace(/,/g, '')
+  /* 工具输出里出现过的所有数值，用来做近似比对 */
+  const pool = [...flat.matchAll(/-?\d+(?:\.\d+)?/g)]
+    .map((match) => Number(match[0]))
+    .filter((value) => Number.isFinite(value))
+
   for (const raw of new Set([...text.match(GROUPED_NUMBER) ?? [], ...text.match(LONG_NUMBER) ?? []])) {
     const bare = raw.replace(/,/g, '')
     if (evidence.includes(raw) || flat.includes(bare)) continue
+    /**
+     * 字面找不到不一定就是编的：模型会把 2861.6 写成「2,862」。
+     * 按 2% 容差比一遍数值，差得远才算凭空来的
+     * （2026-12-11 实测：这一句误判把整段含产物的回答打回了）。
+     */
+    const value = Number(bare)
+    const tolerance = Math.max(1, Math.abs(value) * 0.02)
+    if (Number.isFinite(value) && pool.some((item) => Math.abs(item - value) <= tolerance)) continue
     return `你写了「${raw}」，但这一轮的工具输出里没有这个数字`
   }
 
