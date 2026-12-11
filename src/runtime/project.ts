@@ -223,6 +223,25 @@ export function applyEvent(entry: Entry, event: RunEvent): Entry {
 }
 
 /**
+ * 折叠计划：哪些片段常显、哪些进「已完成」折叠区。
+ *
+ * 规则很简单，而且是**结构性的**：正文全部常显，折叠区只放工具行、系统提示
+ * 和被服务端打回的草稿。判据不再看「这段字多长」「有没有出现某个词」——
+ * 那种做法会把一篇完整的论证因为里面有一句「上一轮我」就折起来，
+ * 用户要看的答案恰好藏进折叠区（2026-12-11 实测复现）。
+ *
+ * 对照过的实现一致：assistant-ui「其它类型的 part 打断分组、原位渲染」，
+ * Vercel AI SDK 只折叠 reasoning，中文工程方案明确不做「中间叙述折叠进完成摘要」。
+ */
+export function splitParts(parts: Part[]): { content: Part[]; process: Part[] } {
+  return {
+    content: parts.filter((part) => part.kind === 'text' && !part.retracted),
+    process: parts.filter((part) =>
+      part.kind === 'tool' || part.kind === 'note' || (part.kind === 'text' && part.retracted)),
+  }
+}
+
+/**
  * 外部恢复场景用：刷新时正在跑的回复、服务端补回的历史运行。
  *
  * 它们没有经过 run.finished，parts 里最后一段还停在 text。

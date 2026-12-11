@@ -194,7 +194,7 @@ test('空产品卡（只有个「图:」没填东西）不该渲染成孤零零�
   assert.match(out, /正文照旧/)
 })
 
-test('会议条目：结论、纪要路径、「按结论开工」都出现在对话里', async () => {
+test('会议条目：结论和纪要回到对话，并询问是否搭建工作流', async () => {
   const { ChatView } = await server.ssrLoadModule('/src/ChatView.tsx')
   const conversation = {
     id: 'c1',
@@ -227,7 +227,8 @@ test('会议条目：结论、纪要路径、「按结论开工」都出现在�
 
   assert.match(out, /会议结论/)
   assert.match(out, /不拆独立包/)
-  assert.match(out, /按结论开工/)
+  assert.match(out, /需要按这个方案搭建工作流吗/)
+  assert.match(out, /确认搭建工作流/)
   assert.match(out, /docs\/会议纪要-2026-12-08-2031\.md/)
   assert.match(out, /6 次发言/)
 })

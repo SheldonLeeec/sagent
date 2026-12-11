@@ -1,7 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createRunRegistry } from '../server/runs.ts'
 import { executeWorkflow } from '../server/workflow.ts'
+import { workflowHandoffBrief } from '../server/workflowBrief.ts'
 
 /**
  * 工作流执行器：用假模型跑完整条流水线。
@@ -84,6 +88,55 @@ async function run(request, client) {
 const block = (id, kind = 'agent', roleId = 'implementer', label = id) => ({ id, kind, roleId, label })
 const edge = (from, to, loop) => ({ from, to, loop })
 
+test('多路上游交接使用同一个预算，提取结论、证据和交接', () => {
+  const item = {
+    label: '上游', text: '无关前言'.repeat(1000) + '\n## 结论\n方案甲\n## 依据\n复核通过\n## 交接\n保留输入约束',
+    refs: [{ id: 'doc-1', kind: 'doc' }],
+  }
+  const brief = workflowHandoffBrief(Array.from({ length: 16 }, () => item))
+  assert.ok(brief.length <= 2600)
+  assert.match(brief, /结论：方案甲/)
+  assert.match(brief, /依据：复核通过/)
+  assert.match(brief, /交接：保留输入约束/)
+  assert.match(brief, /doc-1/)
+  assert.doesNotMatch(brief, /无关前言/)
+})
+
+test('持久化后发来源会话结果事件，随后结束运行', async () => {
+  const request = makeRequest({
+    blocks: [block('a', 'input')], startId: 'a', source: { conversationId: 'origin' },
+  })
+  const { frames, snapshot } = await run(request, fakeClient())
+  assert.equal(snapshot.status, 'done')
+  const result = frames.findIndex(({ event }) => event.type === 'workflow.resulted')
+  const finished = frames.findIndex(({ event }) => event.type === 'run.finished')
+  assert.ok(result >= 0 && result < finished)
+  assert.equal(frames[result].event.conversationId, 'origin')
+  assert.equal(frames[result].event.outcome.type, 'success')
+})
+
+test('验收员独立读取工作区里引用的文件行，并能引用真实摘录', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-judge-read-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await mkdir(join(root, 'src'))
+  await writeFile(join(root, 'src', 'sample.ts'), 'export const proof = "workspace-only-evidence"\n')
+  const request = makeRequest({ blocks: [block('a', 'input')], startId: 'a', workspaceDir: root })
+  let sawFile = false
+  const client = { async *stream({ messages }) {
+    if (messages[0].content.includes('验收员')) {
+      const evidence = messages[1].content
+      sawFile = evidence.includes('src/sample.ts:1') && evidence.includes('workspace-only-evidence')
+      yield { type: 'text', text: JSON.stringify({
+        accepted: true, reason: '文件证据核实', evidence: ['workspace-only-evidence'],
+      }) }
+    } else yield { type: 'text', text: fill('工作区实现证据见 src/sample.ts:1') }
+    yield { type: 'done', reason: 'stop' }
+  } }
+  const { snapshot } = await run(request, client)
+  assert.equal(sawFile, true)
+  assert.equal(snapshot.status, 'done')
+})
+
 test('线性链：按顺序跑，每个节点拿到上游产出', async () => {
   const client = fakeClient((user) => user.includes('上游产出') ? '收到上游，继续' : '第一版方案')
   const request = makeRequest({
@@ -118,6 +171,235 @@ test('并行：同一波次的两个节点都会跑', async () => {
   assert.equal(snapshot.status, 'done')
   /* a + b + c + d = 4 次 */
   assert.equal(client.contentCalls, 4)
+})
+
+test('分层派发：B 的第二项须等第一项回给 B 后才能开始', async () => {
+  const request = makeRequest({
+    blocks: [block('a', 'input'), { ...block('b'), parentId: 'a' },
+      { ...block('c1'), parentId: 'b' }, { ...block('c2'), parentId: 'b' }, block('d', 'output')],
+    edges: [edge('a', 'b'), edge('b', 'c1'), edge('b', 'c2'), edge('c1', 'd'), edge('c2', 'd')],
+    startId: 'a',
+  })
+  const { snapshot, frames } = await run(request, fakeClient())
+  assert.equal(snapshot.status, 'done')
+  const events = frames.map((frame) => frame.event)
+  const firstReceipt = events.findIndex((event) => event.type === 'task.returned' && event.taskId === 'c1@1')
+  const secondStart = events.findIndex((event) => event.type === 'task.started' && event.taskId === 'c2@1')
+  assert.ok(firstReceipt >= 0 && secondStart > firstReceipt)
+  assert.equal(events[firstReceipt].to, 'b@1')
+  assert.equal(events[secondStart].parentId, 'b@1')
+  assert.equal(events[secondStart].depth, 3)
+  const bReturn = events.findIndex((event) => event.type === 'task.returned' && event.taskId === 'b@1')
+  const aReturn = events.findIndex((event) => event.type === 'task.returned' && event.taskId === 'a@1')
+  assert.ok(bReturn > secondStart && aReturn > bReturn)
+  assert.equal(events[bReturn].to, 'a@1')
+})
+
+test('较深的子树回传之后，同一派发者才派下一项', async () => {
+  const request = makeRequest({
+    blocks: [
+      block('a', 'input'), { ...block('b1'), parentId: 'a' }, { ...block('b2'), parentId: 'a' },
+      { ...block('c'), parentId: 'b1' },
+    ],
+    edges: [edge('a', 'b1'), edge('a', 'b2'), edge('b1', 'c')],
+    startId: 'a',
+  })
+  const result = await run(request, fakeClient())
+  assert.equal(result.snapshot.status, 'done')
+  const events = result.frames.map((frame) => frame.event)
+  const returned = events.findIndex((event) => event.type === 'task.returned' && event.taskId === 'b1@1')
+  assert.ok(returned >= 0)
+  assert.ok(events.findIndex((event) => event.type === 'task.started' && event.taskId === 'b2@1') > returned)
+})
+
+test('专项审核使用同一版本，审核拒绝后保留旧回执并核验新交付', async () => {
+  const base = fakeClient()
+  let inspections = 0
+  let checkpoint
+  const client = {
+    async *stream(request) {
+      if (request.messages[0].content.includes('本次专项验收条件')) {
+        inspections++
+        if (inspections === 1) {
+          yield { type: 'text', text: JSON.stringify({ accepted: false, reason: '需要修订', evidence: [] }) }
+          return
+        }
+      }
+      yield* base.stream(request)
+    },
+  }
+  const request = makeRequest({
+    blocks: [
+      block('a', 'input'),
+      { ...block('b'), parentId: 'a', reviews: [{ roleId: 'architect', criterion: '架构' }, { roleId: 'reviewer', criterion: '代码质量' }] },
+    ],
+    edges: [edge('a', 'b')],
+    startId: 'a',
+  })
+  const registry = createRunRegistry()
+  registry.create(request.runId)
+  await executeWorkflow(registry, request.runId, request, provider, 'k', client, {
+    store: { async save(value) { checkpoint = value } },
+  })
+  assert.equal(registry.snapshot(request.runId).status, 'done')
+  const receipts = checkpoint.reviews
+  assert.equal(receipts.length, 4)
+  assert.equal(receipts[0].version, receipts[1].version)
+  assert.equal(receipts[2].version, receipts[3].version)
+  assert.notEqual(receipts[0].version, receipts[2].version)
+  assert.ok(receipts.slice(2).every((item) => item.status === 'passed'))
+})
+
+test('验收服务中断后续跑保留产物，只重试验收', async () => {
+  let checkpoint
+  const store = { async save(value) { checkpoint = value } }
+  const base = fakeClient()
+  const request = makeRequest({ blocks: [block('a', 'input')], edges: [], startId: 'a' })
+  const registry = createRunRegistry()
+  registry.create(request.runId)
+  await executeWorkflow(registry, request.runId, request, provider, 'k', {
+    async *stream(input) {
+      if (input.messages[0].content.includes('验收员')) throw new Error('暂时不可用')
+      yield* base.stream(input)
+    },
+  }, { store })
+  assert.equal(checkpoint.status, 'failed')
+  const previous = checkpoint.candidates['a@1'].artifacts[0]
+  const resumed = checkpoint
+  registry.create('retry')
+  await executeWorkflow(registry, 'retry', request, provider, 'k', base, { store, resume: resumed })
+  assert.equal(checkpoint.status, 'done')
+  assert.equal(base.contentCalls, 1)
+  assert.deepEqual(checkpoint.artifacts[previous.id], previous)
+})
+
+test('拒绝分支跳过未选路径，合流读取实际执行分支', async () => {
+  const request = makeRequest({
+    blocks: [block('a', 'approval'), block('y', 'agent', 'implementer', '批准路径'), block('n', 'agent', 'reviewer', '拒绝路径'), block('z', 'output')],
+    edges: [
+      { from: 'a', to: 'y', when: 'approve' }, { from: 'a', to: 'n', when: 'reject' },
+      edge('y', 'z'), edge('n', 'z'),
+    ],
+    startId: 'a',
+  })
+  let checkpoint
+  const store = { async save(next) { checkpoint = next } }
+  const registry = createRunRegistry()
+  registry.create(request.runId)
+  const client = fakeClient()
+  await executeWorkflow(registry, request.runId, request, provider, 'k', client, { store })
+  assert.equal(checkpoint.status, 'waiting_input')
+  const resumed = { ...checkpoint, decisions: { [checkpoint.gate.id]: 'reject' } }
+  registry.create('wf-reject')
+  await executeWorkflow(registry, 'wf-reject', request, provider, 'k', client, { store, resume: resumed })
+  assert.equal(checkpoint.status, 'done')
+  assert.equal(checkpoint.outcomes.find((item) => item.nodeId === 'y').summary, '分支未选中')
+  assert.ok(checkpoint.outputs['n@1'])
+  assert.ok(checkpoint.outputs['z@1'])
+  assert.equal(client.contentCalls, 2)
+  assert.match(client.seen.at(-1).find((item) => item.role === 'user').content, /拒绝路径/)
+})
+
+test('A 发现缺口后由 B 提议补派，获批后保留已完成任务并再次复核', async () => {
+  const request = makeRequest({
+    blocks: [block('a', 'input', undefined, 'A'), { ...block('b', 'agent', 'architect', 'B'), parentId: 'a' },
+      { ...block('c', 'agent', 'implementer', '第一项'), parentId: 'b' }, block('z', 'output', undefined, '交付')],
+    edges: [edge('a', 'b'), edge('b', 'c'), edge('c', 'z')],
+    startId: 'a',
+  })
+  let checkpoint
+  const store = { async save(value) { checkpoint = value } }
+  const registry = createRunRegistry()
+  registry.create(request.runId)
+  const base = fakeClient()
+  let overallReviews = 0
+  const client = { async *stream(input) {
+    const system = input.messages[0].content
+    if (system.includes('对照用户原始目标') && ++overallReviews === 1) {
+      yield { type: 'text', text: JSON.stringify({ accepted: false, reason: '缺少边界验证', missing: '补一次边界验证', evidence: [] }) }
+      return
+    }
+    if (system.includes('被退回的直属派发者')) {
+      yield { type: 'text', text: JSON.stringify([{ label: '验证边界', roleId: 'implementer', instruction: '补齐边界验证证据' }]) }
+      return
+    }
+    yield* base.stream(input)
+  } }
+  await executeWorkflow(registry, request.runId, request, provider, 'k', client, { store })
+  assert.equal(checkpoint.status, 'waiting_input')
+  assert.equal(checkpoint.gate.revision, true)
+  assert.equal(checkpoint.revisionProposal.blocks.at(-1).parentId, 'b')
+  const proposal = checkpoint.revisionProposal
+  const originalOutput = checkpoint.outputs['c@1']
+  const approved = { ...request, blocks: proposal.blocks, edges: proposal.edges, revision: 1 }
+  const resume = { ...checkpoint, returned: checkpoint.returned.filter((id) => !proposal.reopen.includes(id.split('@')[0])) }
+  registry.create('wf-revised')
+  await executeWorkflow(registry, 'wf-revised', approved, provider, 'k', client, { store, resume })
+  assert.equal(checkpoint.status, 'done')
+  assert.equal(checkpoint.outputs['c@1'], originalOutput)
+  assert.ok(checkpoint.outputs['revision-1-1@1'])
+  assert.equal(checkpoint.terminal.result.status, 'done')
+  assert.equal(overallReviews, 2)
+})
+
+test('声称写过文件或跑过测试不能满足机器核验', async () => {
+  const client = fakeClient(() => '已经改了 sample.txt，且测试通过')
+  const request = makeRequest({
+    blocks: [block('a', 'input'), {
+      ...block('b'), parentId: 'a',
+      checks: [{ kind: 'changed', path: 'sample.txt' }, { kind: 'command', command: 'npm test' }],
+    }],
+    edges: [edge('a', 'b')],
+    startId: 'a',
+  })
+  const { snapshot, frames } = await run(request, client)
+  assert.equal(snapshot.status, 'failed')
+  assert.ok(frames.some(({ event }) => event.type === 'task.returned' && event.taskId === 'b@1'
+    && !event.verdict.accepted && event.result.summary.includes('缺少执行证据')))
+})
+
+test('并发上限覆盖节点的执行与验收', async () => {
+  const base = fakeClient()
+  let inflight = 0
+  let peak = 0
+  const client = {
+    async *stream(request) {
+      inflight++
+      peak = Math.max(peak, inflight)
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 5))
+        yield* base.stream(request)
+      } finally {
+        inflight--
+      }
+    },
+  }
+  const { snapshot } = await run(makeRequest({
+    blocks: [block('a', 'input'), block('b'), block('c'), block('d'), block('e', 'output')],
+    edges: [edge('a', 'b'), edge('a', 'c'), edge('a', 'd'), edge('b', 'e'), edge('c', 'e'), edge('d', 'e')],
+    startId: 'a',
+    maxConcurrency: 2,
+  }), client)
+  assert.equal(snapshot.status, 'done')
+  assert.equal(peak, 2)
+})
+
+test('检查点保存失败时不启动任何模型调用', async () => {
+  const request = makeRequest({
+    blocks: [block('a', 'input'), block('b', 'output')],
+    edges: [edge('a', 'b')],
+    startId: 'a',
+  })
+  const client = fakeClient()
+  const registry = createRunRegistry()
+  registry.create(request.runId)
+  await executeWorkflow(registry, request.runId, request, provider, 'k', client, {
+    store: { async save() { throw new Error('写入失败') } },
+  })
+  const snapshot = registry.snapshot(request.runId)
+  assert.equal(snapshot.status, 'failed')
+  assert.match(snapshot.outcome.message, /检查点保存失败/)
+  assert.equal(client.contentCalls, 0)
 })
 
 test('汇聚：下游同时拿到两个上游的产出', async () => {

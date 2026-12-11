@@ -32,7 +32,7 @@ export type ToolContext = {
    * 让工具能主动发事件。目前只有「提议开会/开工」用得上。
    * 工作流节点里不给 —— 节点不该自己去改用户的模式。
    */
-  emit?: (event: { type: 'session.proposed'; taskId: string; proposal: SessionProposal }) => void
+  emit?: (event: { type: 'session.proposed'; taskId: string; proposal: SessionProposal }) => boolean | void
   /** 当前 run 的 taskId，发事件时要带 */
   taskId?: string
   /**
@@ -303,7 +303,7 @@ export const builtinTools: Tool[] = [
 
   {
     name: 'write_file',
-    description: '写入或覆盖文件（需要完全访问权限）。**第一次写文件前先过一遍系统提示开头的「动手之前」**：这一轮如果要建/改 3 个以上文件、或分 3 个以上阶段，先调 propose_session 提议工作流，不要直接开工。',
+    description: '写入或覆盖文件（需要完全访问权限）。第一次写文件前先遵循系统提示里的任务路由和授权规则。',
     parameters: {
       type: 'object',
       properties: {
@@ -830,7 +830,7 @@ export const builtinTools: Tool[] = [
 
   {
     name: 'propose_session',
-    description: '该开会议（要多种角色互相拆台）或该跑工作流（能拆成多步、每步都要落地）时，用它向用户提议。**只是提议，不会真的开始** —— 用户点确认后才执行。任务有 3 个以上阶段、要建/改 3 个以上文件、或要在几个方案里选一个时，先提议再动手；提议之后先用一两句话给你的判断，别干等。',
+    description: '向用户提议开会议确认未定方案，或搭建有明确交付与验收的工作流。只提议一种本轮最合适的方式，等待用户确认。用现有角色 ID；缺少具体职责才填 gaps。',
     parameters: {
       type: 'object',
       properties: {
@@ -871,13 +871,15 @@ export const builtinTools: Tool[] = [
           topic,
           roleIds,
           gaps,
-          estimate: str(args.estimate).trim() || undefined,
+          estimate: kind === 'workflow' ? '执行额度将在草案上展示' : undefined,
         }
 
         if (!ctx.emit || !ctx.taskId) {
           return { ok: false, content: '当前环境不能提议（没有界面通道），请直接用文字建议用户去会议室/工作流页操作。' }
         }
-        ctx.emit({ type: 'session.proposed', taskId: ctx.taskId, proposal })
+        if (ctx.emit({ type: 'session.proposed', taskId: ctx.taskId, proposal }) === false) {
+          return { ok: false, content: '本轮已有提议，或该方式与用户明确选择冲突。请遵循当前选择。' }
+        }
 
         return {
           ok: true,

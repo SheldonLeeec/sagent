@@ -320,7 +320,7 @@ export function MeetingView({ state, onChange, onStart, onAnswer, onStop, onRese
                     if (!ok) setPlanFailed(true)
                   }}
                 >
-                  {planning ? '正在排…' : '按结论开工'}
+                  {planning ? '正在搭建…' : '确认搭建工作流'}
                 </button>
               )}
               {state.minutesPath && <span className="meta">纪要已存：{state.minutesPath}</span>}

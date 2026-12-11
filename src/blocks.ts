@@ -103,7 +103,7 @@ export function parseTimeline(body: string): TimelineItem[] {
 }
 
 /** 支持的名字；不在名单里的按代码块原样显示，不猜 */
-export const BLOCK_NAMES = ['compare', 'steps', 'metric', 'callout', 'timeline', 'gallery', 'product', 'html'] as const
+export const BLOCK_NAMES = ['compare', 'steps', 'metric', 'callout', 'timeline', 'gallery', 'product', 'html', 'artifact'] as const
 export type BlockName = typeof BLOCK_NAMES[number]
 
 export const isBlockName = (name: string): name is BlockName =>
@@ -122,6 +122,8 @@ const ALIASES: Record<string, BlockName> = {
   callout: 'callout', note: 'callout', tip: 'callout', warn: 'callout', info: 'callout',
   time: 'timeline', timeline: 'timeline',
   html: 'html', sandbox: 'html',
+  /* 「产物」的各种叫法：模型实测会写 canvas / viz / figure / widget */
+  artifact: 'artifact', canvas: 'artifact', viz: 'artifact', figure: 'artifact', widget: 'artifact',
 }
 
 export function resolveBlockName(name: string): BlockName | null {

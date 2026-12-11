@@ -13,6 +13,7 @@
  * 用法：node scripts/patch-app.mjs [--dir=release-app5] [--skip-build]
  */
 import { execFileSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { cp, readdir, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
@@ -57,8 +58,14 @@ async function newestRelease() {
   return null
 }
 
+/** 一个目录可能是「装好的应用」（resources/ 直接在根下），也可能是 electron-builder 的 win-unpacked */
+function unpackedOf(root) {
+  const candidates = [join(root, 'resources', 'app.asar.unpacked'), join(root, 'win-unpacked', 'resources', 'app.asar.unpacked')]
+  return candidates.find((candidate) => existsSync(candidate)) ?? candidates[0]
+}
+
 const target = dirArg
-  ? { root: dirArg.slice(6), unpacked: join(dirArg.slice(6), 'win-unpacked', 'resources', 'app.asar.unpacked') }
+  ? { root: dirArg.slice(6), unpacked: unpackedOf(dirArg.slice(6)) }
   : runningApp() ?? await newestRelease()
 
 if (!target) {

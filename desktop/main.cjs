@@ -28,15 +28,29 @@ const ENTRY = () => app.isPackaged
   ? path.join(process.resourcesPath, 'app.asar.unpacked', 'build', 'server', 'index.js')
   : path.join(__dirname, '..', 'build', 'server', 'index.js')
 
-function freePort(preferred) {
+function probePort(port) {
   return new Promise((resolve) => {
     const probe = net.createServer()
     probe.once('error', () => resolve(0))
-    probe.listen(preferred, '127.0.0.1', () => {
-      const port = probe.address().port
-      probe.close(() => resolve(port))
+    probe.listen(port, '127.0.0.1', () => {
+      const actual = probe.address().port
+      probe.close(() => resolve(actual))
     })
   })
+}
+
+/**
+ * 找一个能监听的端口：先试首选端口，被占用就往后顺延。
+ * 之前只试一个端口，8788 一旦被别的程序占住，应用会静默退出（用户看到的就是「双击没反应」）。
+ */
+async function freePort(preferred) {
+  const candidates = [preferred]
+  for (let offset = 1; offset <= 12; offset += 1) candidates.push(preferred + offset)
+  for (const candidate of candidates) {
+    const port = await probePort(candidate)
+    if (port) return port
+  }
+  return 0
 }
 
 function health(port) {
@@ -275,6 +289,13 @@ if (!app.requestSingleInstanceLock()) {
     const port = await freePort(Number(process.env.SAGENT_PORT) || 8788)
     if (!port) {
       console.error('没有可用端口')
+      /* 不能再静默退出：用户双击图标会以为程序坏了 */
+      dialog.showErrorBox(
+        'Sagent 无法启动',
+        '本地端口 8788–8800 全部被占用，服务起不来。\n\n' +
+        '常见原因：上一次的服务进程没退干净，或别的程序占了这些端口。\n' +
+        '可设置环境变量 SAGENT_PORT 指定其它端口后重试。',
+      )
       app.quit()
       return
     }

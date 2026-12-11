@@ -4,9 +4,11 @@ import { readFile } from 'node:fs/promises'
 import { dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { validateBranchEdges, validateFlow, validateDispatchParents } from '../shared/flow.ts'
+import { workflowDeliveryEntry } from '../shared/workflowDelivery.ts'
 import { pathToFileURL } from 'node:url'
-import { PROTOCOL_VERSION } from '../shared/protocol.ts'
+import { PROTOCOL_VERSION, WORKFLOW_TOKEN_BUDGET } from '../shared/protocol.ts'
 import type { ProviderTestResult, ProviderView, SkillView } from '../shared/protocol.ts'
 import {
   clearSecret,
@@ -35,14 +37,94 @@ import type { MemoryKind } from '../shared/protocol.ts'
 import { createMeetingRegistry, driveMeeting } from './meeting/index.ts'
 import { generatePlan } from './meeting/plan.ts'
 import { generateWorkflowPlan } from './workflowPlan.ts'
+import { draftWorkflowRoles } from './workflowRoles.ts'
 import { createSchedule, listSchedules, removeSchedule, runSchedule, tickSchedules, updateSchedule } from './schedules.ts'
 import { cancelPick, pickDirectory } from './pickDirectory.ts'
 import { browseDirectory } from './browse.ts'
 import { executeWorkflow } from './workflow.ts'
+import { appendArtifact, extractArtifacts, listArtifacts, listVersions, revertArtifact, saveArtifacts } from './artifacts.ts'
+import { reviseCode } from './artifactRevise.ts'
 import { openAICompatClient } from './model.ts'
 import { closeMcp, listMcpServers, loadMcpTools, mcpConfigPath, probeMcpServers, saveMcpServer } from './mcp.ts'
 import { registerTools } from './tools/index.ts'
-import type { MeetingRequest, RunRequest, WorkflowRequest } from '../shared/protocol.ts'
+import type { MeetingRequest, RunRequest, WorkflowGate, WorkflowRequest } from '../shared/protocol.ts'
+import type { WorkflowCheckpoint } from './checkpoint.ts'
+
+const startingWorkflows = new Map<string, { fingerprint: string; ready: Promise<boolean> }>()
+const workflowExecutions = new Set<string>()
+const workflowDecisions = new Map<string, { gateId: string; decision: unknown; ready: Promise<void> }>()
+const workflowTimers = new Map<string, ReturnType<typeof setTimeout>>()
+
+function cancelWorkflowTimer(id: string) {
+  const timer = workflowTimers.get(id)
+  if (timer) clearTimeout(timer)
+  workflowTimers.delete(id)
+}
+
+function scheduleWorkflowTimeoutList(checkpoint: WorkflowCheckpoint) {
+  if (checkpoint.status === 'waiting_input' && checkpoint.gate && !workflowTimers.has(checkpoint.runId)) {
+    scheduleWorkflowTimeout(checkpoint.runId, checkpoint.gate)
+  }
+}
+
+function scheduleWorkflowTimeout(id: string, gate: WorkflowGate, minDelay = 0) {
+  if (gate.expiresAt === undefined) return
+  cancelWorkflowTimer(id)
+  const timer = setTimeout(() => {
+    workflowTimers.delete(id)
+    void expireWorkflowGate(id, gate).catch((error: unknown) => {
+      console.warn('[sagent] 处理工作流超时失败', scrub(String(error)))
+    })
+  }, Math.max(minDelay, gate.expiresAt - Date.now()))
+  timer.unref()
+  workflowTimers.set(id, timer)
+}
+
+async function expireWorkflowGate(id: string, gate: WorkflowGate) {
+  if (!localCheckpoints.acquire(id)) {
+    scheduleWorkflowTimeout(id, gate, 100)
+    return
+  }
+  let launched = false
+  try {
+    const checkpoint = await localCheckpoints.load(id)
+    if (checkpoint?.status !== 'waiting_input' || checkpoint.gate?.id !== gate.id || checkpoint.gate.expiresAt === undefined) return
+    if (Date.now() < checkpoint.gate.expiresAt) {
+      scheduleWorkflowTimeout(id, checkpoint.gate, 50)
+      return
+    }
+    const decisions = { ...checkpoint.decisions, [gate.id]: 'timeout' as const }
+    const node = checkpoint.gate.taskId.split('@')[0]
+    const branch = checkpoint.request.edges.some((edge) => edge.from === node && edge.when === 'timeout')
+    const provider = getProvider(checkpoint.request.providerId)
+    const apiKey = provider && resolveKey(provider.id)
+    if (!branch || !provider || !apiKey || Object.keys(checkpoint.pendingWrites ?? {}).length) {
+      const reason = branch ? '人工关卡超时，需核对权限、模型配置或写入后再处理' : '人工关卡超时，没有配置超时分支'
+      await localCheckpoints.save({
+        ...checkpoint, at: Date.now(), status: branch ? 'failed' : 'cancelled', decisions,
+        gate: undefined, terminal: { type: 'failed', code: 'timeout', message: reason },
+      })
+      return
+    }
+    const runId = `wf-${randomUUID()}`
+    const request = { ...checkpoint.request, runId }
+    const saved: WorkflowCheckpoint = {
+      ...checkpoint, request, status: 'running', at: Date.now(), decisions, gate: undefined, terminal: undefined,
+    }
+    await localCheckpoints.save(saved)
+    registry.create(runId)
+    launched = true
+    workflowExecutions.add(runId)
+    void executeWorkflow(registry, runId, request, provider, apiKey, openAICompatClient, {
+      resume: saved, runId: id, onGate: (next) => scheduleWorkflowTimeout(id, next),
+    }).finally(() => {
+      workflowExecutions.delete(runId)
+      localCheckpoints.release(id)
+    })
+  } finally {
+    if (!launched) localCheckpoints.release(id)
+  }
+}
 
 /**
  * 本地服务：只监听 127.0.0.1，只接受本机来源。
@@ -682,84 +764,211 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   }
 
   /* 断点续跑：用检查点里的请求继续，新开一条 run，旧检查点保留审计 */
-  const resumeMatch = /^\/api\/workflows\/([^/]+)\/resume$/.exec(path)
+  const resumeMatch = /^\/api\/workflows\/([^/]+)\/(resume|decide)$/.exec(path)
   if (resumeMatch && method === 'POST') {
     const workflowId = decodeURIComponent(resumeMatch[1])
-    const checkpoint = await localCheckpoints.load(workflowId)
-    if (!checkpoint) {
-      fail(res, 404, '没有这个工作流的检查点')
-      return
-    }
-    if (checkpoint.status === 'done') {
-      fail(res, 409, '这个工作流已经跑完了，不需要继续')
-      return
-    }
-
-    /* 互斥：连点两次「继续」会起两条 run 写同一个检查点，
-       后写的覆盖先写的，已经花钱跑完的节点被抹掉，再续一次还要重跑 */
-    if (!localCheckpoints.acquire(checkpoint.runId)) {
-      fail(res, 409, '这条流水线正在续跑中，等它跑完再点')
-      return
-    }
-
     const body = await readBody(req, 64 * 1024) as Record<string, unknown>
-    const providerId = typeof body.providerId === 'string' ? body.providerId : checkpoint.request.providerId
-    const model = typeof body.model === 'string' ? body.model : checkpoint.request.model
-    const provider = getProvider(providerId)
-    const apiKey = provider ? resolveKey(provider.id) : null
-    if (!provider || !apiKey) {
-      localCheckpoints.release(checkpoint.runId)
-      fail(res, 400, 'provider 或密钥不可用')
+    const decide = resumeMatch[2] === 'decide'
+    const gateId = typeof body.gateId === 'string' ? body.gateId : ''
+    const decision = body.decision
+    if (decide && (!gateId || (decision !== 'approve' && decision !== 'reject' && decision !== 'cancel'))) {
+      fail(res, 400, '需要有效的关卡与决策')
       return
     }
-
-    const runId = `${checkpoint.runId}-r${Date.now().toString(36).slice(-4)}`
-    registry.create(runId)
-
-    /* 新额度：显式传了才算「重新授权」，预算从 0 起算（见 ORCHESTRATION §5）。
-       不传就沿用上次用量 —— 预算用尽过的流水线会立刻再次中止，这是刻意的：
-       无限续跑等于没有预算。 */
-    const asked = body.budget
-    const maxTokens = asked && typeof asked === 'object' && typeof (asked as { maxTokens?: unknown }).maxTokens === 'number'
-      ? Math.max(10_000, (asked as { maxTokens: number }).maxTokens)
-      : undefined
-    const request = {
-      ...checkpoint.request,
-      runId,
-      providerId,
-      model,
-      /* 没给新额度就沿用检查点里的旧额度；重置与否由 freshBudget 单独表达 */
-      budget: maxTokens ? { ...checkpoint.request.budget, maxTokens } : checkpoint.request.budget,
+    if (!localCheckpoints.acquire(workflowId)) {
+      const pending = decide ? workflowDecisions.get(workflowId) : undefined
+      if (pending?.gateId === gateId && pending.decision === decision) await pending.ready
+      const saved = decide ? await localCheckpoints.load(workflowId) : null
+      if (saved?.decisions?.[gateId] === decision && saved) {
+        send(res, 200, { runId: saved.request.runId, status: saved.status, done: Object.keys(saved.outputs).length })
+        return
+      }
+      fail(res, 409, '这条流水线正在运行')
+      return
     }
-    /* 锁的释放在这条 run 真正结束时 —— 不是在这里发出去就算结束 */
-    void executeWorkflow(registry, runId, request, provider, apiKey, openAICompatClient, {
-      resume: checkpoint,
-      runId: checkpoint.runId,
-      /* 显式给了新额度才算重新授权（预算从 0 起算），不传就沿用上次用量 */
-      freshBudget: Boolean(maxTokens),
-    }).finally(() => localCheckpoints.release(checkpoint.runId))
-    send(res, 202, { runId, resumedFrom: checkpoint.runId, done: Object.keys(checkpoint.outputs).length } as unknown as Json)
-    return
+    let releaseDecision = () => {}
+    if (decide) {
+      const ready = new Promise<void>((resolveDecision) => { releaseDecision = resolveDecision })
+      workflowDecisions.set(workflowId, { gateId, decision, ready })
+    }
+    let launched = false
+    try {
+      const checkpoint = await localCheckpoints.load(workflowId)
+      if (!checkpoint || checkpoint.runId !== workflowId) {
+        fail(res, 404, '没有这个工作流的检查点')
+        return
+      }
+      if (decide && checkpoint.decisions?.[gateId]) {
+        if (checkpoint.decisions[gateId] === decision) {
+          send(res, 200, { runId: checkpoint.request.runId, status: checkpoint.status, done: Object.keys(checkpoint.outputs).length })
+        } else fail(res, 409, '这个关卡已经处理')
+        return
+      }
+      if (decide && (checkpoint.status !== 'waiting_input' || checkpoint.gate?.id !== gateId)) {
+        fail(res, 409, '关卡已失效')
+        return
+      }
+      if (decide && checkpoint.gate?.expiresAt !== undefined && Date.now() >= checkpoint.gate.expiresAt) {
+        scheduleWorkflowTimeout(workflowId, checkpoint.gate)
+        fail(res, 409, '关卡已超时，正在处理超时分支')
+        return
+      }
+      if (!decide && checkpoint.status === 'waiting_input') {
+        fail(res, 409, '请先处理人工关卡')
+        return
+      }
+      if (checkpoint.status === 'done' || checkpoint.status === 'cancelled') {
+        fail(res, 409, '这个工作流已经跑完了，不需要继续')
+        return
+      }
+      const gateNode = checkpoint.gate?.taskId.split('@')[0]
+      const rejectionBranch = checkpoint.request.edges.some((edge) => edge.from === gateNode && edge.when === 'reject')
+      if (decide && (decision === 'cancel' || (decision === 'reject' && !rejectionBranch))) {
+        const reason = decision === 'reject' ? '用户拒绝通过人工关卡' : '用户在人工关卡取消'
+        const partial = checkpoint.revisionProposal && decision === 'reject'
+        const artifacts = Object.values(checkpoint.artifacts ?? {}).map(({ content: _content, taskId: _taskId, ...ref }) => ref)
+        await localCheckpoints.save({
+          ...checkpoint, at: Date.now(), status: partial ? 'done' : 'cancelled', gate: undefined, revisionProposal: undefined,
+          decisions: { ...checkpoint.decisions, [gateId]: decision },
+          terminal: partial ? { type: 'success', result: {
+            taskId: workflowId, status: 'partial', summary: `部分完成，现有产物已保留。尚未满足：${checkpoint.revisionProposal?.reason}`,
+            artifacts, evidence: [], criteria: [{ id: 'overall', met: false }], risks: [], spend: { tokens: checkpoint.tokens, ms: 0 },
+          } } : { type: 'cancelled', reason },
+        })
+        cancelWorkflowTimer(workflowId)
+        send(res, 200, { runId: checkpoint.request.runId, status: partial ? 'done' : 'cancelled', done: Object.keys(checkpoint.outputs).length })
+        return
+      }
+
+      if (Object.keys(checkpoint.pendingWrites ?? {}).length && body.reviewedAt !== checkpoint.at) {
+        fail(res, 409, '存在未完成节点的写入记录，请先核对工作区再继续')
+        return
+      }
+
+      const providerId = !decide && typeof body.providerId === 'string' ? body.providerId : checkpoint.request.providerId
+      const model = !decide && typeof body.model === 'string' ? body.model : checkpoint.request.model
+      const provider = getProvider(providerId)
+      const apiKey = provider ? resolveKey(provider.id) : null
+      if (!provider || !apiKey || !provider.models.includes(model)
+        || checkpoint.request.blocks.some((block) => block.model && !provider.models.includes(block.model))) {
+        fail(res, 400, 'provider 或密钥不可用')
+        return
+      }
+
+      const runId = `wf-${randomUUID()}`
+
+      /* 新额度：显式传了才算「重新授权」，预算从 0 起算（见 ORCHESTRATION §5）。
+         不传就沿用上次用量 —— 预算用尽过的流水线会立刻再次中止，这是刻意的：
+         无限续跑等于没有预算。 */
+      const asked = decide ? undefined : body.budget
+      const maxTokens = asked && typeof asked === 'object' && typeof (asked as { maxTokens?: unknown }).maxTokens === 'number'
+        ? Math.max(10_000, (asked as { maxTokens: number }).maxTokens)
+        : undefined
+      const revision = decide && decision === 'approve' ? checkpoint.revisionProposal : undefined
+      const request = {
+        ...checkpoint.request,
+        ...(revision ? { blocks: revision.blocks, edges: revision.edges, revision: 1 } : {}),
+        runId,
+        providerId,
+        model,
+        /* 没给新额度就沿用检查点里的旧额度；重置与否由 freshBudget 单独表达 */
+        budget: maxTokens ? { ...checkpoint.request.budget, maxTokens } : checkpoint.request.budget,
+      }
+      const saved = {
+        ...checkpoint,
+        request,
+        gate: undefined,
+        terminal: undefined,
+        revisionProposal: undefined,
+        status: 'running' as const,
+        at: Date.now(),
+        decisions: decide ? { ...checkpoint.decisions, [gateId]: decision as 'approve' | 'reject' } : checkpoint.decisions,
+        returned: revision ? checkpoint.returned?.filter((id) => !revision.reopen.includes(id.split('@')[0])) : checkpoint.returned,
+        pendingWrites: {},
+      }
+      await localCheckpoints.save(saved)
+      cancelWorkflowTimer(workflowId)
+      registry.create(runId)
+      /* 锁的释放在这条 run 真正结束时 —— 不是在这里发出去就算结束 */
+      launched = true
+      workflowExecutions.add(runId)
+      void executeWorkflow(registry, runId, request, provider, apiKey, openAICompatClient, {
+        resume: saved,
+        runId: checkpoint.runId,
+        /* 显式给了新额度才算重新授权（预算从 0 起算），不传就沿用上次用量 */
+        freshBudget: Boolean(maxTokens),
+        onGate: (next) => scheduleWorkflowTimeout(workflowId, next),
+      }).finally(() => {
+        workflowExecutions.delete(runId)
+        localCheckpoints.release(checkpoint.runId)
+      })
+      send(res, 202, { runId, status: 'running', resumedFrom: checkpoint.runId, done: Object.keys(checkpoint.outputs).length } as unknown as Json)
+      return
+    } finally {
+      if (decide) {
+        workflowDecisions.delete(workflowId)
+        releaseDecision()
+      }
+      if (!launched) localCheckpoints.release(workflowId)
+    }
   }
 
   /* 检查点状态：界面据此决定要不要显示「继续」 */
   const checkpointMatch = /^\/api\/workflows\/([^/]+)\/checkpoint$/.exec(path)
   if (checkpointMatch && method === 'GET') {
     const checkpoint = await localCheckpoints.load(decodeURIComponent(checkpointMatch[1]))
-    if (!checkpoint) {
+    if (!checkpoint || checkpoint.runId !== decodeURIComponent(checkpointMatch[1])) {
       fail(res, 404, '没有这个工作流的检查点')
       return
     }
+    if (checkpoint.gate?.expiresAt && !workflowTimers.has(checkpoint.runId)) scheduleWorkflowTimeoutList(checkpoint)
     send(res, 200, {
       runId: checkpoint.runId,
-      status: checkpoint.status,
+      status: checkpoint.status === 'running' && !workflowExecutions.has(checkpoint.request.runId)
+        ? 'interrupted' : checkpoint.status,
       done: Object.keys(checkpoint.outputs).length,
       at: checkpoint.at,
       goal: checkpoint.request.goal,
+      activeRunId: checkpoint.request.runId,
+      outputs: checkpoint.outputs,
+      skippedIds: checkpoint.outcomes.filter((item) => item.status === 'skipped' && item.summary === '分支未选中').map((item) => item.nodeId),
+      pendingWrites: checkpoint.pendingWrites,
+      gate: checkpoint.gate,
+      revisionProposal: checkpoint.revisionProposal,
+      terminal: checkpoint.terminal,
+      workspaceId: checkpoint.request.workspaceId,
+      source: checkpoint.request.source,
+      plan: { blocks: checkpoint.request.blocks, edges: checkpoint.request.edges, startId: checkpoint.request.startId, goal: checkpoint.request.goal, rounds: checkpoint.request.rounds },
+      revision: checkpoint.request.revision,
+      reviews: checkpoint.reviews,
+      artifacts: Object.values(checkpoint.artifacts ?? {}).map(({ content: _content, ...ref }) => ref),
       /* 前端据此判断「是不是预算把它挡住的」，续跑时给一个更大的额度 */
-      tokens: checkpoint.tokens,
-      budget: checkpoint.request.budget?.maxTokens,
+      tokens: checkpoint.budgetUsed ?? checkpoint.tokens,
+      budget: checkpoint.request.budget?.maxTokens ?? WORKFLOW_TOKEN_BUDGET,
     } as unknown as Json)
+    return
+  }
+
+  const workflowDetail = /^\/api\/workflows\/([^/]+)\/(trace|artifacts\/([^/]+))$/.exec(path)
+  if (workflowDetail && method === 'GET') {
+    const checkpoint = await localCheckpoints.load(decodeURIComponent(workflowDetail[1]))
+    if (!checkpoint) {
+      fail(res, 404, '没有找到工作流记录')
+      return
+    }
+    if (workflowDetail[3]) {
+      const artifact = checkpoint.artifacts?.[decodeURIComponent(workflowDetail[3])]
+      if (!artifact) fail(res, 404, '产物或版本不存在')
+      else send(res, 200, artifact as unknown as Json)
+      return
+    }
+    const safeTrace = scrub(JSON.stringify({
+      workflowId: checkpoint.runId, status: checkpoint.status, revision: checkpoint.request.revision ?? 0,
+      tokens: checkpoint.tokens, judgeTokens: checkpoint.judgeTokens, outcomes: checkpoint.outcomes,
+      attempts: checkpoint.attempts, reviews: checkpoint.reviews, operations: checkpoint.operations,
+      decisions: checkpoint.decisions,
+    }))
+    send(res, 200, JSON.parse(safeTrace) as Json)
     return
   }
 
@@ -798,7 +1007,23 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
 
   /* 对话与工作区：从浏览器搬到服务端 */
   if (method === 'GET' && path === '/api/state') {
-    send(res, 200, loadState())
+    const state = loadState()
+    if (state.workspaces.length) {
+      for (const checkpoint of (await localCheckpoints.list()).reverse()) {
+        const source = checkpoint.request.source
+        if (!source || !checkpoint.terminal) continue
+        const space = state.workspaces.find((item) => item.id === checkpoint.request.workspaceId)
+        const conversation = space?.conversations.find((item): item is { id: string; entries: { id?: string }[] } =>
+          Boolean(item) && typeof item === 'object' && (item as { id?: string }).id === source.conversationId
+          && Array.isArray((item as { entries?: unknown }).entries))
+        if (!conversation) continue
+        const entry = workflowDeliveryEntry(checkpoint.runId, checkpoint.terminal)
+        const index = conversation.entries.findIndex((item) => item?.id === entry.id)
+        if (index >= 0) conversation.entries[index] = entry
+        else conversation.entries.push(entry)
+      }
+    }
+    send(res, 200, state)
     return
   }
 
@@ -841,6 +1066,122 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   }
 
   /* 定时任务：列表 / 新建 / 改开关 / 删除 / 立即跑 */
+  /* ── 产物 ── */
+  if (method === 'GET' && path === '/api/artifacts') {
+    const conversationId = url.searchParams.get('conversationId') ?? ''
+    if (!conversationId) { fail(res, 400, '缺少 conversationId'); return }
+    send(res, 200, { artifacts: listArtifacts(conversationId) })
+    return
+  }
+
+  if (method === 'GET' && path === '/api/artifacts/versions') {
+    const conversationId = url.searchParams.get('conversationId') ?? ''
+    const slug = url.searchParams.get('slug') ?? ''
+    if (!conversationId || !slug) { fail(res, 400, '缺少 conversationId 或 slug'); return }
+    send(res, 200, { versions: listVersions(conversationId, slug) })
+    return
+  }
+
+  /* 前端每次渲染都会同步一遍，接口是幂等的：内容没变不新增版本 */
+  if (method === 'POST' && path === '/api/artifacts/sync') {
+    const body = (await readBody(req, 1024 * 1024)) as unknown as {
+      conversationId?: string
+      messageId?: string
+      items?: { slug?: string; title?: string; kind?: string; code?: string }[]
+    }
+    if (!body.conversationId) { fail(res, 400, '缺少 conversationId'); return }
+    const items = (body.items ?? [])
+      .filter((item) => item.slug && item.code)
+      .map((item) => ({
+        slug: String(item.slug),
+        title: String(item.title ?? item.slug),
+        kind: String(item.kind ?? 'html'),
+        code: String(item.code),
+      }))
+    if (!items.length) { send(res, 200, { saved: [] }); return }
+    send(res, 200, { saved: saveArtifacts(String(body.conversationId), String(body.messageId ?? ''), items) })
+    return
+  }
+
+  /* 从一段回答里抠产物并落库：客户端不用自己解析围栏 */
+  if (method === 'POST' && path === '/api/artifacts/capture') {
+    const body = (await readBody(req, 2 * 1024 * 1024)) as unknown as {
+      conversationId?: string
+      messageId?: string
+      text?: string
+    }
+    if (!body.conversationId || typeof body.text !== 'string') {
+      fail(res, 400, '缺少 conversationId 或 text')
+      return
+    }
+    const items = extractArtifacts(body.text)
+    const saved = items.length
+      ? saveArtifacts(String(body.conversationId), String(body.messageId ?? ''), items)
+      : []
+    send(res, 200, { saved, count: items.length })
+    return
+  }
+
+  if (method === 'POST' && path === '/api/artifacts/revert') {
+    const body = (await readBody(req, 64 * 1024)) as unknown as {
+      conversationId?: string
+      slug?: string
+      version?: number
+    }
+    if (!body.conversationId || !body.slug || !body.version) {
+      fail(res, 400, '缺少 conversationId / slug / version')
+      return
+    }
+    const row = revertArtifact(String(body.conversationId), String(body.slug), Number(body.version))
+    if (!row) { fail(res, 404, '找不到这个版本'); return }
+    send(res, 200, { artifact: row })
+    return
+  }
+
+  if (method === 'POST' && path === '/api/artifacts/revise') {
+    const body = (await readBody(req, 256 * 1024)) as unknown as {
+      conversationId?: string
+      slug?: string
+      instruction?: string
+      providerId?: string
+      model?: string
+    }
+    if (!body.conversationId || !body.slug || !body.instruction?.trim()) {
+      fail(res, 400, '缺少 conversationId / slug / instruction')
+      return
+    }
+    const versions = listVersions(String(body.conversationId), String(body.slug))
+    const latest = versions[0]
+    if (!latest) { fail(res, 404, '找不到这个产物'); return }
+
+    /* 用哪个模型：客户端指定 > 第一个配了密钥的服务商 */
+    const provider = body.providerId
+      ? getProvider(String(body.providerId))
+      : listProviders().find((item) => resolveKey(item.id))
+    if (!provider) { fail(res, 400, '还没有配置可用的服务商'); return }
+    const apiKey = resolveKey(provider.id)
+    if (!apiKey) { fail(res, 400, '这个服务商还没有密钥'); return }
+    const model = body.model && provider.models.includes(body.model) ? body.model : provider.defaultModel
+
+    try {
+      const code = await reviseCode({
+        title: latest.title,
+        kind: latest.kind,
+        code: latest.code,
+        instruction: String(body.instruction).trim().slice(0, 1000),
+        provider,
+        apiKey,
+        model,
+      })
+      const row = appendArtifact(String(body.conversationId), String(body.slug), { code })
+      if (!row) { fail(res, 404, '找不到这个产物'); return }
+      send(res, 200, { artifact: row })
+    } catch (error) {
+      fail(res, 502, error instanceof Error ? error.message : '改写失败')
+    }
+    return
+  }
+
   if (method === 'GET' && path === '/api/schedules') {
     send(res, 200, { items: await listSchedules() })
     return
@@ -926,6 +1267,34 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   }
 
   /* 按目标拆画布：一次性调用，不影响正在跑的任务 */
+  if (method === 'POST' && path === '/api/workflows/roles') {
+    const body = await readBody(req, 32 * 1024) as Record<string, unknown>
+    const gaps = Array.isArray(body.gaps) ? body.gaps.slice(0, 4) : []
+    if ((body.kind !== 'meeting' && body.kind !== 'workflow') || typeof body.topic !== 'string' || !body.topic.trim()
+      || !gaps.length || gaps.some((gap) => !gap || typeof gap.group !== 'string' || !gap.group.trim() || typeof gap.why !== 'string')) {
+      fail(res, 400, '角色清单或议题无效')
+      return
+    }
+    const provider = getProvider(typeof body.providerId === 'string' ? body.providerId : 'deepseek')
+    const model = typeof body.model === 'string' ? body.model : provider?.defaultModel
+    const apiKey = provider && resolveKey(provider.id)
+    if (!provider || !apiKey || !model || !provider.models.includes(model)) {
+      fail(res, 400, '请先为生成角色配置可用模型')
+      return
+    }
+    try {
+      const roles = await draftWorkflowRoles({
+        topic: body.topic.slice(0, 4000), kind: body.kind, provider, model, apiKey, client: openAICompatClient,
+        gaps: gaps.map((gap) => ({ group: gap.group.trim().slice(0, 60), why: gap.why.slice(0, 400) })), signal: AbortSignal.timeout(30_000),
+      })
+      send(res, 200, { roles } as unknown as Json)
+    } catch (error) {
+      /* 早先这里吞掉原因只说「生成失败」，用户没法判断是模型不听话还是服务没通 */
+      fail(res, 502, `角色提示词生成失败：${scrub(error instanceof Error ? error.message : String(error))}。可以重试或调整角色`)
+    }
+    return
+  }
+
   if (method === 'POST' && path === '/api/workflows/plan') {
     const body = await readBody(req, 64 * 1024) as {
       goal?: unknown
@@ -996,6 +1365,36 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       fail(res, 400, '画布是空的')
       return
     }
+    if (!Array.isArray(body.edges) || !Array.isArray(body.roles)
+      || !Number.isInteger(body.rounds) || body.rounds < 1 || body.rounds > 10
+      || (body.maxNodeTokens !== undefined && (!Number.isInteger(body.maxNodeTokens) || body.maxNodeTokens < 1000 || body.maxNodeTokens > 400_000))
+      || (body.maxConcurrency !== undefined && (!Number.isInteger(body.maxConcurrency) || body.maxConcurrency < 1 || body.maxConcurrency > 8))) {
+      fail(res, 400, '工作流的连线、角色、轮次或并发设置不合法')
+      return
+    }
+    const validation = validateFlow(body.blocks, body.edges, body.startId)
+    const parentError = validateDispatchParents(body.blocks) ?? validateBranchEdges(body.blocks, body.edges)
+    const roleIds = new Set(body.roles.map((role) => role.id))
+    if (body.blocks.some((block) => (block.kind === 'agent' || block.kind === 'review') && !roleIds.has(block.roleId ?? ''))) {
+      fail(res, 400, '工作流仍有尚未创建或未分配的执行角色')
+      return
+    }
+    if (body.blocks.some((block) => (block.maxOutputTokens !== undefined && (!Number.isInteger(block.maxOutputTokens)
+      || block.maxOutputTokens < 64 || block.maxOutputTokens > 8192))
+      || (block.approvalPrompt !== undefined && (typeof block.approvalPrompt !== 'string' || block.approvalPrompt.length > 600))
+      || (block.approvalTimeoutMs !== undefined && (!Number.isInteger(block.approvalTimeoutMs) || block.approvalTimeoutMs < 1000 || block.approvalTimeoutMs > 604800000))
+      || (block.reviews !== undefined && (!Array.isArray(block.reviews) || block.reviews.length > 3
+      || block.reviews.some((review) => !review || !roleIds.has(review.roleId) || typeof review.criterion !== 'string' || !review.criterion.trim() || review.criterion.length > 600)))
+      || (block.checks !== undefined && (!Array.isArray(block.checks) || block.checks.length > 8
+        || block.checks.some((check) => !check || (check.kind === 'changed' ? typeof check.path !== 'string' || !check.path.trim()
+          : check.kind !== 'command' || typeof check.command !== 'string' || !check.command.trim())))))) {
+      fail(res, 400, '专项审核或验收条件不合法')
+      return
+    }
+    if (!validation.ok || parentError) {
+      fail(res, 400, parentError ?? validation.issues.find((issue) => issue.level === 'error')?.message ?? '画布结构不合法')
+      return
+    }
 
     const provider = getProvider(body.providerId)
     if (!provider) {
@@ -1013,18 +1412,64 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     }
 
     const runId = body.runId || randomUUID()
-    /* 同一个 runId 重复提交时不能悄悄覆盖：正在跑的那条会变成孤儿 ——
-       SSE 连接还挂着，但 registry 里已经换成新的对象，它的终态永远发不出去，
-       而它的模型调用还在继续花钱 */
-    if (registry.get(runId)?.status === 'running') {
-      fail(res, 409, '这个 runId 已经在跑了，换一个或等它结束')
+    if (!/^[\w-]{1,120}$/.test(runId)) {
+      fail(res, 400, '运行标识不合法')
       return
     }
-    registry.create(runId)
-    void executeWorkflow(registry, runId, body, provider, apiKey, openAICompatClient)
-      .finally(() => registry.prune())
-    send(res, 202, { runId })
-    return
+    if (body.blocks.some((block) => block.model && !provider.models.includes(block.model))) {
+      fail(res, 400, '节点模型必须属于本次运行选定的 Provider')
+      return
+    }
+    const request = { ...body, runId, startFingerprint: undefined }
+    const fingerprint = createHash('sha256').update(JSON.stringify(request)).digest('hex')
+    const pending = startingWorkflows.get(runId)
+    if (pending) {
+      if (pending.fingerprint !== fingerprint) fail(res, 409, '这个运行标识已经用于另一份计划')
+      else if (await pending.ready) send(res, 202, { runId })
+      else fail(res, 503, '未能保存启动记录，可以重试')
+      return
+    }
+    if (!localCheckpoints.acquire(runId)) {
+      fail(res, 409, '这条工作流正在更新')
+      return
+    }
+    let settleStart: (ready: boolean) => void = () => {}
+    const ready = new Promise<boolean>((resolveStart) => { settleStart = resolveStart })
+    startingWorkflows.set(runId, { fingerprint, ready })
+    let launched = false
+    try {
+      const checkpoint = await localCheckpoints.load(runId)
+      if (checkpoint || registry.get(runId)) {
+        if (checkpoint?.request.startFingerprint === fingerprint) {
+          settleStart(true)
+          send(res, 202, { runId })
+        } else fail(res, 409, '这个运行标识已经用于另一份计划')
+        return
+      }
+      const approved = { ...request, startFingerprint: fingerprint }
+      await localCheckpoints.save({ runId, at: Date.now(), status: 'running', request: approved, outputs: {}, outcomes: [], wavesDone: 0, tokens: 0 })
+      registry.create(runId)
+      launched = true
+      workflowExecutions.add(runId)
+      settleStart(true)
+      void executeWorkflow(registry, runId, approved, provider, apiKey, openAICompatClient, {
+        onGate: (next) => scheduleWorkflowTimeout(runId, next),
+      })
+        .finally(() => {
+          workflowExecutions.delete(runId)
+          startingWorkflows.delete(runId)
+          localCheckpoints.release(runId)
+          registry.prune()
+        })
+      send(res, 202, { runId })
+      return
+    } finally {
+      if (!launched) {
+        settleStart(false)
+        startingWorkflows.delete(runId)
+        localCheckpoints.release(runId)
+      }
+    }
   }
 
   const runEventsMatch = /^\/api\/runs\/([^/]+)\/events$/.exec(path)
@@ -1057,7 +1502,8 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       fail(res, 404, 'run 不存在')
       return
     }
-    registry.cancel(runId)
+    if (workflowExecutions.has(runId)) registry.get(runId)?.controller.abort()
+    else registry.cancel(runId)
     send(res, 200, { ok: true })
     return
   }
@@ -1226,7 +1672,10 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
       fail(res, 422, '没能把结论排成一条能跑的画布 —— 可以重试一次，或者手动搭')
       return
     }
-    send(res, 200, { plan: generated.plan, tokens: generated.tokens })
+    send(res, 200, {
+      plan: { ...generated.plan, goal: [generated.plan.goal || meeting.request.topic, `会议确认方案：\n${meeting.result.slice(0, 8000)}`].join('\n\n') },
+      tokens: generated.tokens,
+    })
     return
   }
 
@@ -1302,7 +1751,8 @@ if (isMain) {
     }, 30_000)
     void localCheckpoints.markInterrupted().then((count) => {
       if (count) console.log(`[sagent] ${count} 个工作流检查点标记为可续跑`)
-    })
+    }).catch((error: unknown) => console.warn('[sagent] 无法更新工作流检查点', error))
+    void localCheckpoints.list().then((items) => items.forEach(scheduleWorkflowTimeoutList))
     void meetings.restoreAll()
       .then((count) => { if (count) console.log(`[sagent] 已恢复 ${count} 场会议记录`) })
       .catch(() => { /* 记录读不出来不影响服务 */ })

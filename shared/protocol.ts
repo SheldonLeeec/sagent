@@ -91,6 +91,16 @@ export type JsonPatch = { op: 'add' | 'remove' | 'replace'; path: string; value?
 /* ────────────────────────── 工作流 ────────────────────────── */
 
 export type WorkflowSeat = { id: string; name: string; brief?: string }
+export type WorkflowRoleGap = { id: string; group: string; why: string }
+export type WorkflowReview = { roleId: string; criterion: string }
+export type WorkflowCheck =
+  | { kind: 'changed'; path: string }
+  | { kind: 'command'; command: string }
+export type WorkflowArtifact = import('./contracts.ts').ArtifactRef & { content: string; taskId: string; path?: string }
+export type WorkflowDecision = 'approve' | 'reject' | 'cancel' | 'timeout'
+export type WorkflowGate = { id: string; taskId: string; text: string; expiresAt?: number; revision?: boolean }
+
+export const WORKFLOW_TOKEN_BUDGET = 400_000
 
 /**
  * 一次工作流执行。画布是图，执行是按波次线性推进：
@@ -103,8 +113,18 @@ export type WorkflowRequest = {
   workflowId: string
   /** 用户给整个工作流的目标，每个节点都看得到 */
   goal: string
-  blocks: { id: string; kind: string; roleId?: string; label: string }[]
-  edges: { from: string; to: string; loop?: boolean }[]
+  blocks: {
+    id: string; kind: string; roleId?: string; label: string; parentId?: string
+    reviews?: WorkflowReview[]
+    checks?: WorkflowCheck[]
+    approvalPrompt?: string
+    approvalTimeoutMs?: number
+    instruction?: string
+    readOnly?: boolean
+    model?: string
+    maxOutputTokens?: number
+  }[]
+  edges: import('./flow.ts').FlowEdgeLike[]
   startId: string | null
   /** 回环最多跑几轮 */
   rounds: number
@@ -115,6 +135,18 @@ export type WorkflowRequest = {
   workspaceDir: string
   fullAccess: boolean
   budget?: Partial<Budget>
+  maxConcurrency?: number
+  maxNodeTokens?: number
+  startFingerprint?: string
+  source?: { conversationId: string; entryId?: string; roleName?: string; roleBrief?: string }
+  revision?: number
+}
+
+export type WorkflowRevision = {
+  reason: string
+  blocks: WorkflowRequest['blocks']
+  edges: WorkflowRequest['edges']
+  reopen: string[]
 }
 
 /** 单个节点跑完的产出，界面按节点显示 */

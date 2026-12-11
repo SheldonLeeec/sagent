@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { DiffPanel } from './DiffPanel'
 import { Chevron, Copy, Pencil, Refresh, Clock, Folder, Spark, Cpu, Check } from './icons'
 import type { Conversation, Entry, Part, TraceItem } from './data'
+import { splitParts } from './runtime/project'
 import { Markdown } from './MarkdownView'
+import { ArtifactContext } from './artifactContext'
 import { thumbSrc } from './img'
 
 const fmtDuration = (ms?: number) => {
@@ -122,25 +124,18 @@ function TraceList({ items, live }: { items: TraceItem[]; live?: boolean }) {
 }
 
 /**
- * 这段文字是「内容」还是「过程话术」。
+ * 折叠谁：只折叠**工具行和系统提示**，正文一律原位显示。
  *
- * 判据不是发生在第几轮，而是有没有结构：围栏组件、图片、表格——
- * 这些是模型真正做出来的东西，不该因为「发生在中间」就被折叠。
- * 只有纯口头的过渡（「我先看看」「换个方式」）才进折叠区。
- */
-function isRichText(text: string): boolean {
-  return /:::|!\[|\n\s*\|/.test(text) || text.trim().length > 300
-}
-
-/**
- * 这段是在「跟用户对话」，不是「给用户答案」。
+ * 这条规则来自对比过的四个实现：assistant-ui 的文档写得很直白 —— 「其它类型的
+ * part 会打断过程分组，并在原来的位置渲染」；Vercel AI SDK 只有 reasoning 折叠；
+ * 一份中文工程方案明确说他们**不做**「把中间叙述折叠进完成态摘要」。
+ * 换句话说，业界折叠的是推理和工具，模型说出来的话始终可见。
  *
- * 典型形态：道歉、解释上一轮哪里错了、摆出 A/B 让用户选、问「要不要我再…」。
- * 这类话即使很长、带表格，也不该出现在交付正文里 —— 用户要的是结果，不是过程里的商量。
+ * 我们之前反过来：拿长度和关键词猜哪段正文「算交付」，猜错的代价是——
+ * 一篇 3000 字、带表格的完整论证，只因为里面有句「上一轮我给出的三个数字」，
+ * 整段被折进「已完成」。用户要看的答案恰好藏在折叠里。关键词判正文这条路，
+ * 两头都会错，已经删掉；被服务端打回的草稿（retracted）仍然折叠。
  */
-function isProcessTalk(text: string): boolean {
-  return /你希望我|要不要我|由你决定|你想让我|你说得对|我上一轮|上一轮我|修正清单|先说明|需要说明的是|我判断是这个原因|我还没拿到|这是计划，不是结果|凭印象|补一句上一轮|我确实没有/.test(text)
-}
 
 /**
  * 跑完之后的过程：按 parts 的真实顺序铺开。
@@ -149,9 +144,8 @@ function isProcessTalk(text: string): boolean {
  * 顺序也被拆散了。parts 才是「说一句 → 调个工具 → 再说一句」的原始次序。
  * 工具行仍复用 TraceRow，去 trace 里查耗时和改动文件。
  */
-function ProcessList({ parts, trace }: { parts: Part[]; trace: TraceItem[] }) {
+function ProcessList({ rows, trace }: { rows: Part[]; trace: TraceItem[] }) {
   const byId = new Map(trace.map((item) => [item.id, item]))
-  const rows = parts.filter((part) => part.kind !== 'answer')
   if (!rows.length) return null
   return (
     <div className="trace process">
@@ -178,11 +172,12 @@ function ProcessList({ parts, trace }: { parts: Part[]; trace: TraceItem[] }) {
  * 而提议被拒只花三秒。卡片把「为什么」和「缺什么人」一起摆出来，
  * 用户能纠正判断，而不是只能接受或拒绝。
  */
-export function ProposalCard({ entry, onAccept, onDismiss, onEditRoles }: {
+export function ProposalCard({ entry, onAccept, onDismiss, onEditRoles, busy }: {
   entry: Entry
   onAccept: (entryId: string) => void
   onDismiss: (entryId: string) => void
   onEditRoles: () => void
+  busy?: boolean
 }) {
   const proposal = entry.proposal
   if (!proposal || proposal.dismissed) return null
@@ -191,8 +186,8 @@ export function ProposalCard({ entry, onAccept, onDismiss, onEditRoles }: {
   const gaps = proposal.gaps.length
   /* 有缺口时把「补人」写进主按钮，别让用户以为点了会有人缺席 */
   const goLabel = gaps
-    ? `加 ${gaps} 个角色并${isMeeting ? '开会' : '开工'}`
-    : (isMeeting ? '开会' : '开工')
+    ? `审阅缺少的角色并${isMeeting ? '开会' : '搭建工作流'}`
+    : (isMeeting ? '开会' : '确认搭建工作流')
 
   return (
     <section className="proposal" aria-label={isMeeting ? '建议开会议' : '建议跑工作流'}>
@@ -211,8 +206,8 @@ export function ProposalCard({ entry, onAccept, onDismiss, onEditRoles }: {
       <footer className="proposal-foot">
         {proposal.estimate && <span className="proposal-estimate">{proposal.estimate}</span>}
         <div className="proposal-actions">
-          <button className="proposal-go" onClick={() => onAccept(entry.id)}>{goLabel}</button>
-          <button onClick={() => onDismiss(entry.id)}>直接答</button>
+          <button className="proposal-go" disabled={busy} onClick={() => onAccept(entry.id)}>{goLabel}</button>
+          <button disabled={busy} onClick={() => onDismiss(entry.id)}>留在对话继续</button>
           {proposal.gaps.length > 0 && <button onClick={onEditRoles}>改角色</button>}
         </div>
       </footer>
@@ -337,6 +332,7 @@ function MeetingEntry({ entry, onPlan }: {
       </div>
       {meeting?.topic && <p className="meeting-topic">{meeting.topic}</p>}
       <div className="assistant-body"><Markdown text={entry.text} /></div>
+      {meeting && <p className="meta">需要按这个方案搭建工作流吗？</p>}
       <div className="msg-actions">
         {meeting && (
           <button
@@ -350,7 +346,7 @@ function MeetingEntry({ entry, onPlan }: {
               if (!ok) setFailed(true)
             }}
           >
-            {planning ? '正在排…' : '按结论开工'}
+            {planning ? '正在搭建…' : '确认搭建工作流'}
           </button>
         )}
         {meeting?.minutesPath && <span className="meta">纪要：{meeting.minutesPath}</span>}
@@ -422,19 +418,7 @@ function AssistantEntry({ entry, onRegenerate, onProposal, onDismissProposal, on
   const elapsed = entry.running && entry.startedAt ? now - entry.startedAt : entry.elapsed ?? entry.ms
   const trace = entry.trace ?? []
   const parts = entry.parts ?? []
-  /**
-   * 有结构的内容（卡片 / 图组 / 表格 / 长文）留在正文，
-   * 只有纯过渡话术进折叠区。
-   *
-   * 之前只认「最后一段」是结论，结果中间那轮做出来的完整报告被折叠，
-   * 最后只剩一句收尾 —— 用户要看的成果反而藏起来了。
-   */
-  const isContent = (part: Part): boolean =>
-    part.kind === 'text' && !part.retracted && isRichText(part.text) && !isProcessTalk(part.text)
-  const contentParts = parts.filter(isContent)
-  const processParts = parts.filter((part) => part.kind !== 'answer' && !isContent(part))
-  /* 结论本身若是自我检讨/商量，就不能占正文主位，否则整条交付看起来答非所问 */
-  const answerIsTalk = Boolean(entry.text) && isProcessTalk(entry.text)
+  const { content: contentParts, process: processParts } = splitParts(parts)
   /* 有 parts 用 parts 铺过程（保序），老会话没有 parts 就退回 trace */
   const hasProcess = processParts.length > 0 || trace.length > 0
 
@@ -465,11 +449,7 @@ function AssistantEntry({ entry, onRegenerate, onProposal, onDismissProposal, on
       ) : (
         <>
           {/* 结论在上、过程在下：展开过程时不该把答案挤出视野 */}
-          {entry.text && !answerIsTalk && <div className="assistant-body"><Markdown text={entry.text} /></div>}
-          {/* 收尾若是检讨/商量，降级成说明，别占正文主位 */}
-          {entry.text && answerIsTalk && (
-            <div className="assistant-body answer-talk"><Markdown text={entry.text} /></div>
-          )}
+          {entry.text && <div className="assistant-body"><Markdown text={entry.text} /></div>}
           {/* 中间轮次做出来的卡片 / 图组 / 长文：是成果，不是过程，完整显示 */}
           {contentParts.map((part) => (
             <div className="assistant-body" key={part.id}>
@@ -484,7 +464,7 @@ function AssistantEntry({ entry, onRegenerate, onProposal, onDismissProposal, on
           )}
           {open && hasProcess && (
             processParts.length > 0
-              ? <ProcessList parts={parts} trace={trace} />
+              ? <ProcessList rows={processParts} trace={trace} />
               : <TraceList items={trace} />
           )}
         </>
@@ -492,7 +472,7 @@ function AssistantEntry({ entry, onRegenerate, onProposal, onDismissProposal, on
 
       <ApprovalCard entry={entry} onApprove={onApprove} />
       {!entry.running && entry.proposal && (
-        <ProposalCard entry={entry} onAccept={onProposal} onDismiss={onDismissProposal} onEditRoles={onEditRoles} />
+        <ProposalCard entry={entry} onAccept={onProposal} onDismiss={onDismissProposal} onEditRoles={onEditRoles} busy={busy} />
       )}
       {!entry.running && entry.skillProposal && (
         <SkillProposalCard entry={entry} onAccept={onSkillProposal} onDismiss={onDismissSkill} disabled={busy} />
@@ -579,7 +559,7 @@ function UserEntry({ entry, onEdit, onRewind }: {
   )
 }
 
-export function ChatView({ conversation, roleName, onRegenerate, onEditUser, onRewind, onPickSample, onProposal, onDismissProposal, onEditRoles, onUndo, onPlanMeeting, onApprove, onSkillProposal, onDismissSkill, onMemoryAccept, onMemoryDismiss, busy }: {
+export function ChatView({ conversation, roleName, onRegenerate, onEditUser, onRewind, onPickSample, onProposal, onDismissProposal, onEditRoles, onUndo, onPlanMeeting, onApprove, onSkillProposal, onDismissSkill, onMemoryAccept, onMemoryDismiss, onOpenWorkflow, onOpenArtifact, onSend, busy }: {
   conversation: Conversation
   roleName: string
   onRegenerate: (entryId: string) => void
@@ -591,11 +571,16 @@ export function ChatView({ conversation, roleName, onRegenerate, onEditUser, onR
   onEditRoles: () => void
   onUndo: (entryId: string) => void
   onPlanMeeting: (meetingId: string) => Promise<boolean>
+  onOpenWorkflow?: (id: string) => void
   onApprove: (entryId: string, approvalId: string, allow: boolean) => void
   onSkillProposal: (entryId: string) => void
   onDismissSkill: (entryId: string) => void
   onMemoryAccept: (entryId: string, index: number) => void
   onMemoryDismiss: (entryId: string, index: number) => void
+  /** 在对照台打开某个产物 */
+  onOpenArtifact?: (slug: string) => void
+  /** 表单提交：直接作为用户消息发出 */
+  onSend?: (text: string) => void
   /** 有 run 在跑：技能卡不能点，点了也发不出去 */
   busy: boolean
 }) {
@@ -634,6 +619,23 @@ export function ChatView({ conversation, roleName, onRegenerate, onEditUser, onR
     end.current?.scrollIntoView({ block: 'end' })
   }, [conversation.id])
 
+  /* 上下文里放的回调必须是稳定引用：卡片会把它们写进 useEffect 依赖，
+     每次渲染都换一个新函数等于每帧重绑一次 message 监听。 */
+  const pickRef = useRef(onPickSample)
+  const openRef = useRef(onOpenArtifact)
+  const sendRef = useRef(onSend)
+  pickRef.current = onPickSample
+  openRef.current = onOpenArtifact
+  sendRef.current = onSend
+
+  const artifactCtx = useMemo(() => ({
+    conversationId: conversation.id,
+    onAsk: (text: string) => pickRef.current(text),
+    onOpen: (slug: string) => openRef.current?.(slug),
+    onSend: (text: string) => sendRef.current?.(text),
+    busy,
+  }), [conversation.id, busy])
+
   if (!conversation.entries.length) {
     return (
       <div className="welcome">
@@ -650,11 +652,18 @@ export function ChatView({ conversation, roleName, onRegenerate, onEditUser, onR
   }
 
   return (
+    <ArtifactContext.Provider value={artifactCtx}>
     <div className="thread">
       {conversation.entries.map((entry) => entry.kind === 'user' ? (
         <UserEntry key={entry.id} entry={entry} onEdit={onEditUser} onRewind={onRewind} />
       ) : entry.kind === 'meeting' ? (
         <MeetingEntry key={entry.id} entry={entry} onPlan={onPlanMeeting} />
+      ) : entry.workflow ? (
+        <article className="entry meeting-entry" key={entry.id}>
+          <div className="assistant-heading"><h3>{entry.title}</h3></div>
+          <div className="assistant-body"><Markdown text={entry.text} /></div>
+          <button onClick={() => onOpenWorkflow?.(entry.workflow!.id)}>查看工作流记录</button>
+        </article>
       ) : (
         <AssistantEntry entry={entry} key={entry.id} onRegenerate={onRegenerate}
           onProposal={onProposal} onDismissProposal={onDismissProposal} onEditRoles={onEditRoles}
@@ -663,5 +672,6 @@ export function ChatView({ conversation, roleName, onRegenerate, onEditUser, onR
       ))}
       <div ref={end} className="thread-end" />
     </div>
+    </ArtifactContext.Provider>
   )
 }

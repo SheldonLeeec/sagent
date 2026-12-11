@@ -270,16 +270,21 @@ test('不设 token 上限：花过 60 万也继续跑完', async () => {
   }
 })
 
-test('同一个工具换着参数刷很多次：不再判失败，而是关掉工具逼它收口', async () => {
+test('同一个工具换着参数刷很多次：改为文字要求收口，且工具声明始终保留', async () => {
   const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
   try {
     let step = 0
-    let closingSawTools = true
+    let sawClosing = false
+    let toolsOnClosing = false
+    let toolsMissing = 0
     const client = {
       async *stream(request) {
-        /* 收口那一轮必须不带工具 —— 这是「换方法」而不是「再试一次」的关键 */
-        if (!request.tools) {
-          closingSawTools = Boolean(request.tools)
+        if (!request.tools) toolsMissing += 1
+        /* 收口轮：工具声明仍在，只是多了一条「不要再调用任何工具」的文字要求 */
+        const last = String(request.messages.at(-1)?.content ?? '')
+        if (last.includes('不要再调用任何工具')) {
+          sawClosing = true
+          toolsOnClosing = Boolean(request.tools)
           yield { type: 'text', text: '卡在抓页面上，建议改用 fetch_images 直接取图。' }
           yield { type: 'done', reason: 'stop' }
           return
@@ -291,10 +296,18 @@ test('同一个工具换着参数刷很多次：不再判失败，而是关掉�
       },
     }
 
-    /* 阈值调小跑得快：默认是 40 次收口、25 次禁用，这里验的是「收口」这套动作本身 */
     const { snapshot, events } = await run(root, client, { options: { limits: { sameTool: 16 } } })
+
     assert.equal(snapshot.status, 'done', '不能只给用户一句失败')
-    assert.equal(closingSawTools, false, '收口轮不能再给工具')
+    assert.equal(sawClosing, true, '换着参数刷够次数后应当进入收口')
+    /**
+     * 收口轮必须保留工具声明。
+     *
+     * 以前这里断言「不带工具」；真实 API 对照发现那正是乱码的来源：
+     * 声明被撤掉后模型不会停手，而是把原生调用标记写进正文。
+     */
+    assert.equal(toolsOnClosing, true, '收口轮不能撤掉工具声明')
+    assert.equal(toolsMissing, 0, '任何一轮都不该出现 request.tools === undefined')
     assert.match(snapshot.outcome.result.summary, /fetch_images/)
     assert.ok(events.some((event) => event.type === 'task.note' && /改为收口/.test(event.text)))
   } finally {
@@ -1116,6 +1129,74 @@ test('run_script 算「验证」不算「改文件」：不该虚报改了 N 处
 
     const notes = events.filter((event) => event.type === 'task.note').map((event) => event.text)
     assert.equal(notes.some((text) => /改了 .* 处文件/.test(text)), false, 'run_script 不写文件，不该报改动')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('工具标记被切成分片流出：不写进正文，重问一次后给出真答案', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    /**
+     * 真实情形：模型在收口轮把 `run_script` 写成文本标记，而 `<` 和 `｜`
+     * 落在两个分片里 —— 早先按单分片匹配永远判不中，乱码就漏到了屏幕上。
+     */
+    const client = scripted([
+      [
+        { type: 'text', text: '我直接补完。\n\n<' },
+        { type: 'text', text: '｜｜DSML｜｜ calls>\n<' },
+        { type: 'text', text: '｜｜DSML｜｜ invoke name="run_script">' },
+        { type: 'done', reason: 'stop' },
+      ],
+      [{ type: 'text', text: '磁盘上现在有 28 张，还差 2 张。' }, { type: 'done', reason: 'stop' }],
+    ])
+
+    const { snapshot, events, memory } = await run(root, client)
+    const summary = String(snapshot.outcome?.result?.summary ?? '')
+
+    assert.equal(snapshot.status, 'done')
+    assert.doesNotMatch(summary, /｜DSML｜/, '正文里不该留下原生工具标记')
+    assert.doesNotMatch(summary, /invoke name=/, '参数名也不该出现')
+    assert.match(summary, /磁盘上现在有 28 张/)
+    assert.ok(events.some((event) => event.type === 'task.note' && /工具标记/.test(event.text)))
+    assert.ok(events.some((event) => event.type === 'text.retract'))
+    /* 这一轮什么都没做成，别把「补完」写进长期记忆 */
+    assert.doesNotMatch(String(memory.appended.at(-1)?.text ?? ''), /｜DSML｜/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('写进正文的调用被还原并真的执行，而不是删掉重问', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sagent-exec-'))
+  try {
+    await writeFile(join(root, 'note.txt'), '一、摇卦\n二、视觉\n三、解卦\n', 'utf8')
+    const B = '｜'
+    const leaked = [
+      '我先读一下清单。',
+      '',
+      `<${B}｜DSML｜${B} calls>`,
+      `<${B}｜DSML｜${B} invoke name="read_file">`,
+      `<${B}｜DSML｜${B} parameter name="path" string="true">note.txt</${B}｜DSML｜${B} parameter>`,
+      `</${B}｜DSML｜${B} invoke>`,
+      `</${B}｜DSML｜${B} calls>`,
+    ].join('\n')
+
+    const client = scripted([
+      [{ type: 'text', text: leaked }, { type: 'done', reason: 'stop' }],
+      [{ type: 'text', text: '清单里有三条。' }, { type: 'done', reason: 'stop' }],
+    ])
+
+    const { snapshot, events } = await run(root, client)
+    const summary = String(snapshot.outcome?.result?.summary ?? '')
+
+    /* 关键：这一轮的工具真的跑了，而不是被当成「没有调用」重问 */
+    assert.equal(kinds(events, 'tool.call').length, 1)
+    assert.equal(kinds(events, 'tool.call')[0].tool, 'read_file')
+    assert.equal(kinds(events, 'tool.result')[0].ok, true)
+    assert.ok(events.some((event) => event.type === 'task.note' && /已还原并执行/.test(event.text)))
+    assert.doesNotMatch(summary, /｜DSML｜/)
+    assert.match(summary, /清单里有三条/)
   } finally {
     await rm(root, { recursive: true, force: true })
   }

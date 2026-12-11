@@ -30,8 +30,8 @@ export function useFlow(roles: Role[]) {
   const history = useRef<FlowState[]>([])
 
   useEffect(() => {
-    const { blocks, edges, startId, zoom, panX, panY } = flow
-    saveJson('sagent-flow', { blocks, edges, startId, zoom, panX, panY })
+    const { blocks, edges, startId, zoom, panX, panY, goal, workspaceId, sourceConversationId, rounds, maxConcurrency, roleGaps } = flow
+    saveJson('sagent-flow', { blocks, edges, startId, zoom, panX, panY, goal, workspaceId, sourceConversationId, rounds, maxConcurrency, roleGaps })
   }, [flow])
 
   /** 所有画布改动都走这里，顺带记历史 */

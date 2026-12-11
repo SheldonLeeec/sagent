@@ -1,4 +1,6 @@
 import { ModelError, openAICompatClient } from './model.ts'
+import { parseDsmlCalls } from './dsml.ts'
+import { createSessionTrigger } from './sessionTrigger.ts'
 import { basename, join, resolve, sep } from 'node:path'
 import { mkdir, readdir, rename, stat } from 'node:fs/promises'
 import { localMemory, extractRemember } from './memory.ts'
@@ -432,13 +434,19 @@ export async function executeRun(
    * 收尾时用它兜底：至少让图出现。
    */
   const deliveredImages: string[] = []
+  const session = createSessionTrigger(request.goal)
+  const { route } = session
 
   const ctx: ToolContext = {
     workspaceDir,
     fullAccess: Boolean(request.fullAccess),
     signal,
     /* 让工具能主动发事件：目前只有「提议开会/开工」用 */
-    emit: (event) => registry.emit(runId, event),
+    emit: (event) => {
+      if (!session.accept(event.proposal.kind)) return false
+      registry.emit(runId, event)
+      return true
+    },
     taskId: runId,
     onImages: (lines) => {
       for (const line of lines) {
@@ -617,7 +625,7 @@ export async function executeRun(
         map,
         fullAccess: Boolean(request.fullAccess),
         roster: request.roster,
-      }),
+      }) + `\n\n本轮路由参考：\n${session.hint}`,
     },
     ...historyMessages,
     {
@@ -713,6 +721,8 @@ export async function executeRun(
   let reviewed = false
   /* 说做了却没做：只纠正一次 */
   let claimChecked = false
+  /* 把工具标记写进正文：只提示它重来一次，避免和它来回拉扯 */
+  let markupRetried = false
   /* 被拦过就算「这段结论没证据」：不写进长期记忆，免得假结论越传越远 */
   let claimBlocked = false
   /**
@@ -817,6 +827,29 @@ export async function executeRun(
         })
       }
 
+      /* 这一轮的正文里是否出现过原生工具标记（见下面的分支说明） */
+      let markup = false
+      /**
+       * 还没决定发不发出去的尾巴。
+       *
+       * 标记是按 token 流出来的：`<` 和 `｜` 常常落在**两个分片**里。
+       * 早先按单个分片判断 `includes('<｜')`，永远判不中 —— 屏幕上那串乱码就是这么漏过去的。
+       * 所以尾巴留一个字符，等下一片拼起来再看。
+       */
+      let held = ''
+      /* 过滤是给界面看的；解析要原文 —— 标记就是被过滤掉的那部分 */
+      let rawText = ''
+      const emitPiece = (piece: string) => {
+        if (!piece) return
+        /* 只发给界面：这一轮的正文不带上空行，历史消息本来就是分开的 */
+        if (!roundStarted && step > 0) {
+          registry.emit(runId, { type: 'text.delta', taskId: runId, text: '\n\n', round: step })
+        }
+        roundStarted = true
+        text += piece
+        spentChars += piece.length
+        registry.emit(runId, { type: 'text.delta', taskId: runId, text: piece, round: step })
+      }
       for await (const chunk of client.stream({
         baseUrl: provider.baseUrl,
         apiKey,
@@ -824,18 +857,46 @@ export async function executeRun(
            摘要、偏好提炼、自查这些旁路调用仍用 request.model —— 它们要的是快 */
         model,
         messages,
-        tools: closing ? undefined : stepTools.filter((tool) => !banned.has(tool.name)).map(schemaOf),
+        /**
+         * 工具**永远声明**。这一行以前是 `closing ? undefined : ...`。
+         *
+         * 实测（2026-12-11，真实 API 三组对照）：撤掉声明或 tool_choice=none 时，
+         * 模型不会停手，而是把原生调用标记当正文写出来，既没执行、又变成用户眼里的乱码；
+         * 声明保留、只在文字上要求收口时，它照常给结论（0 次调用）。
+         * 也就是说「撤声明」不是关掉能力，而是把它推向退化路径 —— 收口靠文字和步数上限，不靠撤工具。
+         */
+        tools: stepTools.filter((tool) => !banned.has(tool.name)).map(schemaOf),
         signal,
       })) {
         if (chunk.type === 'text') {
-          /* 只发给界面：这一轮的正文不带上空行，历史消息本来就是分开的 */
-          if (!roundStarted && step > 0) {
-            registry.emit(runId, { type: 'text.delta', taskId: runId, text: '\n\n', round: step })
+          rawText += chunk.text
+          if (markup) continue
+          let piece = held + chunk.text
+          held = ''
+          /**
+           * 模型有时会把它**原生的工具标记**当正文吐出来：`<｜｜DSML｜｜ calls>` 这一串
+           * 既不会被执行，也不该出现在屏幕上。触发条件几乎只有一个 —— 这一轮没有
+           * 声明工具，但它仍想调（历史里刚刚调过、提示词里也写着能用）。
+           *
+           * 处理：一旦看见标记起点，就把这一轮剩下的正文全部丢掉，并且不写回历史 ——
+           * 留着只会让下一轮继续模仿这个格式。
+           */
+          const at = piece.indexOf('<｜')
+          if (at >= 0) {
+            markup = true
+            emitPiece(piece.slice(0, at))
+            registry.emit(runId, {
+              type: 'task.note', taskId: runId,
+              text: '这一轮把工具标记写进了正文，但没有可执行的调用，已隐藏；要它动手请让它重新调工具',
+            })
+            continue
           }
-          roundStarted = true
-          text += chunk.text
-          spentChars += chunk.text.length
-          registry.emit(runId, { type: 'text.delta', taskId: runId, text: chunk.text, round: step })
+          /* 尾巴可能是标记的前半截（`<`），留到下一片再判 */
+          if (piece.endsWith('<')) {
+            held = '<'
+            piece = piece.slice(0, -1)
+          }
+          emitPiece(piece)
         } else if (chunk.type === 'tool_call') {
           const current = pending.get(chunk.index) ?? { id: '', name: '', args: '' }
           pending.set(chunk.index, {
@@ -850,13 +911,62 @@ export async function executeRun(
         }
       }
 
+      /* 尾巴里留着的那个 '<' 是正文本身（后面没跟 ｜），补发出去 */
+      if (held && !markup) emitPiece(held)
+
       const calls = [...pending.values()]
         .filter((call) => call.name)
         /* 有的厂商只在第一个分片给 id，后面不给；空 id 会让 tool 消息配不上，
            下一轮直接被 API 拒掉，所以这里兜一个稳定的 id */
         .map((call, index) => ({ ...call, id: call.id || `call_${step}_${index}` }))
 
-      if (reason !== 'tool_calls' || !calls.length) {
+      /**
+       * 兜底：没给出结构化调用，但正文里有原生标记 —— **还原成调用去执行**，而不是删掉重问。
+       *
+       * 为什么值得这么做：那串标记里工具名和参数是完整的（用真实的失败记录验证过：
+       * `read_file liuyao/index.html offset=226 limit=80` 能一字不差地还原）。丢掉它
+       * 等于让模型白说一轮、再花钱重问；执行它则这一步真的做成了。
+       *
+       * 收口轮不还原：那一轮的目标就是「不要再调工具」，还原等于把它又推回循环里。
+       */
+      const recovered = markup && !calls.length && !closing ? parseDsmlCalls(rawText) : []
+      const effective = calls.length
+        ? calls
+        : recovered.map((call, index) => ({ id: `dsml_${step}_${index}`, name: call.name, args: call.args }))
+      if (recovered.length) {
+        registry.emit(runId, {
+          type: 'task.note', taskId: runId,
+          text: `模型把 ${recovered.length} 个调用写成了文本标记，已还原并执行：${recovered.map((call) => call.name).join('、')}`,
+        })
+      }
+
+      /**
+       * 它把工具标记写进了正文，却一个调用都没发出来 —— 这一轮等于「说要动手，实际没动手」。
+       * 直接当答案交出去，用户就会被一段空话骗过去。给它一次重来的机会：
+       * 只把前面那段正常的正文写回历史（标记已经滤掉），再明确告诉它这一轮能不能用工具。
+       *
+       * 收口轮也要重来：那一轮本来就不给工具，模型最容易把调用写成标记，
+       * 结果就是「收口收出一段乱码」。宁可多问一次，也别交一段空的或乱的。
+       */
+      if (markup && !effective.length && !markupRetried && step + 1 < stepLimit) {
+        markupRetried = true
+        stepLimit = Math.max(stepLimit, step + 2)
+        registry.emit(runId, { type: 'text.retract', taskId: runId, round: step })
+        messages.push({ role: 'assistant', content: text })
+        messages.push({
+          role: 'user',
+          content: closing
+            ? '这一轮没有工具可用，不要写任何调用标记。用已经拿到的信息直接给结论：做到了什么、卡在哪、下一步怎么做。'
+            : '刚才那段结尾把工具调用写成了文本标记，没有真正执行。工具是可用的：需要读文件或跑命令就直接调用；不需要就正常回答，但不要写任何标记。',
+        })
+        continue
+      }
+
+      if (!effective.length) {
+        /* 被输出上限截断时不装作完整：这一轮正文是半截，用户需要知道 */
+        if (reason === 'length') {
+          registry.emit(runId, { type: 'task.note', taskId: runId, text: '这一轮触到输出上限被截断，正文可能不完整' })
+        }
         /**
          * E3：它要收尾了，但改过的文件一次都没验。
          *
@@ -1013,7 +1123,9 @@ export async function executeRun(
         return
       }
 
-      for (const [index, call] of calls.entries()) {
+      const ordered = [...effective].sort((left, right) => Number(right.name === 'propose_session') - Number(left.name === 'propose_session'))
+      const proposing = calls.some((call) => call.name === 'propose_session')
+      for (const [index, call] of ordered.entries()) {
         const args = parseArgs(call.args)
         toolCalls += 1
         const used = (perTool.get(call.name) ?? 0) + 1
@@ -1040,7 +1152,7 @@ export async function executeRun(
            * 整个 run 就此中止（用户看到的是「运行中止：HTTP 400」）。
            * 停止也要按协议停：先给每个没执行的调用补一条回执，再说「停下来」。
            */
-          for (const rest of calls.slice(index)) {
+          for (const rest of effective.slice(index)) {
             messages.push({
               role: 'tool',
               toolCallId: rest.id,
@@ -1081,7 +1193,7 @@ export async function executeRun(
             text: `「${describeCall(call.name, args)}」已经用同样的参数试了 ${repeats} 次，改为收口：不再调工具，用已有信息给结论`,
           })
           /* 和上面的收口一样：先给没执行的调用补回执，再说话 */
-          for (const rest of calls.slice(index)) {
+          for (const rest of effective.slice(index)) {
             messages.push({
               role: 'tool',
               toolCallId: rest.id,
@@ -1105,7 +1217,9 @@ export async function executeRun(
           target: typeof args.path === 'string' ? args.path : typeof args.url === 'string' ? args.url : undefined,
         })
 
-        const result = tool
+        const result = tool?.needsWrite && (session.proposed || proposing || route === 'meeting' || route === 'workflow')
+          ? { ok: false, content: '先等待用户确认会话方式，当前不会执行写入操作。' }
+          : tool
           ? await tool.run(args, ctx).catch((error: unknown) => ({
             ok: false,
             content: error instanceof Error ? error.message : String(error),

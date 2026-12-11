@@ -8,8 +8,20 @@
  * 这些都能在花掉第一个 token 之前发现。
  */
 
-export type FlowBlockLike = { id: string; kind: string; roleId?: string; label?: string }
-export type FlowEdgeLike = { from: string; to: string; loop?: boolean }
+export type FlowBlockLike = { id: string; kind: string; roleId?: string; label?: string; parentId?: string; approvalTimeoutMs?: number }
+export type BranchChoice = 'approve' | 'reject' | 'timeout'
+export type FlowEdgeLike = { from: string; to: string; loop?: boolean; when?: BranchChoice }
+
+export function validateBranchEdges(blocks: FlowBlockLike[], edges: FlowEdgeLike[]) {
+  for (const edge of edges) {
+    const source = blocks.find((block) => block.id === edge.from)
+    if (edge.when !== undefined && (edge.loop || !['approve', 'reject', 'timeout'].includes(edge.when)
+      || source?.kind !== 'approval')) {
+      return '条件连线只能从人工关卡发出，且不能设为回环'
+    }
+    if (edge.when === 'timeout' && !source?.approvalTimeoutMs) return '使用超时分支前请设置人工关卡超时时间'
+  }
+}
 
 export type FlowIssue = {
   level: 'error' | 'warn'
@@ -25,6 +37,21 @@ export type FlowValidation = {
 
 /** 这些类型的积木需要指定角色，否则不知道该由谁执行 */
 const NEEDS_ROLE = new Set(['agent', 'review'])
+
+export function validateDispatchParents(blocks: FlowBlockLike[]): string | undefined {
+  const byId = new Map(blocks.map((block) => [block.id, block]))
+  if (byId.size !== blocks.length) return '画布包含重复节点标识'
+  for (const block of blocks) {
+    const visited = new Set([block.id])
+    let parentId = block.parentId
+    while (parentId) {
+      const parent = byId.get(parentId)
+      if (!parent || visited.has(parentId)) return `「${block.label ?? block.id}」的派发归属不存在或形成循环`
+      visited.add(parentId)
+      parentId = parent.parentId
+    }
+  }
+}
 
 export function validateFlow(blocks: FlowBlockLike[], edges: FlowEdgeLike[], startId: string | null): FlowValidation {
   const issues: FlowIssue[] = []

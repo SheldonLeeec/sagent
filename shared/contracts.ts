@@ -270,6 +270,8 @@ export type RunEvent =
     verdict?: { accepted: boolean; reason: string }
   }
   | { type: 'task.blocked'; taskId: string; question: Question }
+  | { type: 'task.skipped'; taskId: string; reason: string }
+  | { type: 'workflow.resulted'; taskId: string; workflowId: string; workspaceId: string; conversationId: string; outcome: RunOutcome }
   /**
    * 危险命令等用户点确认。
    *

@@ -102,11 +102,16 @@ export function applyWorkflowEvent(state: FlowState, event: RunEvent): FlowState
         progress: `等待你回答：${event.question.text}`,
       }
     }
+    case 'task.skipped': {
+      const nodeId = nodeOf(event.taskId)
+      return { ...state, skippedIds: [...new Set([...(state.skippedIds ?? []), nodeId])] }
+    }
 
     case 'run.finished': {
       const outcome = event.outcome
       const progress = outcome.type === 'cancelled' ? '已停止'
         : outcome.type === 'failed' ? `失败：${outcome.message}`
+          : outcome.type === 'interrupt' ? '等待人工决策'
           : '执行完成'
       return {
         ...state,

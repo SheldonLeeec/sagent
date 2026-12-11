@@ -1,0 +1,1513 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="slate">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sagent · 对话内可视化产物预览</title>
+<style>
+:root, [data-theme="slate"] {
+  color-scheme: dark;
+  --bg: #17171a; --panel: #1c1c20; --card: #202024; --sunken: #1a1a1e;
+  --hover: #26262b; --line: #2a2a30; --line-strong: #35353c;
+  --text: #e9e9ec; --muted: #a2a2ad; --muted-2: #74747f;
+  --accent: #7fd6b0; --accent-dim: #2f4a3f; --on-accent: #10241d;
+  --bubble: #2c2c33; --bubble-text: #ededf1;
+  --danger: #e0837f; --row-on: #2c2c33;
+  --font-sans: -apple-system, "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  --font-serif: "Iowan Old Style", "Source Han Serif SC", "Songti SC", Georgia, serif;
+}
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f6f8fa; --panel: #ffffff; --card: #ffffff; --sunken: #eef1f4;
+  --hover: #eef1f4; --line: #e2e6ea; --line-strong: #cfd6dd;
+  --text: #1f2328; --muted: #57606a; --muted-2: #818b96;
+  --accent: #1a7f5a; --accent-dim: #d8efe6; --on-accent: #ffffff;
+  --bubble: #eaeef2; --bubble-text: #1f2328;
+  --danger: #cf222e; --row-on: #eaeef2;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  background: var(--bg); color: var(--text);
+  font-family: var(--font-sans); font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+}
+button, input, select { font: inherit; color: inherit; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: var(--line-strong); border: 3px solid transparent; background-clip: content-box; border-radius: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+
+/* ── 外壳 ── */
+.shell { display: grid; grid-template-columns: 238px minmax(0, 1fr); height: 100vh; }
+.rail { border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; padding: 10px 8px 8px; gap: 2px; }
+.brand { display: flex; align-items: center; gap: 8px; padding: 4px 8px 12px; }
+.brand-mark { width: 22px; height: 22px; border-radius: 7px; background: var(--accent-dim); color: var(--accent); display: grid; place-items: center; font-size: 11px; font-weight: 600; }
+.brand strong { font-size: 13px; font-weight: 550; letter-spacing: .01em; }
+.rail-btn {
+  display: flex; align-items: center; gap: 7px; width: 100%; min-height: 28px; padding: 0 8px;
+  border: 0; border-radius: 7px; background: transparent; color: var(--muted); font-size: 12px;
+  justify-content: flex-start; text-align: start; cursor: pointer;
+}
+.rail-btn:hover { background: var(--hover); color: var(--text); }
+.rail-label { padding: 14px 8px 5px; font-size: 10px; color: var(--muted-2); letter-spacing: .04em; }
+.rail-item { display: flex; align-items: center; gap: 7px; width: 100%; min-height: 28px; padding: 0 8px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font-size: 12px; cursor: pointer; text-align: start; }
+.rail-item:hover { background: var(--hover); color: var(--text); }
+.rail-item.on { background: var(--row-on); color: var(--text); }
+.rail-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rail-foot { margin-top: auto; display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; color: var(--muted); }
+.rail-foot .brand-mark { width: 24px; height: 24px; border-radius: 8px; }
+
+.stage { display: grid; grid-template-rows: 48px minmax(0, 1fr); min-height: 0; }
+.stage-head { display: flex; align-items: center; gap: 10px; height: 48px; padding: 0 16px 0 18px; border-bottom: 1px solid var(--line); }
+.stage-heading { display: grid; gap: 2px; min-width: 0; }
+.stage-path { display: inline-flex; align-items: center; gap: 5px; color: var(--muted-2); font-size: 10.5px; }
+.stage-heading h1 { margin: 0; font-size: 13px; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stage-tools { margin-inline-start: auto; display: flex; align-items: center; gap: 6px; }
+.segmented { display: inline-flex; padding: 2px; border: 1px solid var(--line); border-radius: 9px; background: var(--sunken); }
+.segmented button { min-height: 24px; padding: 0 10px; border: 0; border-radius: 7px; font-size: 12px; color: var(--muted-2); background: transparent; cursor: pointer; }
+.segmented button.on { background: var(--row-on); color: var(--text); }
+.icon-btn { width: 28px; height: 28px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 7px; background: transparent; color: var(--muted); cursor: pointer; }
+.icon-btn:hover { color: var(--text); border-color: var(--line-strong); }
+
+.stage-body { min-height: 0; overflow: auto; padding: 18px 18px 64px; }
+/* 用 max-width 而不是 width: min(100%,760px) —— 后者在窄主区里仍按内容撑开，
+   会让带固定宽度元素的产物（表单）直接溢出到视口外 */
+.thread { width: 100%; max-width: 760px; margin-inline: auto; }
+
+/* ── 对话 ── */
+.entry { padding: 12px 0; }
+.entry.user { display: grid; justify-items: end; }
+.bubble { max-width: 84%; margin: 0; padding: 9px 13px; border-radius: 14px 14px 4px 14px; background: var(--bubble); color: var(--bubble-text); line-height: 1.7; font-size: 13.5px; }
+.assistant-heading { display: flex; align-items: center; gap: 8px; margin-bottom: 7px; }
+.agent-avatar { width: 22px; height: 22px; border-radius: 7px; flex: none; background: var(--accent-dim); color: var(--accent); display: grid; place-items: center; font-size: 11px; font-weight: 600; }
+.assistant-heading h3 { margin: 0; font-size: 12.5px; font-weight: 600; }
+.assistant-heading .meta { margin-inline-start: auto; color: var(--muted-2); font-size: 10.5px; }
+.assistant-body { color: var(--text); line-height: 1.78; font-size: 13.5px; }
+.assistant-body p { margin: 0 0 10px; }
+.assistant-body strong { font-weight: 600; }
+.assistant-body em { font-style: normal; color: var(--accent); }
+.actions { display: flex; gap: 2px; margin-top: 4px; opacity: .0; transition: opacity .14s; }
+.entry:hover .actions { opacity: 1; }
+.actions button { min-height: 22px; padding: 0 7px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 11.5px; cursor: pointer; }
+.actions button:hover { background: var(--hover); color: var(--text); }
+.actions time { color: var(--muted-2); font-size: 10.5px; align-self: center; margin-inline-end: 4px; }
+
+/* ── 产物卡 ── */
+.artifact { margin: 10px 0 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); overflow: hidden; }
+.artifact-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.artifact-title { font-size: 12.5px; font-weight: 550; letter-spacing: -.005em; }
+.kind { font-size: 10px; color: var(--muted-2); border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; line-height: 1.5; }
+.artifact-tools { margin-inline-start: auto; display: flex; align-items: center; gap: 8px; }
+.verified { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; color: var(--accent); }
+.verified svg { display: block; }
+.ver { font-size: 10.5px; color: var(--muted-2); font-variant-numeric: tabular-nums; }
+.ghost { border: 1px solid var(--line); background: transparent; border-radius: 6px; font-size: 10.5px; color: var(--muted); padding: 2px 8px; cursor: pointer; line-height: 1.6; }
+.ghost:hover { color: var(--text); border-color: var(--line-strong); }
+.ghost.on { color: var(--accent); border-color: var(--accent-dim); background: var(--accent-dim); }
+.artifact-note { padding: 8px 12px; border-top: 1px solid var(--line); font-size: 11px; color: var(--muted-2); display: flex; gap: 12px; flex-wrap: wrap; }
+.artifact-note b { color: var(--muted); font-weight: 500; }
+
+/* 分步控件 */
+.steps { padding: 10px 12px 12px; border-top: 1px solid var(--line); display: grid; gap: 10px; }
+.step-rail { display: flex; gap: 6px; flex-wrap: wrap; }
+.step-chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px 3px 4px; border-radius: 99px;
+  border: 1px solid var(--line); background: transparent; color: var(--muted); font-size: 11px; cursor: pointer;
+}
+.step-chip:hover { color: var(--text); border-color: var(--line-strong); }
+.step-chip i { width: 15px; height: 15px; border-radius: 50%; background: var(--sunken); border: 1px solid var(--line-strong); display: grid; place-items: center; font-style: normal; font-size: 9.5px; color: var(--muted-2); }
+.step-chip.on { border-color: var(--accent-dim); background: var(--accent-dim); color: var(--text); }
+.step-chip.on i { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.step-text { display: flex; gap: 10px; align-items: flex-start; }
+.step-text p { margin: 0; font-size: 12px; line-height: 1.7; color: var(--muted); flex: 1; }
+.step-text p b { color: var(--text); font-weight: 500; }
+.step-nav { display: inline-flex; gap: 4px; flex: none; }
+.step-nav button { width: 26px; height: 26px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; }
+.step-nav button:hover { color: var(--text); border-color: var(--line-strong); }
+
+/* ── SVG 产物 ── */
+.svg-wrap { padding: 4px 10px 0; }
+.svg-wrap svg { display: block; width: 100%; height: auto; }
+.seg { fill: none; stroke: var(--line-strong); stroke-width: 1.4; stroke-linecap: round; transition: stroke .22s ease, stroke-width .22s ease; }
+.seg.on { stroke: var(--accent); stroke-width: 2.2; }
+.seg-dash { fill: none; stroke: var(--line-strong); stroke-width: 1; stroke-dasharray: 3 4; opacity: .7; }
+.seg-dash.on { stroke: var(--accent); opacity: .9; }
+.body-fill { fill: var(--sunken); stroke: var(--line-strong); stroke-width: 1; }
+.body-fill.on { stroke: var(--accent); }
+.dim { fill: var(--muted-2); font-size: 11px; }
+.dim-strong { fill: var(--text); font-size: 11.5px; }
+.leader { stroke: var(--line-strong); stroke-width: .8; stroke-dasharray: 2 3; fill: none; }
+.seg.hit { cursor: pointer; }
+.seg.hit:hover { stroke: var(--muted); stroke-width: 2; }
+.seg.hit.on:hover { stroke: var(--accent); }
+
+/* ── 碰撞实验 ── */
+.sim { padding: 12px 14px 14px; display: grid; gap: 12px; }
+.track { position: relative; height: 84px; border-bottom: 1px solid var(--line-strong); margin: 0 2px; }
+.track::before { content: ""; position: absolute; inset: auto 0 0 0; height: 18px; background: repeating-linear-gradient(90deg, var(--line) 0 1px, transparent 1px 40px); opacity: .5; }
+.block { position: absolute; bottom: 0; height: 42px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--card); display: grid; place-items: center; font-size: 11px; color: var(--text); font-variant-numeric: tabular-nums; transition: border-color .2s; }
+.block.a { border-color: #5c8f7a; }
+.block.b { border-color: #7a6a9c; }
+.block .vbar { position: absolute; top: -14px; height: 2px; border-radius: 2px; background: var(--muted-2); }
+.block .vbar::after { content: ""; position: absolute; right: -5px; top: -3px; border-left: 5px solid var(--muted-2); border-top: 4px solid transparent; border-bottom: 4px solid transparent; }
+.block .vbar.neg::after { right: auto; left: -5px; border-left: 0; border-right: 5px solid var(--muted-2); }
+.sim-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--line); }
+.sim-metrics div { background: var(--card); padding: 8px 10px; }
+.sim-metrics span { display: block; font-size: 10.5px; color: var(--muted-2); }
+.sim-metrics b { display: block; font-size: 14px; font-weight: 500; margin-top: 3px; font-variant-numeric: tabular-nums; }
+.sim-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 18px; }
+.ctrl { display: grid; grid-template-columns: 62px 1fr 46px; align-items: center; gap: 8px; font-size: 11.5px; color: var(--muted); }
+.ctrl output { text-align: end; color: var(--text); font-variant-numeric: tabular-nums; font-size: 11.5px; }
+input[type="range"] { -webkit-appearance: none; appearance: none; width: 100%; height: 18px; background: transparent; cursor: pointer; }
+input[type="range"]::-webkit-slider-runnable-track { height: 3px; border-radius: 2px; background: var(--line-strong); }
+input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; margin-top: -4.5px; border-radius: 50%; background: var(--accent); border: 0; }
+.sim-presets { display: flex; gap: 6px; flex-wrap: wrap; }
+
+/* ── 设计稿 iframe ── */
+.frame-wrap { padding: 12px; background: var(--sunken); }
+.frame { border-radius: 10px; overflow: hidden; border: 1px solid var(--line); background: #fbf9f6; }
+.frame iframe { display: block; width: 100%; border: 0; height: 470px; background: #fbf9f6; }
+
+/* ── 记录型产物：表单 ── */
+.form { padding: 12px 14px 14px; display: grid; gap: 10px; }
+.form-head { display: flex; align-items: baseline; gap: 10px; }
+.form-hint { font-size: 11.5px; color: var(--muted); line-height: 1.75; flex: 1; }
+.form-hint b { color: var(--text); font-weight: 500; }
+.form-count { font-size: 11px; color: var(--muted-2); font-variant-numeric: tabular-nums; flex: none; }
+.ly-row { padding: 9px 0; border-top: 1px solid var(--line); }
+.ly-row:first-child { border-top: 0; padding-top: 2px; }
+.ly-title { font-size: 12px; font-weight: 500; margin-bottom: 7px; }
+.ly-title span { color: var(--muted-2); font-weight: 400; font-size: 10.5px; margin-left: 7px; }
+.ly-picks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.pick-group { display: grid; gap: 5px; }
+.pick-group > span { font-size: 10.5px; color: var(--muted-2); }
+.pick-row { display: flex; gap: 6px; }
+.pick { position: relative; display: inline-flex; }
+.pick input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.pick span {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 48px; height: 26px; padding: 0 10px; border-radius: 6px;
+  border: 1px solid var(--line); background: transparent; color: var(--muted);
+  font-size: 11.5px; cursor: pointer; transition: border-color .14s, background .14s, color .14s;
+}
+.pick span:hover { border-color: var(--line-strong); color: var(--text); }
+.pick input:checked + span { border-color: var(--accent-dim); background: var(--accent-dim); color: var(--text); }
+.pick input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.form-result { display: flex; gap: 16px; align-items: center; padding: 10px 0 0; border-top: 1px solid var(--line); }
+.hex { display: grid; gap: 4px; width: 88px; flex: none; }
+.hex-row { display: flex; align-items: center; gap: 5px; height: 7px; }
+.hex-bar { display: flex; justify-content: space-between; gap: 7px; flex: 1; height: 100%; }
+.hex-bar i { background: var(--text); border-radius: 1px; height: 100%; display: block; }
+.hex-bar.ph { border: 1px dashed var(--line-strong); border-radius: 1px; }
+.hex-chg { font-size: 9.5px; color: var(--accent); width: 9px; text-align: center; flex: none; }
+.form-meta { display: grid; gap: 3px; font-size: 11.5px; color: var(--muted); line-height: 1.6; }
+.form-meta b { color: var(--text); font-weight: 500; font-size: 12.5px; }
+.submit {
+  min-height: 34px; width: 100%; border-radius: 8px; border: 1px solid var(--accent-dim);
+  background: var(--accent-dim); color: var(--text); font-size: 12.5px; cursor: pointer;
+  transition: border-color .14s;
+}
+.submit:disabled { opacity: .4; cursor: not-allowed; }
+.submit:not(:disabled):hover { border-color: var(--accent); }
+
+/* ── 追问表单（通用字段） ── */
+/* display:grid 会盖掉 [hidden] 的 display:none（UA 样式优先级更低），
+   必须显式补一条，否则「已提交」块在没提交时就一直显示 */
+.ask[hidden], .ask-done[hidden] { display: none; }
+/* grid 不写列宽时隐式列是 auto = max-content，会被最宽的子元素撑破父容器。
+   必须显式 minmax(0,1fr)，否则带滑块的字段会顶出卡片右边。 */
+.ask { padding: 12px 14px 14px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 13px; }
+.ask-note { font-size: 11px; line-height: 1.7; color: var(--muted); padding: 7px 9px; border-radius: 7px; background: var(--sunken); }
+.ask-field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.ask-label { font-size: 12px; color: var(--text); display: flex; align-items: baseline; gap: 6px; }
+.ask-opt { font-size: 10px; color: var(--muted-2); font-weight: 400; }
+.ask-hint { font-size: 10.5px; color: var(--muted-2); line-height: 1.6; }
+.ask-opts { display: flex; flex-wrap: wrap; gap: 6px; }
+.ask-chip {
+  min-height: 27px; padding: 0 11px; border-radius: 7px;
+  border: 1px solid var(--line-strong); background: transparent; color: var(--text);
+  font: inherit; font-size: 11.5px; line-height: 1; transition: border-color .14s, background .14s;
+}
+.ask-chip:hover { border-color: var(--muted-2); }
+.ask-chip.on { border-color: var(--accent); background: var(--accent-dim); box-shadow: inset 0 0 0 1px var(--accent); }
+.ask-scale { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+.ask-pole { font-size: 10px; color: var(--muted-2); white-space: nowrap; }
+.ask-steps { display: flex; gap: 4px; }
+.ask-step {
+  width: 29px; height: 27px; border-radius: 6px; border: 1px solid var(--line-strong);
+  background: transparent; color: var(--muted); font: inherit; font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+.ask-step:hover { color: var(--text); }
+.ask-step.on { border-color: var(--accent); background: var(--accent-dim); color: var(--text); box-shadow: inset 0 0 0 1px var(--accent); }
+/* range 有固有最小宽度，flex:1 压不下去；minmax(0,1fr) 才真的会收 */
+.ask-slider { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 11px; min-width: 0; }
+.ask-slider input { width: 100%; min-width: 0; accent-color: var(--accent); }
+.ask-out { min-width: 62px; flex: none; white-space: nowrap; text-align: end; font-size: 12px; font-variant-numeric: tabular-nums; }
+.ask-text {
+  width: 100%; box-sizing: border-box; padding: 7px 9px; border-radius: 7px;
+  border: 1px solid var(--line); background: var(--bg); color: var(--text);
+  font: inherit; font-size: 12px; line-height: 1.65; resize: vertical;
+}
+.ask-text:focus { outline: none; border-color: var(--accent); }
+.ask-foot { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ask-miss { font-size: 10.5px; color: var(--muted-2); }
+/* 追问表单里按钮和「还差…」要并排，全宽会把提示挤到下一行 */
+.ask-foot .submit { width: auto; flex: none; padding: 0 20px; }
+.ask-done { padding: 13px 14px 15px; display: grid; gap: 7px; }
+.ask-done-top { font-size: 10.5px; color: var(--accent); letter-spacing: .02em; }
+.ask-done-body { font-size: 12px; line-height: 1.8; color: var(--text); }
+.ask-done-note { font-size: 10.5px; color: var(--muted-2); }
+
+/* ── 月相模拟 ── */
+.moon { padding: 14px; display: grid; grid-template-columns: 236px minmax(0, 1fr); gap: 18px; align-items: center; }
+.moon-art { border-radius: 10px; overflow: hidden; display: block; width: 100%; height: auto; }
+.moon-read { display: grid; gap: 12px; }
+.moon-phase { font-size: 16px; font-weight: 500; letter-spacing: -.01em; }
+.moon-sub { font-size: 11.5px; color: var(--muted-2); margin-top: 3px; }
+.moon-kv { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
+.moon-kv span { display: block; font-size: 10.5px; color: var(--muted-2); }
+.moon-kv b { font-size: 13.5px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.moon-ctrl { display: grid; gap: 8px; }
+.moon-scale { display: flex; justify-content: space-between; font-size: 10px; color: var(--muted-2); }
+
+@media (max-width: 720px) {
+  .moon { grid-template-columns: 1fr; }
+  .ly-picks { gap: 8px; }
+  .pick span { min-width: 0; flex: 1; }
+}
+
+/* ── 对照台 ── */
+.desk { margin-top: 28px; border-top: 1px solid var(--line); padding-top: 22px; }
+.desk-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+.desk-head h2 { margin: 0; font-size: 13.5px; font-weight: 550; }
+.desk-head .hint { font-size: 11px; color: var(--muted-2); }
+.desk-body { border: 1px solid var(--line); border-radius: 12px; background: var(--card); overflow: hidden; }
+.desk-bar { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.tabs { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--sunken); }
+.tabs button { border: 0; background: transparent; color: var(--muted-2); font-size: 11.5px; padding: 3px 9px; border-radius: 6px; cursor: pointer; }
+.tabs button.on { background: var(--row-on); color: var(--text); }
+.desk-bar .spacer { margin-inline-start: auto; }
+.pane-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; background: var(--line); }
+.pane { background: var(--card); }
+.pane-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; border-bottom: 1px solid var(--line); font-size: 10.5px; color: var(--muted-2); }
+.pane-head b { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
+.viewport { position: relative; overflow: hidden; background: var(--sunken); }
+.viewport iframe { position: absolute; top: 0; left: 0; border: 0; transform-origin: top left; background: #fbf9f6; }
+.desk-foot { padding: 9px 12px; border-top: 1px solid var(--line); font-size: 11px; color: var(--muted-2); display: flex; gap: 14px; flex-wrap: wrap; }
+.desk-foot b { color: var(--muted); font-weight: 500; }
+
+/* ── 表格与提示块（L0 声明式） ── */
+.tbl-wrap { margin: 6px 0 12px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+table.tbl { border-collapse: collapse; width: 100%; font-size: 12px; }
+table.tbl th, table.tbl td { padding: 7px 10px; text-align: start; border-bottom: 1px solid var(--line); border-inline-end: 1px solid var(--line); }
+table.tbl th { background: var(--sunken); font-weight: 500; white-space: nowrap; }
+table.tbl tr:last-child td { border-bottom: 0; }
+table.tbl td:last-child, table.tbl th:last-child { border-inline-end: 0; }
+.tbl .num { text-align: end; font-variant-numeric: tabular-nums; }
+.callout { display: flex; gap: 9px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--sunken); font-size: 12.5px; line-height: 1.7; color: var(--muted); margin-bottom: 12px; }
+.callout b { color: var(--text); font-weight: 500; }
+.callout .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-top: 8px; flex: none; }
+
+@media (max-width: 1000px) {
+  .shell { grid-template-columns: minmax(0, 1fr); }
+  .rail { display: none; }
+  .sim-controls { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+<div class="shell">
+
+  <aside class="rail">
+    <div class="brand"><div class="brand-mark">S</div><strong>Sagent</strong></div>
+    <button class="rail-btn">＋ 新建会话</button>
+    <button class="rail-btn">▤ 新建工作区</button>
+    <div class="rail-label">最近</div>
+    <button class="rail-item on"><span>阿波罗计划与可视化产物</span></button>
+    <button class="rail-item"><span>双炮同步拍摄的参数对齐</span></button>
+    <button class="rail-item"><span>期末三科复习顺序</span></button>
+    <div class="rail-foot">
+      <div class="brand-mark">B</div>
+      <div style="display:grid;gap:1px;min-width:0">
+        <span style="font-size:12px;color:var(--text)">本机账户</span>
+        <span style="font-size:10.5px;color:var(--muted-2)">免费版 · 本机</span>
+      </div>
+    </div>
+  </aside>
+
+  <main class="stage">
+    <header class="stage-head">
+      <div class="stage-heading">
+        <span class="stage-path">docs / demo-可视化产物预览.html</span>
+        <h1>阿波罗计划与可视化产物</h1>
+      </div>
+      <div class="stage-tools">
+        <div class="segmented">
+          <button class="on">对话</button><button>会议室</button><button>工作流</button>
+        </div>
+        <button class="icon-btn" id="themeBtn" title="切换主题">◐</button>
+      </div>
+    </header>
+
+    <div class="stage-body">
+      <div class="thread">
+
+        <!-- ① 叙事型 -->
+        <article class="entry user"><div class="bubble">阿波罗计划具体是怎么一步步登月的？我想看到整个流程。</div></article>
+
+        <article class="entry">
+          <div class="assistant-heading">
+            <div class="agent-avatar">S</div>
+            <h3>Sagent</h3>
+            <span class="meta">已完成 14s</span>
+          </div>
+          <div class="assistant-body">
+            <p>整个过程可以压成三段：<strong>去、落、回</strong>。中间有两个反直觉的节点——飞船不是「直接飞过去」，而是先在环月轨道上<em>等一次</em>，登月舱再从那里单独下去。</p>
+          </div>
+
+          <div class="artifact" id="apollo">
+            <div class="artifact-head">
+              <span class="artifact-title">阿波罗登月任务剖面</span>
+              <span class="kind">SVG · 内联</span>
+              <div class="artifact-tools">
+                <span class="verified"><svg width="11" height="11" viewBox="0 0 12 12" fill="none"><path d="M2.5 6.4L4.8 8.7L9.5 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>校验通过</span>
+                <span class="ver">v2</span>
+                <button class="ghost">在对照台打开</button>
+              </div>
+            </div>
+
+            <div class="svg-wrap">
+<svg viewBox="0 0 900 500" role="img" aria-label="阿波罗登月任务剖面图">
+  <defs>
+    <marker id="ar" viewBox="0 0 10 10" refX="7.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+
+  <!-- 地球 -->
+  <ellipse class="seg-dash" cx="120" cy="250" rx="74" ry="56" data-s="1"/>
+  <circle class="body-fill" cx="120" cy="250" r="46" data-s="1"/>
+  <text class="dim" x="120" y="332" text-anchor="middle">地球</text>
+
+  <!-- 月球 -->
+  <ellipse class="seg-dash" cx="800" cy="150" rx="62" ry="42" data-s="3"/>
+  <circle class="body-fill" cx="800" cy="150" r="28" data-s="3"/>
+  <text class="dim" x="800" y="100" text-anchor="middle">月球</text>
+
+  <!-- 发射入轨 -->
+  <path class="seg hit" data-s="1" d="M120 204 C 106 188, 110 174, 126 170 C 152 164, 178 182, 190 208" marker-end="url(#ar)"/>
+
+  <!-- TLI 地月转移 -->
+  <path class="seg hit" data-s="2" d="M186 240 C 250 118, 400 62, 548 76 C 640 84, 710 112, 752 144" marker-end="url(#ar)"/>
+
+  <!-- TEI 返回 -->
+  <path class="seg hit" data-s="5" d="M784 190 C 700 246, 560 300, 400 318 C 296 330, 196 318, 156 288"/>
+
+  <!-- 再入 -->
+  <path class="seg hit" data-s="6" d="M156 288 C 136 280, 118 268, 110 254" marker-end="url(#ar)"/>
+
+  <!-- 标注 -->
+  <path class="leader" d="M120 194 L 120 120 L 196 120"/>
+  <text class="dim-strong" x="202" y="124">停泊轨道 185 km</text>
+
+  <path class="leader" d="M452 80 L 452 36 L 520 36"/>
+  <text class="dim-strong" x="526" y="40">地月转移 ≈ 76 小时</text>
+
+  <!-- 月面段放大 -->
+  <g data-s="4">
+    <rect x="596" y="330" width="286" height="148" rx="10" fill="none" stroke="var(--line-strong)" stroke-width="1" stroke-dasharray="4 4"/>
+    <text class="dim" x="612" y="352">月面段 · 放大</text>
+    <path d="M612 444 Q 740 420 868 444" fill="none" stroke="var(--line-strong)" stroke-width="1.2"/>
+    <path class="seg-dash" d="M612 372 L 868 372"/>
+    <text class="dim" x="616" y="366" opacity=".75">环月轨道</text>
+
+    <path class="seg hit" data-s="4" d="M700 374 C 700 398, 700 412, 700 430" marker-end="url(#ar)"/>
+    <rect x="694" y="432" width="12" height="14" rx="2" fill="var(--sunken)" stroke="var(--line-strong)"/>
+    <path d="M694 446 L 690 452 M 706 446 L 710 452" stroke="var(--line-strong)" stroke-width="1.2" fill="none"/>
+
+    <path class="seg hit" data-s="4" d="M726 432 C 726 410, 728 392, 738 376" marker-end="url(#ar)"/>
+    <circle cx="742" cy="372" r="4" fill="var(--sunken)" stroke="var(--line-strong)"/>
+
+    <text class="dim" x="690" y="408" text-anchor="end">动力下降</text>
+    <text class="dim" x="752" y="400">上升 · 对接</text>
+    <text class="dim" x="690" y="458" text-anchor="end">月面 21.5 h</text>
+  </g>
+</svg>
+            </div>
+
+            <div class="steps">
+              <div class="step-rail" id="apolloRail"></div>
+              <div class="step-text">
+                <p id="apolloText"></p>
+                <div class="step-nav">
+                  <button id="apolloPrev" title="上一步">‹</button>
+                  <button id="apolloPlay" title="播放">▶</button>
+                  <button id="apolloNext" title="下一步">›</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="artifact-note">
+              <span><b>点击路径</b>或上面的阶段可以追问</span>
+              <span>校验：无溢出 · 无重叠 · 对比度 7.1</span>
+            </div>
+          </div>
+
+          <div class="assistant-body">
+            <p>两次「等」是关键：第一次在环月轨道等登月舱分离，第二次在月面上升后等它与指令舱交会。<strong>如果直接俯冲下去，就没有第二次机会</strong>——这也是为什么失败一次就得放弃整个任务。</p>
+          </div>
+          <div class="actions"><time>18:41</time><button>复制</button><button>重新生成</button></div>
+        </article>
+
+        <!-- ② 结构型 -->
+        <article class="entry user"><div class="bubble">那土星五号为什么非要分三级？一次做完不行吗？</div></article>
+
+        <article class="entry">
+          <div class="assistant-heading">
+            <div class="agent-avatar">S</div>
+            <h3>Sagent</h3>
+            <span class="meta">已完成 11s</span>
+          </div>
+          <div class="assistant-body">
+            <p>因为<strong>扔掉的东西越多，剩下的就越轻</strong>。起飞时 2900 吨，入轨只剩 120 吨——如果空油箱不扔，它就会变成需要被继续推着走的死重。所以每烧完一级就丢一级，火箭在飞行过程中不断「减重」。</p>
+          </div>
+
+          <div class="artifact" id="saturn">
+            <div class="artifact-head">
+              <span class="artifact-title">土星五号 · 三级结构与分工</span>
+              <span class="kind">SVG · 内联</span>
+              <div class="artifact-tools">
+                <span class="verified"><svg width="11" height="11" viewBox="0 0 12 12" fill="none"><path d="M2.5 6.4L4.8 8.7L9.5 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>校验通过</span>
+                <span class="ver">v1</span>
+                <button class="ghost">在对照台打开</button>
+              </div>
+            </div>
+            <div class="svg-wrap">
+<svg viewBox="0 0 820 510" role="img" aria-label="土星五号三级结构剖面">
+  <defs>
+    <marker id="ar2" viewBox="0 0 10 10" refX="7.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M2 1L8 5L2 9" fill="none" stroke="context-stroke" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+  <!-- 载荷 -->
+  <path class="body-fill" d="M288 28 L312 28 L320 62 L280 62 Z"/>
+  <path class="body-fill" d="M280 62 L320 62 L338 106 L262 106 Z"/>
+  <rect class="body-fill" x="262" y="106" width="76" height="62" rx="2"/>
+  <rect x="268" y="168" width="64" height="48" rx="2" fill="none" stroke="var(--line-strong)" stroke-width="1" stroke-dasharray="3 3"/>
+  <rect x="278" y="176" width="44" height="32" rx="2" fill="none" stroke="var(--muted-2)" stroke-width="1"/>
+  <rect class="body-fill" x="262" y="216" width="76" height="18" rx="1"/>
+
+  <!-- S-IVB 强调 -->
+  <rect x="262" y="234" width="76" height="84" rx="2" fill="var(--sunken)" stroke="var(--accent)" stroke-width="1.4"/>
+  <line x1="268" y1="292" x2="332" y2="292" stroke="var(--accent)" stroke-width=".8" opacity=".45"/>
+
+  <rect class="body-fill" x="262" y="318" width="76" height="10" rx="1"/>
+  <rect class="body-fill" x="262" y="328" width="76" height="66" rx="2"/>
+  <line x1="262" y1="352" x2="338" y2="352" stroke="var(--line-strong)" stroke-width=".8" opacity=".6"/>
+  <rect class="body-fill" x="262" y="394" width="76" height="8" rx="1"/>
+  <rect class="body-fill" x="262" y="402" width="76" height="56" rx="2"/>
+  <path class="body-fill" d="M262 458 L338 458 L348 472 L252 472 Z"/>
+  <circle cx="274" cy="478" r="5" fill="var(--sunken)" stroke="var(--line-strong)"/>
+  <circle cx="300" cy="478" r="5" fill="var(--sunken)" stroke="var(--line-strong)"/>
+  <circle cx="326" cy="478" r="5" fill="var(--sunken)" stroke="var(--line-strong)"/>
+
+  <!-- 左侧标注 -->
+  <path class="leader" d="M288 40 L 196 40"/>
+  <text class="dim-strong" x="188" y="44" text-anchor="end">逃逸塔</text>
+  <path class="leader" d="M272 84 L 196 84"/>
+  <text class="dim-strong" x="188" y="88" text-anchor="end">指令舱 · 3 人</text>
+  <path class="leader" d="M262 138 L 196 138"/>
+  <text class="dim-strong" x="188" y="142" text-anchor="end">服务舱</text>
+  <path class="leader" d="M268 192 L 196 192"/>
+  <text class="dim-strong" x="188" y="196" text-anchor="end">登月舱（适配段内）</text>
+
+  <!-- 右侧标注 -->
+  <path class="leader" d="M338 276 L 400 276"/>
+  <text class="dim-strong" x="408" y="272">第三级 S-IVB</text>
+  <text class="dim" x="408" y="290">第一次点火入轨，第二次点火做 TLI</text>
+
+  <path class="leader" d="M338 360 L 400 360"/>
+  <text class="dim-strong" x="408" y="356">第二级 S-II</text>
+  <text class="dim" x="408" y="374">5 台 J-2，液氢液氧，把飞船送到 185 km</text>
+
+  <path class="leader" d="M338 428 L 400 428"/>
+  <text class="dim-strong" x="408" y="424">第一级 S-IC</text>
+  <text class="dim" x="408" y="442">5 台 F-1，煤油液氧，起飞推力 3400 吨</text>
+</svg>
+            </div>
+            <div class="artifact-note">
+              <span><b>为什么不是两级</b>：单级入轨需要把整支空油箱带到终点，结构质量吃掉太多运力</span>
+            </div>
+          </div>
+
+          <div class="assistant-body">
+            <p>代价是复杂度：三级意味着<strong>两处必须在真空中可靠点火的发动机</strong>。S-IVB 的第二次点火如果失败，飞船就留在停泊轨道上回不来了。</p>
+          </div>
+          <div class="actions"><time>18:42</time><button>复制</button><button>重新生成</button></div>
+        </article>
+
+        <!-- ③ 实验型 -->
+        <article class="entry user"><div class="bubble">两个球撞一下，为什么总动量守恒但动能会少？调一下参数给我看。</div></article>
+
+        <article class="entry">
+          <div class="assistant-heading">
+            <div class="agent-avatar">S</div>
+            <h3>Sagent</h3>
+            <span class="meta">已完成 9s</span>
+          </div>
+          <div class="assistant-body">
+            <p>动量守恒来自<strong>没有外力</strong>，动能损失来自<strong>碰撞过程中的形变</strong>。拖恢复系数 <em>e</em> 从 1 到 0，你能看到动量差始终是 0，而动能差一路变大。</p>
+          </div>
+
+          <div class="artifact" id="sim">
+            <div class="artifact-head">
+              <span class="artifact-title">一维碰撞 · 动量与动能</span>
+              <span class="kind">交互 · 基座</span>
+              <div class="artifact-tools">
+                <span class="verified"><svg width="11" height="11" viewBox="0 0 12 12" fill="none"><path d="M2.5 6.4L4.8 8.7L9.5 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>校验通过</span>
+                <span class="ver">v1</span>
+                <button class="ghost">在对照台打开</button>
+              </div>
+            </div>
+
+            <div class="sim">
+              <div class="track" id="track">
+                <div class="block a" id="blockA"><span class="vbar" id="vbarA"></span><span id="labelA">2 kg</span></div>
+                <div class="block b" id="blockB"><span class="vbar" id="vbarB"></span><span id="labelB">1 kg</span></div>
+              </div>
+
+              <div class="sim-metrics">
+                <div><span>碰前总动量</span><b id="pBefore">0</b></div>
+                <div><span>碰后总动量</span><b id="pAfter">0</b></div>
+                <div><span>动能损失</span><b id="dke">0</b></div>
+              </div>
+
+              <div class="sim-controls">
+                <label class="ctrl">质量 A<input type="range" id="m1" min="0.5" max="5" step="0.1" value="2"><output id="m1o">2.0 kg</output></label>
+                <label class="ctrl">质量 B<input type="range" id="m2" min="0.5" max="5" step="0.1" value="2"><output id="m2o">2.0 kg</output></label>
+                <label class="ctrl">速度 A<input type="range" id="v1" min="-4" max="5" step="0.1" value="3"><output id="v1o">+3.0</output></label>
+                <label class="ctrl">速度 B<input type="range" id="v2" min="-5" max="4" step="0.1" value="-1"><output id="v2o">−1.0</output></label>
+                <label class="ctrl">恢复系数 e<input type="range" id="ee" min="0" max="1" step="0.05" value="1"><output id="eeo">1.00</output></label>
+                <div class="sim-presets">
+                  <button class="ghost" data-preset="elastic">等质量弹性</button>
+                  <button class="ghost" data-preset="inelastic">完全非弹性</button>
+                  <button class="ghost" data-preset="heavy">大撞小</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="artifact-note">
+              <span><b>符号约定</b>：向右为正，无外力，一维</span>
+              <span id="simState">等待播放</span>
+            </div>
+          </div>
+
+          <div class="assistant-body">
+            <p>把 e 拉到 0，两球会粘在一起同速前进——动量还是那些，但相对运动全没了，那部分能量变成了热和声。</p>
+          </div>
+          <div class="actions"><time>18:43</time><button>复制</button><button>重新生成</button></div>
+        </article>
+
+        <!-- ④ 收集型 -->
+        <article class="entry user"><div class="bubble">我最近在纠结要不要接那个项目，帮我起一卦吧。</div></article>
+
+        <article class="entry">
+          <div class="assistant-heading">
+            <div class="agent-avatar">S</div>
+            <h3>Sagent</h3>
+            <span class="meta">已完成 6s</span>
+          </div>
+          <div class="assistant-body">
+            <p>起卦这一步我不替你掷——六爻取的是你抛掷当下的随机，代掷就没意义了。<strong>表我做好了</strong>：每一爻抛三枚铜钱，背面记<em>阳</em>、字面记<em>阴</em>，六爻填满自动成卦，你把卦象提交上来我再解。</p>
+          </div>
+
+          <div class="artifact" id="liuyao">
+            <div class="artifact-head">
+              <span class="artifact-title">六爻起卦 · 记录表</span>
+              <span class="kind">表单 · 模板</span>
+              <div class="artifact-tools">
+                <span class="verified"><svg width="11" height="11" viewBox="0 0 12 12" fill="none"><path d="M2.5 6.4L4.8 8.7L9.5 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>校验通过</span>
+                <span class="ver">v1</span>
+                <button class="ghost">在对照台打开</button>
+              </div>
+            </div>
+
+            <div class="form">
+              <div class="form-head" id="lyHead">
+                <div class="form-hint">每爻抛三枚，背面记<b>阳</b>、字面记<b>阴</b>。18 抽填满自动推卦。</div>
+                <div class="form-count" id="lyProgress">0 / 18</div>
+              </div>
+              <div id="lyRows"></div>
+              <div class="form-result">
+                <div class="hex" id="lyHex"></div>
+                <div class="form-meta" id="lyMeta"></div>
+              </div>
+              <button class="submit" id="lySubmit" disabled>提交卦象，开始解卦</button>
+            </div>
+
+            <div class="artifact-note">
+              <span>三背为<b>老阳</b>、三字为<b>老阴</b>，是变爻；一背少阳、二背少阴为静爻</span>
+              <span>推导在本地完成，不发网络请求</span>
+            </div>
+          </div>
+
+          <div class="assistant-body">
+            <p>界面上那个卦是从下往上读的：<strong>初爻在最底下</strong>，表里的「第 1 轮」就是初爻。填完你就能看到本卦和变爻，不确定的地方可以先空着，回头再填。</p>
+          </div>
+          <div class="actions"><time>18:45</time><button>复制</button><button>重新生成</button></div>
+        </article>
+
+        <!-- ⑤ 追问表单：模型先问清楚再动手 -->
+        <article class="entry user"><div class="bubble">帮我写篇拍星的文章，发公众号。没想好角度，你先看着办。</div></article>
+
+        <article class="entry">
+          <div class="assistant-heading">
+            <div class="agent-avatar">S</div>
+            <h3>Sagent</h3>
+            <span class="meta">已完成 3s</span>
+          </div>
+          <div class="assistant-body">
+            <p>拍星这事我能写，但三种写法差得很远——写窄了像器材说明，写宽了像散文。与其写一版你不满意的再改三轮，<strong>不如先定四件事</strong>：选完我直接出整篇，中途不再问你。</p>
+          </div>
+
+          <div class="artifact" id="ask">
+            <div class="artifact-head">
+              <span class="artifact-title">定个调子，然后我一次写完</span>
+              <span class="kind">表单 · 追问</span>
+              <div class="artifact-tools">
+                <span class="verified"><svg width="11" height="11" viewBox="0 0 12 12" fill="none"><path d="M2.5 6.4L4.8 8.7L9.5 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>校验通过</span>
+                <span class="ver">v1</span>
+              </div>
+            </div>
+
+            <div class="ask" id="askForm">
+              <div class="ask-note">填完点「按这个写」，你的选择会作为一句话回到对话里，我照着它写。</div>
+
+              <div class="ask-field">
+                <div class="ask-label">文字风格</div>
+                <div class="ask-hint">决定句子长短和用词密度</div>
+                <div class="ask-opts" data-key="style">
+                  <button class="ask-chip" data-v="plain">克制的叙述</button>
+                  <button class="ask-chip" data-v="essay">带点随笔感</button>
+                  <button class="ask-chip" data-v="tech">技术笔记</button>
+                </div>
+              </div>
+
+              <div class="ask-field">
+                <div class="ask-label">要包含哪些部分</div>
+                <div class="ask-opts" data-key="scope">
+                  <button class="ask-chip" data-v="story">拍摄经过</button>
+                  <button class="ask-chip" data-v="gear">器材清单</button>
+                  <button class="ask-chip" data-v="post">后期思路</button>
+                  <button class="ask-chip" data-v="fail">失败的那几次</button>
+                </div>
+              </div>
+
+              <div class="ask-field">
+                <div class="ask-label">技术细节的深度</div>
+                <div class="ask-scale">
+                  <span class="ask-pole">看个大概</span>
+                  <div class="ask-steps" data-key="depth">
+                    <button class="ask-step" data-v="1">1</button>
+                    <button class="ask-step" data-v="2">2</button>
+                    <button class="ask-step on" data-v="3">3</button>
+                    <button class="ask-step" data-v="4">4</button>
+                    <button class="ask-step" data-v="5">5</button>
+                  </div>
+                  <span class="ask-pole">能照着做</span>
+                </div>
+              </div>
+
+              <div class="ask-field">
+                <div class="ask-label">篇幅</div>
+                <div class="ask-slider">
+                  <input type="range" id="askLen" min="600" max="4000" step="200" value="2000">
+                  <output class="ask-out" id="askLenOut">2000 字</output>
+                </div>
+              </div>
+
+              <div class="ask-field">
+                <div class="ask-label">还有什么要交代的 <span class="ask-opt">可选</span></div>
+                <input class="ask-text" id="askNote" placeholder="比如：读者是刚入门的新手">
+              </div>
+
+              <div class="ask-foot">
+                <button class="submit" id="askSubmit" disabled>按这个写</button>
+                <span class="ask-miss" id="askMiss">还差：文字风格、要包含哪些部分</span>
+              </div>
+            </div>
+
+            <div class="ask-done" id="askDone" hidden>
+              <div class="ask-done-top">已提交</div>
+              <div class="ask-done-body" id="askDoneBody"></div>
+              <div class="ask-done-note">想改就在对话里直接说，不必重填一遍。</div>
+            </div>
+
+            <div class="artifact-note">
+              <span>选项能枚举的才给表，超过四个字段就该用文字问</span>
+              <span>提交的是一句话，不是 JSON</span>
+            </div>
+          </div>
+
+          <div class="actions"><time>18:47</time><button>复制</button><button>重新生成</button></div>
+        </article>
+
+        <!-- ⑥ 科普模拟 -->
+        <article class="entry user"><div class="bubble">月相是怎么一步步变的？我想自己拖着看。</div></article>
+
+        <article class="entry">
+          <div class="assistant-heading">
+            <div class="agent-avatar">S</div>
+            <h3>Sagent</h3>
+            <span class="meta">已完成 12s</span>
+          </div>
+          <div class="assistant-body">
+            <p>一个朔望月 29.53 天。月亮本身不发光，被太阳照亮的那一半朝向我们的角度一直在变，<strong>所以月相不是地球的影子造成的</strong>——那是月食，一个月最多两次。拖一下下面的日期，留意亮面始终朝着太阳那一侧。</p>
+          </div>
+
+          <div class="artifact" id="moonart">
+            <div class="artifact-head">
+              <span class="artifact-title">月相模拟器 · 一个朔望月</span>
+              <span class="kind">交互 · 基座</span>
+              <div class="artifact-tools">
+                <span class="verified"><svg width="11" height="11" viewBox="0 0 12 12" fill="none"><path d="M2.5 6.4L4.8 8.7L9.5 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>校验通过</span>
+                <span class="ver">v2</span>
+                <button class="ghost">在对照台打开</button>
+              </div>
+            </div>
+
+            <div class="moon">
+              <div>
+                <div id="moonArt"></div>
+              </div>
+              <div class="moon-read">
+                <div>
+                  <div class="moon-phase" id="moonPhase">上弦月</div>
+                  <div class="moon-sub" id="moonSub">农历初八 · 月龄 7.4 天</div>
+                </div>
+                <div class="moon-kv">
+                  <div><span>照亮比例</span><b id="moonLit">50%</b></div>
+                  <div><span>相位角</span><b id="moonAngle">90°</b></div>
+                  <div><span>升起</span><b id="moonRise">11:55</b></div>
+                  <div><span>落下</span><b id="moonSet">00:19</b></div>
+                </div>
+                <div class="moon-ctrl">
+                  <input type="range" id="moonD" min="0" max="29.5" step="0.1" value="7.4" aria-label="月龄">
+                  <div class="moon-scale"><span>朔 · 0</span><span>望 · 14.8</span><span>朔 · 29.5</span></div>
+                  <div class="sim-presets">
+                    <button class="ghost" data-moon="0">朔</button>
+                    <button class="ghost" data-moon="7.4">上弦</button>
+                    <button class="ghost" data-moon="14.8">望</button>
+                    <button class="ghost" data-moon="22.1">下弦</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="artifact-note">
+              <span>升起/落下按中纬度平均估算，每日推迟约 50 分钟</span>
+              <span>月龄 0 = 朔，14.8 = 望</span>
+            </div>
+          </div>
+
+          <div class="assistant-body">
+            <p>把它拖到 14.8 再拖到 22.1，你会发现同一个「半亮」的月亮，上弦是中午升起、半夜落下，下弦是半夜升起、中午落下——<strong>形状一样，出现的时间完全不同</strong>。这是大多数人第一次真正记住月相的地方。</p>
+          </div>
+          <div class="actions"><time>18:46</time><button>复制</button><button>重新生成</button></div>
+        </article>
+
+        <!-- ⑦ 设计型 -->
+        <article class="entry user"><div class="bubble">帮我做个个人博客首页的设计稿，偏安静的阅读感，别太花。</div></article>
+
+        <article class="entry">
+          <div class="assistant-heading">
+            <div class="agent-avatar">S</div>
+            <h3>Sagent</h3>
+            <span class="meta">已完成 26s</span>
+          </div>
+          <div class="assistant-body">
+            <p>做了一版偏纸感的：暖白底、深绿点缀、标题用衬线，正文全无衬线。<strong>三个断点都验过了</strong>，375 下标题不会溢出。</p>
+          </div>
+
+          <div class="artifact" id="blog">
+            <div class="artifact-head">
+              <span class="artifact-title">个人博客首页</span>
+              <span class="kind">设计稿 · iframe</span>
+              <div class="artifact-tools">
+                <span class="verified"><svg width="11" height="11" viewBox="0 0 12 12" fill="none"><path d="M2.5 6.4L4.8 8.7L9.5 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>375 断点已修</span>
+                <span class="ver">v3</span>
+                <button class="ghost" id="toDesk">在对照台打开</button>
+              </div>
+            </div>
+            <div class="frame-wrap">
+              <div class="frame"><iframe class="blog" title="博客首页设计稿"></iframe></div>
+            </div>
+            <div class="artifact-note">
+              <span><b>设计稿自带配色</b>，不跟随界面主题</span>
+              <span>字体：衬线标题 + 无衬线正文</span>
+            </div>
+          </div>
+
+          <div class="assistant-body">
+            <p>如果想更「杂志」一点，可以把首屏标题再放大一号，文章卡换成两栏不等宽。你说一声我改，会保留在 v4 里。</p>
+          </div>
+          <div class="actions"><time>18:43</time><button>复制</button><button>重新生成</button></div>
+        </article>
+
+        <!-- ⑧ 不该画图的对照 -->
+        <article class="entry user"><div class="bubble">这三个方案我该选哪个？急着定。</div></article>
+
+        <article class="entry">
+          <div class="assistant-heading">
+            <div class="agent-avatar">S</div>
+            <h3>Sagent</h3>
+            <span class="meta">已完成 4s</span>
+          </div>
+          <div class="assistant-body">
+            <p>选 <strong>方案 B</strong>。你要的是「这周就能用」，A 的迁移成本会吃掉两周，C 的稳定性还没验证过。</p>
+            <div class="tbl-wrap">
+              <table class="tbl">
+                <thead><tr><th>方案</th><th>上手成本</th><th>长期维护</th><th>适合你吗</th></tr></thead>
+                <tbody>
+                  <tr><td>A · 自建</td><td class="num">2 周</td><td>高</td><td>现在不合适</td></tr>
+                  <tr><td>B · 现成服务</td><td class="num">半天</td><td>低</td><td>合适</td></tr>
+                  <tr><td>C · 社区方案</td><td class="num">3 天</td><td>中</td><td>文档不全，有风险</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="callout"><span class="dot"></span><span><b>这张表就够了。</b>没有变量可拖、没有过程要看，画一张图反而会让人以为还有别的信息。</span></div>
+          </div>
+          <div class="actions"><time>18:44</time><button>复制</button><button>重新生成</button></div>
+        </article>
+
+        <!-- 对照台 -->
+        <section class="desk" id="desk">
+          <div class="desk-head">
+            <h2>对照台</h2>
+            <span class="hint">点「在对照台打开」后的形态 · 停靠式，不做自由画布</span>
+          </div>
+
+          <div class="desk-body">
+            <div class="desk-bar">
+              <div class="tabs">
+                <button>阿波罗剖面</button>
+                <button>土星五号</button>
+                <button>碰撞</button>
+                <button class="on">博客首页</button>
+              </div>
+              <div class="tabs">
+                <button class="on">三栏</button><button>双栏</button><button>单窗</button>
+              </div>
+              <div class="spacer"></div>
+              <button class="ghost on">同步滚动</button>
+              <button class="ghost">同步交互</button>
+              <button class="ghost on">显示断点</button>
+            </div>
+
+            <div class="pane-grid">
+              <div class="pane">
+                <div class="pane-head"><span><b>375</b> · 手机</span><span>单列</span></div>
+                <div class="viewport" data-w="375"><iframe class="blog" title="375 设计稿"></iframe></div>
+              </div>
+              <div class="pane">
+                <div class="pane-head"><span><b>768</b> · 平板</span><span>两列</span></div>
+                <div class="viewport" data-w="768"><iframe class="blog" title="768 设计稿"></iframe></div>
+              </div>
+              <div class="pane">
+                <div class="pane-head"><span><b>1440</b> · 桌面</span><span>三列 + 侧栏</span></div>
+                <div class="viewport" data-w="1440"><iframe class="blog" title="1440 设计稿"></iframe></div>
+              </div>
+            </div>
+
+            <div class="desk-foot">
+              <span><b>同一份代码</b>，三个宽度</span>
+              <span>滚动任一栏，其余两栏跟随</span>
+              <span>v3 · 2026-12-11 18:43</span>
+            </div>
+          </div>
+        </section>
+
+      </div>
+    </div>
+  </main>
+</div>
+
+<script>
+(function () {
+  /* ── 主题切换：产物全部走变量，所以自动跟随 ── */
+  var root = document.documentElement;
+  document.getElementById('themeBtn').addEventListener('click', function () {
+    root.dataset.theme = root.dataset.theme === 'light' ? 'slate' : 'light';
+  });
+
+  /* ── ① 阿波罗分步 ── */
+  var stages = [
+    { n: 1, s: 1, name: '发射入轨', text: '<b>发射入轨。</b>土星五号第一、二级接力，约 11 分 40 秒后进入 185 km 停泊轨道，绕地球一圈半检查系统。' },
+    { n: 2, s: 2, name: 'TLI 地月转移', text: '<b>TLI 地月转移。</b>第三级二次点火，速度从 7.8 提到 10.8 km/s，进入地月转移轨道，滑行约 76 小时。' },
+    { n: 3, s: 3, name: 'LOI 环月制动', text: '<b>LOI 环月制动。</b>服务舱主发动机反向点火约 6 分钟，把飞船减速到 110 km 环月轨道——不点火就直接飞过去了。' },
+    { n: 4, s: 4, name: '月面段', text: '<b>月面段。</b>登月舱分离、动力下降、着陆、月面活动 21.5 小时，上升级起飞与指令舱交会对接。' },
+    { n: 5, s: 5, name: 'TEI 返回', text: '<b>TEI 返回。</b>服务舱再次点火，脱离月球引力，三天后接近地球。' },
+    { n: 6, s: 6, name: '再入溅落', text: '<b>再入溅落。</b>抛掉服务舱，指令舱以 11 km/s 再入，靠隔热罩和降落伞溅落太平洋。' }
+  ];
+  var cur = 0, timer = null;
+  var rail = document.getElementById('apolloRail');
+  var text = document.getElementById('apolloText');
+  var svg = document.querySelector('.svg-wrap svg');
+
+  stages.forEach(function (st, i) {
+    var b = document.createElement('button');
+    b.className = 'step-chip' + (i === 0 ? ' on' : '');
+    b.innerHTML = '<i>' + st.n + '</i>' + st.name;
+    b.addEventListener('click', function () { setStage(i); stop(); });
+    rail.appendChild(b);
+  });
+
+  function setStage(i) {
+    cur = (i + stages.length) % stages.length;
+    var st = stages[cur];
+    Array.prototype.forEach.call(rail.children, function (c, j) { c.classList.toggle('on', j === cur); });
+    text.innerHTML = st.text;
+    Array.prototype.forEach.call(svg.querySelectorAll('[data-s]'), function (el) {
+      el.classList.toggle('on', Number(el.getAttribute('data-s')) === st.s);
+    });
+  }
+  function stop() { if (timer) { clearInterval(timer); timer = null; document.getElementById('apolloPlay').textContent = '▶'; } }
+
+  document.getElementById('apolloPrev').addEventListener('click', function () { stop(); setStage(cur - 1); });
+  document.getElementById('apolloNext').addEventListener('click', function () { stop(); setStage(cur + 1); });
+  document.getElementById('apolloPlay').addEventListener('click', function () {
+    if (timer) { stop(); return; }
+    this.textContent = '⏸';
+    timer = setInterval(function () { setStage(cur + 1); }, 1700);
+  });
+  setStage(0);
+
+  /* ── ③ 一维碰撞 ── */
+  var W = 100, BW = 7, el = function (id) { return document.getElementById(id); };
+  var S = { m1: 2, m2: 2, v1: 3, v2: -1, e: 1, t: 0, tc: Infinity, x10: 16, x20: 74, run: true, last: 0 };
+  var blockA = el('blockA'), blockB = el('blockB');
+
+  function post() {
+    var m1 = S.m1, m2 = S.m2, v1 = S.v1, v2 = S.v2, e = S.e, M = m1 + m2;
+    return {
+      v1p: ((m1 - e * m2) * v1 + (1 + e) * m2 * v2) / M,
+      v2p: ((m2 - e * m1) * v2 + (1 + e) * m1 * v1) / M
+    };
+  }
+  function at(t) {
+    var p = post();
+    if (S.tc === Infinity || t <= S.tc) {
+      return { x1: S.x10 + S.v1 * t, x2: S.x20 + S.v2 * t, w1: S.v1, w2: S.v2 };
+    }
+    var tau = t - S.tc;
+    return {
+      x1: S.x10 + S.v1 * S.tc + p.v1p * tau,
+      x2: S.x20 + S.v2 * S.tc + p.v2p * tau,
+      w1: p.v1p, w2: p.v2p
+    };
+  }
+  function reset() {
+    var p = post(), gap = S.x20 - (S.x10 + BW), rel = S.v1 - S.v2;
+    S.t = 0;
+    S.run = true;
+    S.tc = rel > 0.001 ? gap / rel : Infinity;
+    el('simState').textContent = S.tc === Infinity ? '不会相撞 · 两球反向离开' : '播放中';
+    el('pBefore').textContent = (S.m1 * S.v1 + S.m2 * S.v2).toFixed(2) + ' kg·m/s';
+    el('pAfter').textContent = (S.m1 * p.v1p + S.m2 * p.v2p).toFixed(2) + ' kg·m/s';
+    var ke0 = 0.5 * S.m1 * S.v1 * S.v1 + 0.5 * S.m2 * S.v2 * S.v2;
+    var ke1 = 0.5 * S.m1 * p.v1p * p.v1p + 0.5 * S.m2 * p.v2p * p.v2p;
+    var d = ke1 - ke0;
+    el('dke').textContent = (d > -0.0005 ? 0 : d).toFixed(2) + ' J';
+    el('labelA').textContent = S.m1.toFixed(1) + ' kg';
+    el('labelB').textContent = S.m2.toFixed(1) + ' kg';
+    place();
+  }
+  function place() {
+    var s = at(S.t);
+    blockA.style.left = (s.x1 / W * 100) + '%';
+    blockA.style.width = (BW / W * 100) + '%';
+    blockB.style.left = (s.x2 / W * 100) + '%';
+    blockB.style.width = (BW / W * 100) + '%';
+    var ba = el('vbarA'), bb = el('vbarB');
+    ba.style.width = Math.min(42, Math.abs(s.w1) * 7) + 'px';
+    ba.style.left = s.w1 < 0 ? 'auto' : '50%';
+    ba.style.right = s.w1 < 0 ? '50%' : 'auto';
+    ba.classList.toggle('neg', s.w1 < 0);
+    bb.style.width = Math.min(42, Math.abs(s.w2) * 7) + 'px';
+    bb.style.left = s.w2 < 0 ? 'auto' : '50%';
+    bb.style.right = s.w2 < 0 ? '50%' : 'auto';
+    bb.classList.toggle('neg', s.w2 < 0);
+  }
+  function loop(ts) {
+    if (!S.last) S.last = ts;
+    var dt = Math.min(0.05, (ts - S.last) / 1000);
+    S.last = ts;
+    if (S.run) {
+      S.t += dt * 4.2;
+      place();
+      var s = at(S.t);
+      if (s.x1 > W + 14 || s.x2 > W + 14 || s.x1 < -16 || s.x2 < -20) {
+        S.run = false;
+        el('simState').textContent = '已结束 · 改参数重播';
+        setTimeout(reset, 1000);
+      }
+    }
+    requestAnimationFrame(loop);
+  }
+
+  function bind(id, key, fmt) {
+    var node = el(id), out = el(id + 'o');
+    node.addEventListener('input', function () {
+      S[key] = parseFloat(node.value);
+      out.textContent = fmt(S[key]);
+      reset();
+    });
+    out.textContent = fmt(S[key]);
+  }
+  bind('m1', 'm1', function (v) { return v.toFixed(1) + ' kg'; });
+  bind('m2', 'm2', function (v) { return v.toFixed(1) + ' kg'; });
+  bind('v1', 'v1', function (v) { return (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(1); });
+  bind('v2', 'v2', function (v) { return (v >= 0 ? '+' : '−') + Math.abs(v).toFixed(1); });
+  bind('ee', 'e', function (v) { return v.toFixed(2); });
+
+  var presets = {
+    elastic: { m1: 2, m2: 2, v1: 3, v2: 0, e: 1 },
+    inelastic: { m1: 2, m2: 1, v1: 3, v2: -1, e: 0 },
+    heavy: { m1: 4.5, m2: 0.8, v1: 2.5, v2: -0.5, e: 0.4 }
+  };
+  Array.prototype.forEach.call(document.querySelectorAll('[data-preset]'), function (btn) {
+    btn.addEventListener('click', function () {
+      var p = presets[btn.dataset.preset];
+      S.m1 = p.m1; S.m2 = p.m2; S.v1 = p.v1; S.v2 = p.v2; S.e = p.e;
+      el('m1').value = p.m1; el('m2').value = p.m2; el('v1').value = p.v1; el('v2').value = p.v2; el('ee').value = p.e;
+      el('m1o').textContent = p.m1.toFixed(1) + ' kg';
+      el('m2o').textContent = p.m2.toFixed(1) + ' kg';
+      el('v1o').textContent = (p.v1 >= 0 ? '+' : '−') + Math.abs(p.v1).toFixed(1);
+      el('v2o').textContent = (p.v2 >= 0 ? '+' : '−') + Math.abs(p.v2).toFixed(1);
+      el('eeo').textContent = p.e.toFixed(2);
+      reset();
+    });
+  });
+
+  reset();
+  requestAnimationFrame(loop);
+
+  /* ── ④ 六爻记录表：填写 → 本地推导 → 提交成消息 ── */
+  var TRIGRAM = ['坤', '震', '坎', '兑', '艮', '离', '巽', '乾'];
+  var HEX64 = {
+    乾: ['否', '无妄', '讼', '履', '遁', '同人', '姤', '乾'],
+    兑: ['萃', '随', '困', '兑', '咸', '革', '大过', '夬'],
+    离: ['晋', '噬嗑', '未济', '睽', '旅', '离', '鼎', '大有'],
+    震: ['豫', '震', '解', '归妹', '小过', '丰', '恒', '大壮'],
+    巽: ['观', '益', '涣', '中孚', '渐', '家人', '巽', '小畜'],
+    坎: ['比', '屯', '坎', '节', '蹇', '既济', '井', '需'],
+    艮: ['剥', '颐', '蒙', '损', '艮', '贲', '蛊', '大畜'],
+    坤: ['坤', '复', '师', '临', '谦', '明夷', '升', '泰']
+  };
+  var YAO_NAMES = ['初爻', '二爻', '三爻', '四爻', '五爻', '上爻'];
+  var picks = {};
+  var lyRows = el('lyRows'), lyHex = el('lyHex'), lyMeta = el('lyMeta'), lySubmit = el('lySubmit');
+
+  function buildForm() {
+    var html = '';
+    for (var n = 1; n <= 6; n++) {
+      html += '<div class="ly-row"><div class="ly-title">第' + n + '轮 · ' + YAO_NAMES[n - 1]
+        + '<span>' + (n === 1 ? '最下面那一爻' : n === 6 ? '最上面那一爻' : '') + '</span></div><div class="ly-picks">';
+      for (var t = 1; t <= 3; t++) {
+        var nm = 'y' + n + '_' + t;
+        html += '<div class="pick-group"><span>第' + t + '抽</span><div class="pick-row">'
+          + '<label class="pick"><input type="radio" name="' + nm + '" value="0" data-n="' + n + '" data-t="' + t + '"><span>阴</span></label>'
+          + '<label class="pick"><input type="radio" name="' + nm + '" value="1" data-n="' + n + '" data-t="' + t + '"><span>阳</span></label>'
+          + '</div></div>';
+      }
+      html += '</div></div>';
+    }
+    lyRows.innerHTML = html;
+    lyRows.addEventListener('change', function (e) {
+      var inp = e.target;
+      if (!inp || inp.tagName !== 'INPUT') return;
+      picks['y' + inp.dataset.n + '_' + inp.dataset.t] = Number(inp.value);
+      updateLiuyao();
+    });
+  }
+
+  function yaoOf(n) {
+    var sum = 0, got = 0;
+    for (var t = 1; t <= 3; t++) {
+      var v = picks['y' + n + '_' + t];
+      if (v === undefined) continue;
+      got += 1; sum += v;
+    }
+    if (got < 3) return null;
+    return { count: sum, yang: sum % 2 === 1, changing: sum === 0 || sum === 3, num: sum === 0 ? 6 : sum === 1 ? 7 : sum === 2 ? 8 : 9 };
+  }
+
+  function readHex(flip) {
+    var bits = [];
+    for (var n = 1; n <= 6; n++) {
+      var y = yaoOf(n);
+      if (!y) return null;
+      var b = y.yang ? 1 : 0;
+      if (flip && y.changing) b = b ? 0 : 1;
+      bits.push(b);
+    }
+    var lower = bits[0] + bits[1] * 2 + bits[2] * 4;
+    var upper = bits[3] + bits[4] * 2 + bits[5] * 4;
+    return { lower: lower, upper: upper, bits: bits };
+  }
+
+  function nameOf(h) { return HEX64[TRIGRAM[h.upper]][h.lower]; }
+
+  function updateLiuyao() {
+    var filled = Object.keys(picks).length;
+    el('lyProgress').textContent = filled + ' / 18';
+
+    var rows = '';
+    for (var n = 6; n >= 1; n--) {
+      var y = yaoOf(n);
+      var mark = y && y.changing ? '○' : '';
+      var bar;
+      if (!y) bar = '<div class="hex-bar ph"></div>';
+      else if (y.yang) bar = '<div class="hex-bar"><i style="width:100%"></i></div>';
+      else bar = '<div class="hex-bar"><i style="width:42%"></i><i style="width:42%"></i></div>';
+      rows += '<div class="hex-row">' + bar + '<span class="hex-chg">' + mark + '</span></div>';
+    }
+    lyHex.innerHTML = rows;
+
+    var hex = readHex(false);
+    if (!hex) {
+      lyMeta.innerHTML = '<b>还没成卦</b><span>填满 18 抽后自动推卦</span>';
+      lySubmit.disabled = true;
+      return;
+    }
+    var changed = [];
+    for (var m = 1; m <= 6; m++) { var yy = yaoOf(m); if (yy && yy.changing) changed.push(YAO_NAMES[m - 1]); }
+    var txt = '<b>本卦 · 上' + TRIGRAM[hex.upper] + '下' + TRIGRAM[hex.lower] + '「' + nameOf(hex) + '」</b>';
+    if (changed.length) {
+      var z = readHex(true);
+      txt += '<span>变爻：' + changed.join('、') + '</span><span>之卦 · 上' + TRIGRAM[z.upper] + '下' + TRIGRAM[z.lower] + '「' + nameOf(z) + '」</span>';
+    } else {
+      txt += '<span>六爻皆静，无变爻</span>';
+    }
+    lyMeta.innerHTML = txt;
+    lySubmit.disabled = filled < 18;
+  }
+
+  function appendTurn(userText, replyHtml) {
+    var anchor = document.getElementById('liuyao').closest('.entry');
+    var u = document.createElement('article');
+    u.className = 'entry user';
+    var b = document.createElement('div');
+    b.className = 'bubble';
+    b.textContent = userText;
+    u.appendChild(b);
+
+    var a = document.createElement('article');
+    a.className = 'entry';
+    a.innerHTML = '<div class="assistant-heading"><div class="agent-avatar">S</div><h3>Sagent</h3><span class="meta">刚刚</span></div>'
+      + '<div class="assistant-body">' + replyHtml + '</div>';
+    anchor.after(u, a);
+    setTimeout(function () { a.scrollIntoView({ behavior: 'smooth', block: 'center' }); }, 120);
+  }
+
+  lySubmit.addEventListener('click', function () {
+    var hex = readHex(false);
+    if (!hex) return;
+    var changed = [], short = [];
+    for (var n = 1; n <= 6; n++) {
+      var y = yaoOf(n);
+      if (y.changing) changed.push(YAO_NAMES[n - 1]);
+      short.push(YAO_NAMES[n - 1] + (y.yang ? '阳' : '阴') + (y.changing ? '(变)' : ''));
+    }
+    var z = readHex(true);
+    var userText = '已起卦：' + short.join(' · ')
+      + ' ｜ 本卦 上' + TRIGRAM[hex.upper] + '下' + TRIGRAM[hex.lower] + '「' + nameOf(hex) + '」'
+      + (changed.length ? '，变爻 ' + changed.join('、') + ' → 之卦「' + nameOf(z) + '」' : '，无变爻');
+
+    var how;
+    if (!changed.length) how = '六爻都没有动，这是<strong>静卦</strong>，直接看本卦的卦辞就行。';
+    else if (changed.length === 6) how = '六爻全动，本卦已经翻面，主要看<strong>之卦</strong>。';
+    else how = '动爻在<strong>' + changed.join('、') + '</strong>——这几位才是这次真正在变的位置，读的时候以它们的爻辞为主，之卦看后势。';
+
+    var reply = '<p>卦起了：<strong>本卦 上' + TRIGRAM[hex.upper] + '下' + TRIGRAM[hex.lower] + '「' + nameOf(hex) + '」</strong>。'
+      + '上卦定外、下卦定内，' + TRIGRAM[hex.upper] + '在外、' + TRIGRAM[hex.lower] + '在内。</p>'
+      + '<p>' + how + '</p>'
+      + '<p>要我把这一卦的卦辞和动爻爻辞逐条列出来对一遍吗？你告诉我具体纠结的是「接不接」，我就按这个来收。</p>';
+
+    lyRows.style.display = 'none';
+    document.getElementById('lyHead').style.display = 'none';
+    this.textContent = '已提交 · 卦象已发给我';
+    this.disabled = true;
+    appendTurn(userText, reply);
+  });
+
+  buildForm();
+  updateLiuyao();
+
+  /* ── ⑤ 追问表单 ── */
+  (function () {
+    var form = document.getElementById('askForm');
+    if (!form) return;
+    var missEl = document.getElementById('askMiss');
+    var submitEl = document.getElementById('askSubmit');
+    var doneEl = document.getElementById('askDone');
+    var doneBody = document.getElementById('askDoneBody');
+    var lenEl = document.getElementById('askLen');
+    var lenOut = document.getElementById('askLenOut');
+    var noteEl = document.getElementById('askNote');
+
+    var LABELS = {
+      style: { plain: '克制的叙述', essay: '带点随笔感', tech: '技术笔记' },
+      scope: { story: '拍摄经过', gear: '器材清单', post: '后期思路', fail: '失败的那几次' }
+    };
+    var state = { style: '', scope: [], depth: 3, len: 2000, note: '' };
+
+    function refresh() {
+      var miss = [];
+      if (!state.style) miss.push('文字风格');
+      if (!state.scope.length) miss.push('要包含哪些部分');
+      missEl.textContent = miss.length ? '还差：' + miss.join('、') : '';
+      submitEl.disabled = miss.length > 0;
+    }
+
+    form.querySelectorAll('[data-key]').forEach(function (group) {
+      var key = group.dataset.key;
+      group.querySelectorAll('button').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var value = btn.dataset.v;
+          if (key === 'scope') {
+            btn.classList.toggle('on');
+            var at = state.scope.indexOf(value);
+            if (at < 0) state.scope.push(value); else state.scope.splice(at, 1);
+          } else {
+            group.querySelectorAll('button').forEach(function (other) { other.classList.remove('on'); });
+            btn.classList.add('on');
+            state[key] = value;
+          }
+          refresh();
+        });
+      });
+    });
+
+    lenEl.addEventListener('input', function () {
+      state.len = Number(lenEl.value);
+      lenOut.textContent = state.len + ' 字';
+    });
+    noteEl.addEventListener('input', function () { state.note = noteEl.value.trim(); });
+
+    function describe() {
+      var parts = ['文字风格：' + LABELS.style[state.style]];
+      parts.push('要包含哪些部分：' + state.scope.map(function (v) { return LABELS.scope[v]; }).join('、'));
+      parts.push('技术细节的深度：' + state.depth + '/5');
+      parts.push('篇幅：' + state.len + '字');
+      if (state.note) parts.push('还有什么要交代的：' + state.note);
+      return '已选 —— ' + parts.join(' · ');
+    }
+
+    submitEl.addEventListener('click', function () {
+      if (submitEl.disabled) return;
+      var text = describe();
+      form.hidden = true;
+      doneEl.hidden = false;
+      doneBody.textContent = text;
+
+      /* 答案作为一条用户消息回到对话流里 —— 这才是「回传」的样子 */
+      var card = document.getElementById('ask');
+      var article = card.closest('.entry');
+      var entry = document.createElement('article');
+      entry.className = 'entry user';
+      var bubble = document.createElement('div');
+      bubble.className = 'bubble';
+      bubble.textContent = text;
+      entry.appendChild(bubble);
+      article.parentNode.insertBefore(entry, article.nextSibling);
+    });
+  })();
+
+  /* ── ⑤ 月相模拟 ── */
+  var SYNODIC = 29.53;
+  var moonD = 7.4;
+  var NUM_CN = ['一', '二', '三', '四', '五', '六', '七', '八', '九'];
+
+  function phaseName(d) {
+    if (d < 1.0 || d > 28.5) return '新月';
+    if (d < 6.4) return '娥眉月';
+    if (d < 8.4) return '上弦月';
+    if (d < 13.9) return '盈凸月';
+    if (d < 15.6) return '满月';
+    if (d < 21.1) return '亏凸月';
+    if (d < 23.1) return '下弦月';
+    return '残月';
+  }
+  function lunarDay(d) {
+    var n = Math.floor(d) + 1;
+    if (n <= 10) return '初' + NUM_CN[n - 1];
+    if (n < 20) return '十' + NUM_CN[n - 11];
+    if (n === 20) return '二十';
+    if (n < 30) return '廿' + NUM_CN[n - 21];
+    return '三十';
+  }
+  function hhmm(h) {
+    h = ((h % 24) + 24) % 24;
+    var m = Math.round((h - Math.floor(h)) * 60);
+    var hh = Math.floor(h);
+    if (m === 60) { m = 0; hh = (hh + 1) % 24; }
+    return (hh < 10 ? '0' : '') + hh + ':' + (m < 10 ? '0' : '') + m;
+  }
+
+  function drawMoon() {
+    var d = moonD;
+    var th = d / SYNODIC * Math.PI * 2;
+    var cos = Math.cos(th);
+    var waxing = d < SYNODIC / 2;
+    var R = 62, cx = 118, cy = 112;
+    var rx = Math.abs(cos) * R;
+
+    var half = waxing
+      ? 'M' + cx + ',' + (cy - R) + ' A' + R + ',' + R + ' 0 0 1 ' + cx + ',' + (cy + R) + ' Z'
+      : 'M' + cx + ',' + (cy - R) + ' A' + R + ',' + R + ' 0 0 0 ' + cx + ',' + (cy + R) + ' Z';
+
+    var stars = '';
+    var pts = [[34, 36, 1.1], [198, 52, 0.9], [210, 168, 1.2], [52, 186, 0.8], [160, 24, 0.7], [24, 108, 0.7], [186, 112, 0.6]];
+    for (var i = 0; i < pts.length; i++) {
+      stars += '<circle cx="' + pts[i][0] + '" cy="' + pts[i][1] + '" r="' + pts[i][2] + '" fill="#dfe4ee" opacity="' + (0.35 + (i % 3) * 0.18) + '"/>';
+    }
+
+    var sunX = waxing ? 220 : 16;
+    var sunY = 112;
+
+    var svg = '<svg class="moon-art" viewBox="0 0 236 236" role="img" aria-label="月相示意图">'
+      + '<defs><marker id="sunAr" viewBox="0 0 10 10" refX="7.5" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">'
+      + '<path d="M2 1L8 5L2 9" fill="none" stroke="#8b93a6" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></marker></defs>'
+      + '<rect x="0" y="0" width="236" height="236" rx="10" fill="#12161f"/>'
+      + stars
+      + '<circle cx="' + cx + '" cy="' + cy + '" r="' + R + '" fill="#232936"/>'
+      + '<path d="' + half + '" fill="#ece7db"/>'
+      + '<ellipse cx="' + cx + '" cy="' + cy + '" rx="' + rx + '" ry="' + R + '" fill="' + (cos > 0 ? '#232936' : '#ece7db') + '"/>'
+      + '<circle cx="' + cx + '" cy="' + cy + '" r="' + R + '" fill="none" stroke="#3a4152" stroke-width="1"/>'
+      + '<circle cx="' + (cx - 20) + '" cy="' + (cy - 16) + '" r="9" fill="#1a1f2a" opacity=".45"/>'
+      + '<circle cx="' + (cx + 14) + '" cy="' + (cy + 10) + '" r="12" fill="#1a1f2a" opacity=".35"/>'
+      + '<circle cx="' + (cx + 4) + '" cy="' + (cy - 30) + '" r="6" fill="#1a1f2a" opacity=".3"/>'
+      + '<line x1="' + sunX + '" y1="' + sunY + '" x2="' + (waxing ? 196 : 40) + '" y2="112" stroke="#8b93a6" stroke-width="1" stroke-dasharray="3 4" marker-end="url(#sunAr)"/>'
+      + '<text x="' + (waxing ? 224 : 12) + '" y="' + 100 + '" text-anchor="' + (waxing ? 'end' : 'start') + '" fill="#8b93a6" font-size="11">阳光</text>'
+      + '<circle cx="' + (waxing ? 220 : 16) + '" cy="112" r="4" fill="#e8b96a"/>'
+      + '</svg>';
+
+    el('moonArt').innerHTML = svg;
+  }
+
+  function updateMoon() {
+    drawMoon();
+    var d = moonD, th = d / SYNODIC * 360;
+    var lit = (1 - Math.cos(th * Math.PI / 180)) / 2;
+    var rise = 6 + d * 0.8;
+    el('moonPhase').textContent = phaseName(d);
+    el('moonSub').textContent = '农历' + lunarDay(d) + ' · 月龄 ' + d.toFixed(1) + ' 天';
+    el('moonLit').textContent = Math.round(lit * 100) + '%';
+    el('moonAngle').textContent = Math.round(th) + '°';
+    el('moonRise').textContent = hhmm(rise);
+    el('moonSet').textContent = hhmm(rise + 12.4);
+  }
+
+  el('moonD').addEventListener('input', function () {
+    moonD = parseFloat(this.value);
+    updateMoon();
+  });
+  Array.prototype.forEach.call(document.querySelectorAll('[data-moon]'), function (btn) {
+    btn.addEventListener('click', function () {
+      moonD = parseFloat(btn.dataset.moon);
+      el('moonD').value = moonD;
+      updateMoon();
+    });
+  });
+  moonD = parseFloat(el('moonD').value);
+  updateMoon();
+
+  /* ── ⑥ 博客设计稿：同一份文档，四个地方用 ── */
+  var BLOG = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'
+    + '*{box-sizing:border-box;margin:0}html{scrollbar-width:none}body::-webkit-scrollbar{display:none}'
+    + 'body{background:#fbf9f6;color:#1b1b19;font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei UI",system-ui,sans-serif;-webkit-font-smoothing:antialiased;padding:0 18px 32px}'
+    + '.wrap{max-width:1080px;margin:0 auto}'
+    + 'nav{display:flex;align-items:center;gap:18px;padding:18px 0;border-bottom:1px solid #ece6dc}'
+    + '.logo{font-family:Georgia,"Songti SC",serif;font-size:17px;letter-spacing:.08em}'
+    + '.links{display:none;gap:16px;font-size:13px;color:#6b6b63}'
+    + '.links a{color:inherit;text-decoration:none}'
+    + '.sub{margin-left:auto;font-size:12px;color:#fbf9f6;background:#2f5d50;border-radius:99px;padding:6px 14px;text-decoration:none}'
+    + 'header{padding:40px 0 30px}'
+    + '.kicker{font-size:11px;letter-spacing:.16em;color:#8a8578;text-transform:uppercase}'
+    + 'h1{font-family:Georgia,"Songti SC",serif;font-size:34px;line-height:1.22;letter-spacing:-.01em;margin:12px 0 0;font-weight:400}'
+    + '.lede{margin-top:14px;font-size:14px;line-height:1.8;color:#6b6b63;max-width:36em}'
+    + '.meta-line{margin-top:20px;display:flex;gap:14px;align-items:center;font-size:12px;color:#8a8578}'
+    + '.rule{flex:1;height:1px;background:#ece6dc}'
+    + '.grid{display:grid;grid-template-columns:1fr;gap:22px;padding-top:26px;border-top:1px solid #ece6dc}'
+    + '.card{display:block;text-decoration:none;color:inherit}'
+    + '.cover{height:132px;border-radius:6px;position:relative;overflow:hidden;margin-bottom:12px}'
+    + '.c1{background:#e7ded0}.c2{background:#dde5df}.c3{background:#e3e0ea}'
+    + '.cover i{position:absolute;border-radius:50%;border:1px solid rgba(0,0,0,.16)}'
+    + '.c1 i{width:88px;height:88px;right:-16px;top:-14px}'
+    + '.c2 i{width:64px;height:64px;left:18px;bottom:-18px}'
+    + '.c3 i{width:110px;height:110px;left:50%;top:50%;transform:translate(-50%,-50%);border-style:dashed}'
+    + '.cat{font-size:11px;letter-spacing:.1em;color:#8a8578}'
+    + '.card h3{margin:6px 0 0;font-size:16px;line-height:1.5;font-weight:500}'
+    + '.card p{margin:6px 0 0;font-size:12.5px;line-height:1.7;color:#6b6b63}'
+    + '.stamp{margin-top:8px;font-size:11px;color:#a09a8d}'
+    + 'footer{margin-top:34px;padding-top:16px;border-top:1px solid #ece6dc;font-size:11.5px;color:#8a8578;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}'
+    + '@media(min-width:560px){.links{display:flex}.grid{grid-template-columns:1fr 1fr}h1{font-size:40px}.lede{font-size:15px}.cover{height:150px}}'
+    + '@media(min-width:900px){body{padding:0 40px 40px}h1{font-size:52px}header{padding:64px 0 44px}.lede{font-size:15.5px}.grid{grid-template-columns:repeat(3,1fr);gap:28px}.cover{height:172px}}'
+    + '@media(min-width:1100px){.hero{display:grid;grid-template-columns:1fr 260px;gap:40px;align-items:end}}'
+    + '</style></head><body><div class="wrap">'
+    + '<nav><div class="logo">拾光</div><div class="links"><a>文章</a><a>笔记</a><a>关于</a></div><a class="sub">订阅</a></nav>'
+    + '<header><div class="kicker">第 12 期 · 长曝光</div><h1>在噪声里<br>找信号</h1>'
+    + '<p class="lede">天文摄影最难的从来不是器材，是那些拍了几十次才成功的夜晚。这一期讲三件事：怎么在光污染里挑目标，怎么让导星真的听话，以及为什么你的第一张成片不必完美。</p>'
+    + '<div class="meta-line"><span>2026 年 12 月</span><span>·</span><span>阅读 12 分钟</span><div class="rule"></div></div></header>'
+    + '<div class="grid">'
+    + '<a class="card"><div class="cover c1"><i></i></div><div class="cat">器材</div><h3>赤道仪的第一课：平衡比精度重要</h3><p>再贵的赤道仪，配重没调好也拍不出圆星点。</p><div class="stamp">12 月 04 日 · 8 分钟</div></a>'
+    + '<a class="card"><div class="cover c2"><i></i></div><div class="cat">方法</div><h3>双炮同拍：把一晚当成两晚用</h3><p>两台相机、两个焦段，同步触发之后能省掉什么。</p><div class="stamp">11 月 27 日 · 15 分钟</div></a>'
+    + '<a class="card"><div class="cover c3"><i></i></div><div class="cat">随笔</div><h3>零下十度，等一次月升</h3><p>关于耐心，以及为什么值得在冷风里站四个小时。</p><div class="stamp">11 月 19 日 · 6 分钟</div></a>'
+    + '</div>'
+    + '<footer><span>拾光 · 每周一封，不追热点</span><span>© 2026</span></footer>'
+    + '</div></body></html>';
+
+  /* 线程里的那张 */
+  var inThread = document.querySelector('.frame iframe.blog');
+  if (inThread) inThread.srcdoc = BLOG;
+
+  /* 对照台三栏：iframe 用真实宽度，再按面板宽度缩放到合适大小 */
+  var vps = document.querySelectorAll('.viewport');
+  function fit() {
+    Array.prototype.forEach.call(vps, function (vp) {
+      var vw = Number(vp.dataset.w);
+      var f = vp.querySelector('iframe');
+      if (!f) return;
+      var w = vp.clientWidth || 1;
+      var k = w / vw;
+      f.style.width = vw + 'px';
+      f.style.height = Math.ceil(vp.clientHeight / k) + 'px';
+      f.style.transform = 'scale(' + k + ')';
+    });
+  }
+  Array.prototype.forEach.call(vps, function (vp) {
+    var f = vp.querySelector('iframe');
+    f.srcdoc = BLOG;
+  });
+  function layoutDesk() {
+    Array.prototype.forEach.call(vps, function (vp) {
+      var vw = Number(vp.dataset.w);
+      var w = vp.clientWidth || 1;
+      vp.style.height = Math.round(vw * 1.42 * (w / vw)) + 'px';
+    });
+    fit();
+  }
+  layoutDesk();
+  window.addEventListener('resize', layoutDesk);
+
+  document.getElementById('toDesk').addEventListener('click', function () {
+    document.getElementById('desk').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+})();
+</script>
+</body>
+</html>

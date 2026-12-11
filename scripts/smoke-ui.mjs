@@ -25,6 +25,7 @@ const flag = (name, fallback) => {
   return hit ? hit.slice(name.length + 3) : fallback
 }
 const keep = args.includes('--keep')
+const workflowOnly = args.includes('--workflow')
 const baseUrl = flag('url', 'http://localhost:5179')
 const PORT = 9333
 
@@ -158,6 +159,66 @@ async function main() {
     await cdp.send('Page.enable')
     await cdp.send('Runtime.enable')
 
+    if (workflowOnly) {
+      await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
+        const meeting = { id: 'm-smoke', kind: 'meeting', title: '会议结论', text: '使用最小方案', meeting: { id: 'mtg-smoke', topic: '工作流验收' } }
+        if (!localStorage.getItem('sagent-workspaces')) {
+          localStorage.setItem('sagent-workspaces', JSON.stringify([{ id: 'ws-main', name: '冒烟', directory: '', fullAccess: false, conversations: [{ id: 'c1', title: '工作流验收', entries: [meeting] }] }]))
+        }
+        window.workflowRequests = []
+        const gate = { id: 'gate-smoke', taskId: 'b@1', text: '请确认最小方案' }
+        const revisionGate = { id: 'revision-smoke', taskId: 'b@1', text: '整体复核仍有缺口', revision: true }
+        const success = { type: 'success', result: { summary: '工作流交付已完成' } }
+        const readRun = () => JSON.parse(localStorage.getItem('smoke-workflow') || 'null')
+        const original = window.fetch.bind(window)
+        window.fetch = (url, options) => {
+          const path = new URL(String(url), location.href).pathname
+          if (path.startsWith('/api/')) {
+            window.workflowRequests.push({ path, method: options?.method ?? 'GET', body: options?.body })
+            const json = (value) => Promise.resolve(Response.json(value))
+            if (path === '/api/providers') return json({ providers: [] })
+            if (path === '/api/state') return json({ workspaces: JSON.parse(localStorage.getItem('sagent-workspaces')) })
+            if (path === '/api/workflows/roles' && options?.method === 'POST') {
+              return json({ roles: [{ name: '兼容性复核员', prompt: '只依据产物验证兼容性。', scope: '沿用原有权限。' }] })
+            }
+            if (path.includes('mtg-smoke')) return json({ plan: {
+              goal: '使用最小方案', rounds: 1, startId: 'a',
+              blocks: [{ id: 'a', kind: 'input', label: '需求' }, { id: 'b', kind: 'agent', label: '兼容核对', parentId: 'a', roleId: 'gap-compat' }, { id: 'z', kind: 'output', label: '交付' }],
+              edges: [{ from: 'a', to: 'b' }, { from: 'b', to: 'z' }],
+              roleGaps: [{ id: 'gap-compat', group: '兼容性复核员', why: '独立核对旧数据' }],
+            } })
+            if (path === '/api/workflows' && options?.method === 'POST') {
+              const request = JSON.parse(options.body)
+              localStorage.setItem('smoke-workflow', JSON.stringify({ runId: request.runId, source: request.source, status: 'waiting_input' }))
+              return json({ runId: request.runId })
+            }
+            if (path.endsWith('/decide')) {
+              const run = readRun()
+              const revised = JSON.parse(options.body).gateId === revisionGate.id
+              localStorage.setItem('smoke-workflow', JSON.stringify({ ...run, status: revised ? 'done' : 'waiting_input', revision: !revised }))
+              return json({ runId: run.runId, status: revised ? 'done' : 'waiting_input' })
+            }
+            if (path.endsWith('/checkpoint')) {
+              const run = readRun()
+              if (!run) return Promise.resolve(Response.json({}, { status: 404 }))
+              return json({ ...run, activeRunId: run.runId, workspaceId: 'ws-main', done: 1,
+                gate: run.status === 'waiting_input' ? (run.revision ? revisionGate : gate) : undefined,
+                terminal: run.status === 'done' ? success : { type: 'interrupt', interrupts: [run.revision ? revisionGate : gate] },
+                revisionProposal: run.revision ? { blocks: [{ id: 'revision-1-1', label: '补做旧版兼容验收', instruction: '核对旧数据' }], edges: [], reopen: [] } : undefined,
+                artifacts: run.status === 'done' ? [{ id: 'demo', taskId: 'b@1', kind: 'doc', hash: 'abcd0123' }] : [] })
+            }
+            if (path.endsWith('/artifacts/demo')) return json({ content: '这是本次核验的产物快照' })
+            if (path.endsWith('/events')) {
+              const runId = path.split('/')[3]
+              return Promise.resolve(new Response('data: ' + JSON.stringify({ kind: 'run', event: { type: 'run.finished', seq: 1, ts: Date.now(), runId, outcome: { type: 'interrupt', interrupts: [gate] } } }) + '\\n\\n'))
+            }
+            return json({})
+          }
+          return original(url, options)
+        }
+      })()` })
+    }
+
     /* 1. 打开页面 */
     await cdp.send('Page.navigate', { url: baseUrl })
     await sleep(3500)
@@ -176,6 +237,59 @@ async function main() {
 
     const title = await evaluate('document.title')
     check('页面能打开', Boolean(title), title || '(空标题)')
+
+    if (workflowOnly) {
+      const click = (label) => evaluate(`(() => {
+        const button = [...document.querySelectorAll('button')].find((item) => item.textContent.trim() === ${JSON.stringify(label)})
+        if (!button || button.disabled) return false
+        button.click()
+        return true
+      })()`)
+      check('原对话询问是否搭建', await evaluate('document.body.innerText.includes("需要按这个方案搭建工作流吗")'),
+        (await evaluate('document.body.innerText.slice(0, 180)')) || pageErrors[0])
+      check('搭建前未请求规划', await evaluate('!workflowRequests.some((item) => item.path.includes("mtg-smoke"))'))
+      check('确认搭建入口可用', await click('确认搭建工作流'))
+      await sleep(450)
+      check('草案显示直属派发关系', await evaluate('document.querySelector(".flow-shell")?.innerText.includes("归 需求 验收")'))
+      check('搭建后未启动', await evaluate('!workflowRequests.some((item) => item.path === "/api/workflows")'))
+      await cdp.send('Page.reload')
+      await sleep(1800)
+      await click('工作流')
+      await sleep(300)
+      check('草案刷新后保留', await evaluate('document.querySelector(".flow-shell")?.innerText.includes("使用最小方案")'))
+      check('缺角尚未自动创建', await evaluate('!workflowRequests.some((item) => item.path === "/api/workflows/roles")'))
+      check('可审阅缺角说明', await click('审阅并创建角色'))
+      check('确认后才生成提示词', await click('生成提示词并加入草案'))
+      await sleep(350)
+      check('已把批准的角色加入草案', await evaluate('document.querySelector(".flow-shell")?.innerText.includes("兼容性复核员")'))
+      check('有独立的执行确认', await click('确认执行'))
+      await sleep(350)
+      check('确认后仅启动一次，且使用审阅的草案', await evaluate(`(() => {
+        const starts = workflowRequests.filter((item) => item.path === '/api/workflows')
+        return starts.length === 1 && JSON.parse(starts[0].body).blocks[1].parentId === 'a'
+          && JSON.parse(starts[0].body).blocks[1].roleId !== 'gap-compat'
+      })()`))
+      check('运行后显示人工关卡', await evaluate('document.body.innerText.includes("请确认最小方案")'))
+      await cdp.send('Page.reload')
+      await sleep(1300)
+      await click('工作流')
+      await sleep(240)
+      check('刷新后仍可提交同一关卡', await click('批准并继续'))
+      await sleep(350)
+      check('批准决策发送一次', await evaluate('workflowRequests.filter((item) => item.path.endsWith("/decide")).length === 1'))
+      check('补派任务先展示给用户', await evaluate('document.body.innerText.includes("补做旧版兼容验收")'))
+      check('确认修订后才继续补派', await click('确认补派'))
+      await sleep(350)
+      check('补派使用独立的第二次决策', await evaluate('workflowRequests.filter((item) => item.path.endsWith("/decide")).length === 2'))
+      await evaluate('document.querySelector(".flow-shell details").open = true')
+      check('可打开版本化产物', await click('b@1 · doc · abcd0123'))
+      await sleep(200)
+      check('查看到实际快照内容', await evaluate('document.body.innerText.includes("这是本次核验的产物快照")'))
+      await click('对话')
+      check('原对话出现最终交付', await evaluate('document.body.innerText.includes("工作流交付已完成")'))
+      if (results.some((result) => !result.ok)) throw new Error('工作流浏览器冒烟存在失败项')
+      return
+    }
 
     /* 2. 侧栏与输入区都在 */
     const shell = await evaluate(`(() => {

@@ -59,9 +59,11 @@ export type ScheduleView = {
 
 export type WorkflowPlan = {
   goal: string
-  blocks: { id: string; kind: string; roleId?: string; label: string }[]
-  edges: { from: string; to: string; loop?: boolean }[]
+  blocks: import('../shared/protocol').WorkflowRequest['blocks']
+  edges: import('../shared/protocol').WorkflowRequest['edges']
   startId: string
+  rounds: number
+  roleGaps?: import('../shared/protocol').WorkflowRoleGap[]
 }
 
 export type BrowseEntry = { name: string; path: string }
@@ -143,6 +145,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(input),
     }),
+  draftWorkflowRoles: (input: { topic: string; kind: 'meeting' | 'workflow'; gaps: { group: string; why: string }[]; providerId?: string; model?: string }) =>
+    request<{ roles: { name: string; prompt: string; scope: string }[] }>('/api/workflows/roles', {
+      method: 'POST', body: JSON.stringify(input),
+    }),
 
   /** 列目录：path 留空就是磁盘列表 */
   browse: (path?: string) => request<BrowseResult>(
@@ -156,10 +162,10 @@ export const api = {
   }),
 
   /** 把会议结论排成一条能跑的流水线；服务端排不出来时抛错 */
-  planMeeting: (meetingId: string) => request<MeetingFlowDraft>(
+  planMeeting: (meetingId: string) => request<{ plan: MeetingFlowDraft }>(
     `/api/meetings/${encodeURIComponent(meetingId)}/plan`,
     { method: 'POST', body: '{}' },
-  ),
+  ).then((response) => response.plan),
 
   /* 记忆：不传 workspaceId 就是这台机器上的全部 */
   listMemory: (workspaceId?: string, kind?: MemoryKind) => {
@@ -213,10 +219,49 @@ export const api = {
 }
 
 /** 会议结论排成的画布草案（服务端已用 validateFlow 校验过结构） */
-export type MeetingFlowDraft = {
-  goal: string
-  blocks: { id: string; kind: string; roleId?: string; label: string }[]
-  edges: { from: string; to: string; loop?: boolean }[]
-  startId: string
-  rounds: number
+export type MeetingFlowDraft = WorkflowPlan
+
+/** 产物（落库后的形态）。对话里只存 slug + 版本，代码单独取 */
+export type ArtifactView = {
+  conversationId: string
+  slug: string
+  version: number
+  messageId: string
+  title: string
+  kind: string
+  code: string
+  params: Record<string, unknown> | null
+  createdAt: number
+}
+
+export type ArtifactVersionSave = { slug: string; version: number; changed: boolean }
+
+export const artifactApi = {
+  list: (conversationId: string) =>
+    request<{ artifacts: ArtifactView[] }>(`/api/artifacts?conversationId=${encodeURIComponent(conversationId)}`),
+
+  versions: (conversationId: string, slug: string) =>
+    request<{ versions: ArtifactView[] }>(
+      `/api/artifacts/versions?conversationId=${encodeURIComponent(conversationId)}&slug=${encodeURIComponent(slug)}`,
+    ),
+
+  /** 把一段回答里的 :::artifact 抠出来落库；幂等，内容没变不新增版本 */
+  capture: (conversationId: string, messageId: string, text: string) =>
+    request<{ saved: ArtifactVersionSave[]; count: number }>('/api/artifacts/capture', {
+      method: 'POST',
+      body: JSON.stringify({ conversationId, messageId, text }),
+    }),
+
+  revert: (conversationId: string, slug: string, version: number) =>
+    request<{ artifact: ArtifactView }>('/api/artifacts/revert', {
+      method: 'POST',
+      body: JSON.stringify({ conversationId, slug, version }),
+    }),
+
+  /** 一句自然语言改一版；服务端调模型，返回新版本 */
+  revise: (conversationId: string, slug: string, instruction: string) =>
+    request<{ artifact: ArtifactView }>('/api/artifacts/revise', {
+      method: 'POST',
+      body: JSON.stringify({ conversationId, slug, instruction }),
+    }),
 }

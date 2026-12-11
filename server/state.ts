@@ -45,8 +45,26 @@ function open(): DatabaseSync {
       updated_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_conversations_workspace ON conversations(workspace_id);
+    /* 产物：按 (会话, slug, 版本) 存，版本只增不改 —— 回退是复制旧版为新版，不是移动指针 */
+    CREATE TABLE IF NOT EXISTS artifacts (
+      conversation_id TEXT NOT NULL,
+      slug TEXT NOT NULL,
+      version INTEGER NOT NULL,
+      message_id TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      code TEXT NOT NULL,
+      params TEXT,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (conversation_id, slug, version)
+    );
   `)
   return db
+}
+
+/** 产物表要复用同一个连接（WAL 下多连接也没问题，但一个就够） */
+export function stateDb(): DatabaseSync {
+  return open()
 }
 
 /** 读全量：工作区按保存顺序，对话挂在各自下面 */

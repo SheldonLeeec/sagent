@@ -38,7 +38,7 @@ test('token 估算随长度增长', () => {
   assert.ok(estimateTokens('x'.repeat(100)) > estimateTokens('x'.repeat(10)))
 })
 
-test('模式判断排在规则表前面，并且给出可数的触发线', () => {
+test('模式判断先于规则表，并区分方案收敛、工作流和两次确认', () => {
   const prompt = buildSystemPrompt({
     roleId: 'implementer',
     fullAccess: true,
@@ -50,10 +50,9 @@ test('模式判断排在规则表前面，并且给出可数的触发线', () =>
   const rules = prompt.indexOf('规则：')
   assert.ok(mode > 0, '没有模式判断这一节')
   assert.ok(mode < rules, '模式判断必须排在规则表之前')
-  /* 只讲道理不管用：实测它会把四阶段的活一口气做完，所以必须留下可数的线 */
-  assert.match(prompt, /3 个以上阶段/)
-  assert.match(prompt, /10 次以上工具调用/)
-  assert.match(prompt, /第一次 write_file/)
+  assert.match(prompt, /关键信息缺失时先问用户/)
+  assert.match(prompt, /分层派发、独立并行、可核验的交接或审批/)
+  assert.match(prompt, /先征得同意搭建，用户确认草案后才执行/)
 })
 
 test('工作区地图列出目录与文件', async () => {

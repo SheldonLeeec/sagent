@@ -1,4 +1,6 @@
-import { validateFlow } from '../../shared/flow.ts'
+import { validateBranchEdges, validateDispatchParents, validateFlow } from '../../shared/flow.ts'
+import { parsePlanRoleGaps, planReviewSettings } from '../workflowPlan.ts'
+import type { WorkflowRequest, WorkflowRoleGap } from '../../shared/protocol.ts'
 import type { ModelClient } from '../model.ts'
 import type { ProviderRecord } from '../config.ts'
 
@@ -12,17 +14,18 @@ import type { ProviderRecord } from '../config.ts'
  * 产出必须先过 validateFlow：宁可退回默认四段线，也不要把一张跑不动的图交出去。
  */
 
-export type PlanBlock = { id: string; kind: string; roleId?: string; label: string }
-export type PlanEdge = { from: string; to: string; loop?: boolean }
+export type PlanBlock = WorkflowRequest['blocks'][number]
+export type PlanEdge = WorkflowRequest['edges'][number]
 export type MeetingPlan = {
   goal: string
   blocks: PlanBlock[]
   edges: PlanEdge[]
   startId: string
   rounds: number
+  roleGaps?: WorkflowRoleGap[]
 }
 
-const KINDS = ['input', 'agent', 'review', 'gate', 'output']
+const KINDS = ['input', 'agent', 'review', 'gate', 'approval', 'output']
 
 export function buildPlanPrompt(
   topic: string,
@@ -38,7 +41,7 @@ export function buildPlanPrompt(
     '结论：',
     result.slice(0, 6000),
     '',
-    '可用角色（roleId 只能从这里选）：',
+    '优先使用可用角色：',
     roster,
     '',
     '输出一个 JSON 对象，不要任何解释、不要代码围栏：',
@@ -52,7 +55,9 @@ export function buildPlanPrompt(
     '',
     '规则：',
     '- 3–6 个节点；必须恰好一个 input 作为起点，一个 output 作为终点；',
-    '- kind 只能是 input / agent / review / gate / output；agent 和 review 必须带 roleId；',
+    '- kind 只能是 input / agent / review / gate / approval / output；agent 和 review 必须带 roleId；审批节点可带 approvalPrompt。',
+    '- 有明确的分层派发时，子任务用 parentId 标记直属派发者，并用 edges 连接执行依赖。',
+    '- 缺少必要职责时，用 roleGaps 声明 id（gap- 开头）、group（角色名称）与 why（缺角原因）；节点可引用这个待确认 id。',
     '- 按结论里的执行步骤拆节点，每步是「能验收的产出」，不是「一个抽象阶段」；',
     '- 只用单向边，不要环；需要返工时用 review 节点，不要用 loop；',
     '- label 不超过 8 个字，用动词开头。',
@@ -85,6 +90,8 @@ export function parsePlan(text: string, seats: { id: string }[]): MeetingPlan | 
         id: typeof item.id === 'string' && item.id ? item.id : `b${index + 1}`,
         kind: typeof item.kind === 'string' && KINDS.includes(item.kind) ? item.kind : 'agent',
         roleId: typeof item.roleId === 'string' ? item.roleId : undefined,
+        parentId: typeof item.parentId === 'string' ? item.parentId : undefined,
+        ...planReviewSettings(item),
         label: typeof item.label === 'string' ? item.label.slice(0, 12) : `步骤 ${index + 1}`,
       }))
     : []
@@ -92,7 +99,11 @@ export function parsePlan(text: string, seats: { id: string }[]): MeetingPlan | 
   const ids = new Set(blocks.map((block) => block.id))
   const roles = new Set(seats.map((seat) => seat.id))
   /* 角色 id 编造的、缺角色的，都算结构错误：宁可退回默认图 */
+  const roleGaps = parsePlanRoleGaps(data.roleGaps).filter((gap) => blocks.some((block) =>
+    block.roleId === gap.id || block.reviews?.some((review) => review.roleId === gap.id)))
+  roleGaps.forEach((gap) => roles.add(gap.id))
   for (const block of blocks) {
+    if (block.reviews?.some((review) => !roles.has(review.roleId))) return null
     if ((block.kind === 'agent' || block.kind === 'review')) {
       if (!block.roleId || !roles.has(block.roleId)) return null
     }
@@ -101,7 +112,8 @@ export function parsePlan(text: string, seats: { id: string }[]): MeetingPlan | 
   const edges: PlanEdge[] = Array.isArray(data.edges)
     ? (data.edges as unknown[])
       .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
-      .map((item) => ({ from: String(item.from ?? ''), to: String(item.to ?? '') }))
+      .map<PlanEdge>((item) => ({ from: String(item.from ?? ''), to: String(item.to ?? ''),
+        when: item.when === 'approve' || item.when === 'reject' || item.when === 'timeout' ? item.when : undefined }))
       .filter((edge) => ids.has(edge.from) && ids.has(edge.to) && edge.from !== edge.to)
     : []
 
@@ -111,7 +123,7 @@ export function parsePlan(text: string, seats: { id: string }[]): MeetingPlan | 
 
   if (!startId) return null
   const verdict = validateFlow(blocks, edges, startId)
-  if (!verdict.ok) return null
+  if (!verdict.ok || validateDispatchParents(blocks) || validateBranchEdges(blocks, edges)) return null
   if (!blocks.some((block) => block.kind === 'output')) return null
 
   return {
@@ -121,6 +133,7 @@ export function parsePlan(text: string, seats: { id: string }[]): MeetingPlan | 
     startId,
     /* 会已经决定过一轮了，画布默认不跑回环；要返工由 review 节点触发 */
     rounds: 1,
+    ...(roleGaps.length ? { roleGaps } : {}),
   }
 }
 

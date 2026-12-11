@@ -15,6 +15,8 @@ import type { Block } from './markdown'
 import { parseCallout, parseCompare, parseGallery, parseMetrics, parseProduct, parseSteps, parseTimeline } from './blocks'
 import { fullSrc, thumbSrc } from './img'
 import { Sandbox } from './Sandbox'
+import { ArtifactCard, ArtifactPending } from './ArtifactCard'
+import { parseArtifact } from './artifactSpec'
 import { imageKind } from './imageSrc'
 
 /**
@@ -281,6 +283,9 @@ function Component({ name, body, closed, streaming }: { name: string; body: stri
   /* 流式未闭合：先画骨架，等收尾再填内容 —— 避免整块突然蹦出来。
      但**收尾后还没闭合**就不能再画骨架了：模型忘了写结尾的 `:::` 时，
      用户看到的是两条灰条，内容全丢。这时候按已闭合处理，能渲染多少算多少。 */
+  /* 产物流式生成时用专门的骨架：能把已经吐出来的标题先显示出来 */
+  if (name === 'artifact' && !closed && streaming) return <ArtifactPending body={body} />
+
   if (!closed && streaming) {
     return (
       <div className="cb cb-skeleton" aria-busy>
@@ -413,6 +418,13 @@ function Component({ name, body, closed, streaming }: { name: string; body: stri
   }
 
   if (name === 'html') return <Sandbox html={body} />
+
+  /* 产物：配置坏到救不回来才退回代码块，其余都交给卡片 */
+  if (name === 'artifact') {
+    const parsed = parseArtifact(body)
+    if (!parsed.ok) return <pre className="md-code"><code>{body}</code></pre>
+    return <ArtifactCard spec={parsed.spec} />
+  }
 
   return <pre className="md-code"><code>{body}</code></pre>
 }

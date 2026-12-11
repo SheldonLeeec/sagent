@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { Folder, Panel } from './icons'
 import { Rail } from './Rail'
 import { ChatView } from './ChatView'
+import { DeskView } from './DeskView'
+import { artifactApi } from './api'
 import { RolePalette } from './RolePalette'
 import { MeetingLog, MeetingView } from './MeetingView'
 import { useMeeting } from './hooks/useMeeting'
@@ -11,14 +13,18 @@ import { createWorkflowClient } from './runtime/workflow'
 import { applyWorkflowEvent } from './runtime/workflowState'
 import { PROTOCOL_VERSION } from '../shared/protocol'
 import { FlowView } from './FlowView'
-import type { BlockKind, FlowState } from './FlowView'
+import type { BlockKind } from './FlowView'
+import type { WorkflowCheckpointView } from './runtime/workflow'
+import type { WorkflowDecision } from '../shared/protocol'
+import { workflowDeliveryEntry } from '../shared/workflowDelivery'
+import type { RunOutcome } from '../shared/contracts'
 import { Composer } from './Composer'
 import { SettingsView } from './SettingsView'
 import type { SettingsSection } from './SettingsView'
 import { SignInDialog, loadAccounts, loadActiveAccount, saveAccounts, saveActiveAccount, seedAccounts } from './Accounts'
 import type { Account } from './Accounts'
 import { WorkspaceDialog } from './WorkspaceDialog'
-import { saveJson } from './storage'
+import { loadJson, saveJson } from './storage'
 import { groupOfRole, providers as seedProviders, roles as seedRoles, seedGroups, workspaces } from './data'
 import type { Conversation, Entry, Mode, Workspace } from './data'
 import type { Provider, Role, RoleGroup } from './data'
@@ -203,6 +209,11 @@ export function App() {
   useEffect(() => () => runs.stopAll(), [])
 
   const { flow, update: updateFlow, undo: undoFlow, addBlock: addFlowBlock, canUndo } = useFlow(roleList)
+  const flowScope = useRef({ wsId, convId, blocks: flow.blocks, edges: flow.edges, startId: flow.startId })
+  flowScope.current = { wsId, convId, blocks: flow.blocks, edges: flow.edges, startId: flow.startId }
+  const flowPlanning = useRef(0)
+  const flowStarting = useRef(false)
+  const proposalApprovals = useRef(new Set<string>())
 
   /* 这次会议是从哪条对话的哪条提议开的；结论回来后要落回那里 */
   const meetingOrigin = useRef<{ conversationId: string; entryId?: string } | null>(null)
@@ -218,6 +229,7 @@ export function App() {
     const origin = done.origin ?? meetingOrigin.current
     if (!origin?.conversationId) return
     const conversationId = origin.conversationId
+    if (mode === 'meeting' && conversationId === convId) setMode('chat')
     const at = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
     setSpaces((current) => current.map((item) => ({
       ...item,
@@ -490,17 +502,19 @@ export function App() {
 
   const workflowAbort = useRef<AbortController | null>(null)
   const workflowRunId = useRef('')
+  const workflowCursor = useRef({ runId: '', seq: 0 })
+  const [workflowDetached, setWorkflowDetached] = useState(false)
+  const [workflowDetails, setWorkflowDetails] = useState<WorkflowCheckpointView | null>(null)
+  const [artifactPreview, setArtifactPreview] = useState('')
+  /* 对照台：只存 slug，内容按需从服务端拉 */
+  const [desk, setDesk] = useState<{ slug: string } | null>(null)
+  const workflowCheckpointId = useRef('')
+  const workflowStartTicket = useRef<{ plan: string; runId: string } | null>(null)
   /* 上一次跑挂了但有检查点：界面显示「继续」，从最后一个完成节点接着跑 */
   /* budget / tokens：续跑时用来判断「是不是预算把它挡住的」 */
-  const [resumable, setResumable] = useState<{ id: string; done: number; budget?: number; tokens?: number } | null>(null)
+  const [resumable, setResumable] = useState<(WorkflowCheckpointView & { id: string }) | null>(null)
   useEffect(() => () => workflowAbort.current?.abort(), [])
 
-  /**
-   * 跑一次工作流。
-   *
-   * `plan` 用于「对话里提议开工」：那套画布刚生成、还没进 state，
-   * 不能等 setState 生效再读 flow.blocks，否则会拿到上一版图。
-   */
   /**
    * 会议结论 → 画布草案 → 切到工作流。
    *
@@ -508,27 +522,32 @@ export function App() {
    * 用户进来看到的就是一张能直接点「启动」的图，不是一堆散块。
    */
   const planMeetingIntoFlow = async (meetingId: string): Promise<boolean> => {
+    if (flow.running || flowStarting.current) return false
+    const origin = flowScope.current
+    const generation = ++flowPlanning.current
     try {
       const draft = await api.planMeeting(meetingId)
+      if (!isCurrentFlowPlan(origin, generation)) return false
       const blocks = draft.blocks.map((block, index) => ({
-        id: block.id,
+        ...block,
         kind: block.kind as BlockKind,
-        roleId: block.roleId,
-        label: block.label,
         x: 80 + index * 240,
         y: 160,
       }))
       const edges = draft.edges.map((edge, index) => ({
+        ...edge,
         id: `e-${index}`,
-        from: edge.from,
-        to: edge.to,
-        loop: edge.loop,
       }))
       updateFlow((current) => ({
         ...current,
         blocks,
         edges,
         startId: draft.startId,
+        goal: draft.goal,
+        workspaceId: origin.wsId,
+        sourceConversationId: origin.convId,
+        roleGaps: draft.roleGaps,
+        rounds: draft.rounds,
         log: [],
         outputs: {},
         doneIds: [],
@@ -536,51 +555,71 @@ export function App() {
         progress: draft.goal ? `草案：${draft.goal}` : '',
       }))
       setMode('flow')
+      setDraft('')
       return true
     } catch {
       return false
     }
   }
 
-  const startWorkflow = (goal: string, plan?: Pick<FlowState, 'blocks' | 'edges' | 'startId'>) => {
-    if (!goal.trim() || flow.running) return
-    const graph = plan ?? { blocks: flow.blocks, edges: flow.edges, startId: flow.startId }
-    const runId = `wf-${Date.now().toString(36)}-${Math.floor(Math.random() * 1000)}`
-    const provider = providerList[0]
+  const isCurrentFlowPlan = (origin: typeof flowScope.current, generation: number) => {
+    const current = flowScope.current
+    return generation === flowPlanning.current && current.wsId === origin.wsId && current.convId === origin.convId
+      && current.blocks === origin.blocks && current.edges === origin.edges && current.startId === origin.startId
+  }
+
+  const startWorkflow = (goal: string) => {
+    if (!goal.trim() || flow.running || flowStarting.current) return
+    if (flow.workspaceId && flow.workspaceId !== wsId) {
+      updateFlow((current) => ({ ...current, progress: '这份草案属于另一个工作区，请切回原工作区确认执行' }))
+      return
+    }
+    flowStarting.current = true
+    ++flowPlanning.current
+    const graph = flow
+    const provider = providerList.find((item) => item.id === role.provider && item.keyConfigured)
+      ?? providerList.find((item) => item.keyConfigured) ?? providerList[0]
+    const plan = {
+      protocol: PROTOCOL_VERSION,
+      workspaceId: wsId,
+      goal: goal.trim(),
+      blocks: graph.blocks.map(({ x: _x, y: _y, ...block }) => block),
+      edges: graph.edges.map(({ id: _id, ...edge }) => edge),
+      startId: graph.startId,
+      rounds: graph.rounds ?? 2,
+      maxConcurrency: graph.maxConcurrency ?? 3,
+      roles: roleList.map((item) => ({ id: item.id, name: item.name, brief: item.description })),
+      providerId: provider?.id ?? 'deepseek',
+      model: provider?.models.includes(role.model) ? role.model : provider?.defaultModel ?? role.model,
+      workspaceDir: workspace.directory,
+      fullAccess: workspace.fullAccess,
+      source: { conversationId: flow.sourceConversationId ?? convId, roleName: role.name, roleBrief: role.description },
+    }
+    const snapshot = JSON.stringify(plan)
+    const runId = workflowStartTicket.current?.plan === snapshot
+      ? workflowStartTicket.current.runId
+      : `wf-${crypto.randomUUID()}`
+    workflowStartTicket.current = { plan: snapshot, runId }
+    workflowCheckpointId.current = runId
+    setWorkflowDetails(null)
+    setArtifactPreview('')
+    saveJson('sagent-workflow-run', { checkpointId: runId, workspaceId: wsId })
 
     updateFlow((current) => ({
       ...current,
       running: true,
       activeIds: [],
       doneIds: [],
+      skippedIds: [],
       log: [],
       outputs: {},
       progress: '准备执行',
     }))
 
     void workflowClient
-      .start({
-        protocol: PROTOCOL_VERSION,
-        runId,
-        workspaceId: wsId,
-        workflowId: wsId,
-        goal: goal.trim(),
-        blocks: graph.blocks.map((block) => ({
-          id: block.id,
-          kind: block.kind,
-          roleId: block.roleId,
-          label: block.label,
-        })),
-        edges: graph.edges.map((edge) => ({ from: edge.from, to: edge.to, loop: edge.loop })),
-        startId: graph.startId,
-        rounds: 2,
-        roles: roleList.map((item) => ({ id: item.id, name: item.name, brief: item.description })),
-        providerId: provider?.id ?? 'deepseek',
-        model: provider?.defaultModel ?? role.model,
-        workspaceDir: workspace.directory,
-        fullAccess: workspace.fullAccess,
-      })
+      .start({ ...plan, runId, workflowId: runId })
       .then(({ runId: started }) => {
+        workflowStartTicket.current = null
         attachWorkflow(started)
         setResumable(null)
       })
@@ -588,6 +627,58 @@ export function App() {
         const message = error instanceof Error ? error.message : String(error)
         updateFlow((current) => ({ ...current, running: false, progress: `启动失败：${message}` }))
       })
+      .finally(() => { flowStarting.current = false })
+  }
+
+  const resolveDraftRoles = () => {
+    const requested = flow.roleGaps?.filter((gap) => flow.blocks.some((block) =>
+      block.roleId === gap.id || block.reviews?.some((review) => review.roleId === gap.id))) ?? []
+    if (!requested.length || flowStarting.current) {
+      if (!requested.length) updateFlow((current) => ({ ...current, roleGaps: undefined }))
+      return
+    }
+    const origin = flowScope.current
+    const selectedProvider = providerList.find((item) => item.id === role.provider && item.keyConfigured)
+      ?? providerList.find((item) => item.keyConfigured) ?? providerList[0]
+    setConfirm({
+      title: '确认创建工作流角色',
+      body: requested.map((gap) => `${gap.group} · ${gap.why}`).join('\n'),
+      label: '生成提示词并加入草案',
+      run: () => {
+        if (flowStarting.current) return
+        flowStarting.current = true
+        const generation = ++flowPlanning.current
+        const known = new Map(requested.flatMap((gap) => {
+          const existing = roleList.find((item) => item.name === gap.group)
+          return existing ? [[gap.id, existing.id] as const] : []
+        }))
+        const missing = requested.filter((gap) => !known.has(gap.id))
+        const draft = missing.length
+          ? api.draftWorkflowRoles({ topic: flow.goal || '工作流草案', kind: 'workflow', gaps: missing,
+            providerId: selectedProvider?.id, model: selectedProvider?.defaultModel })
+          : Promise.resolve({ roles: [] })
+        updateFlow((current) => ({ ...current, progress: '正在生成角色提示词…' }))
+        void draft.then(({ roles }) => {
+          if (!isCurrentFlowPlan(origin, generation)) return
+          const created = roles.map((item, index): Role => {
+            const id = uid('role')
+            known.set(missing[index].id, id)
+            return { id, name: item.name, category: '协作', description: `${item.prompt}\n${item.scope}`,
+              model: selectedProvider?.defaultModel ?? role.model, provider: selectedProvider?.id }
+          })
+          if (created.length) setRoleList((current) => [...current, ...created])
+          updateFlow((current) => ({ ...current, roleGaps: undefined, progress: '角色已加入草案，请审阅后确认执行',
+            blocks: current.blocks.map((block) => ({
+              ...block, roleId: block.roleId ? (known.get(block.roleId) ?? block.roleId) : undefined,
+              reviews: block.reviews?.map((review) => ({ ...review, roleId: known.get(review.roleId) ?? review.roleId })),
+            })),
+          }))
+        }).catch((error: unknown) => {
+          if (isCurrentFlowPlan(origin, generation)) updateFlow((current) => ({ ...current,
+            progress: error instanceof Error ? error.message : String(error) }))
+        }).finally(() => { flowStarting.current = false })
+      },
+    })
   }
 
   /* ───────────────────── 对话里的提议：开会 / 开工 ───────────────────── */
@@ -606,54 +697,73 @@ export function App() {
     }))
   }
 
-  /**
-   * 用户点了「开会 / 开工」。
-   *
-   * 角色按提议给的名单；没给就取前三个（不含 host）。
-   * 工作流这一版用一条固定的四段线（目标 → 实现 → 检查 → 交付），
-   * 不是让模型现画图 —— 先保证「提议完真能跑起来」，画布细节留给用户改。
-   */
   const acceptProposal = (entryId: string) => {
     const proposal = conversation.entries.find((entry) => entry.id === entryId)?.proposal
-    if (!proposal) return
+    if (!proposal || proposal.dismissed) return
+    const gaps = proposal.gaps.filter((gap, index, list) => list.findIndex((item) => item.group === gap.group) === index)
+      .filter((gap) => !roleList.some((item) => item.name === gap.group))
+    if (gaps.length) {
+      setConfirm({
+        title: '确认创建角色',
+        body: gaps.map((gap) => `${gap.group}${gap.why ? ` · ${gap.why}` : ''}`).join('\n'),
+        label: '创建角色并继续',
+        run: () => { void startApprovedProposal(entryId, gaps) },
+      })
+    } else void startApprovedProposal(entryId, [])
+  }
 
-    /* 按缺口补人：该分类已有角色就用现成的，没有就从种子模板复制一个。
-       补出来的角色直接塞进座位，不等 setRoleList 生效 —— 否则名字会显示成 id。 */
+  const startApprovedProposal = async (entryId: string, gaps: { group: string; why: string }[]) => {
+    const proposal = conversation.entries.find((entry) => entry.id === entryId)?.proposal
+    if (!proposal || proposal.dismissed || proposalApprovals.current.has(entryId)) return
+    if (proposal.kind === 'workflow' && (flow.running || flowStarting.current)) {
+      setMode('flow')
+      return
+    }
+
+    proposalApprovals.current.add(entryId)
+    const origin = flowScope.current
     const additions: Role[] = []
+    const roleProvider = providerList.find((item) => item.id === role.provider && item.keyConfigured)
+      ?? providerList.find((item) => item.keyConfigured) ?? providerList[0]
+    try {
+      if (gaps.length) {
+        const drafted = await api.draftWorkflowRoles({
+          topic: proposal.topic, kind: proposal.kind, gaps, providerId: roleProvider?.id, model: roleProvider?.defaultModel,
+        })
+        if (flowScope.current.wsId !== origin.wsId || flowScope.current.convId !== origin.convId) return
+        drafted.roles.forEach((item, index) => {
+          const group = roleGroups.find((value) => value.name === gaps[index]?.group)
+          additions.push({
+            id: `session-${origin.convId}-${entryId}-${index}`, name: item.name, description: `${item.prompt}\n${item.scope}`,
+            groupId: group?.id, category: group?.name ?? '协作', model: roleProvider?.defaultModel ?? role.model, provider: roleProvider?.id,
+          })
+        })
+      }
+    } catch (error) {
+      setConfirm({ title: '角色生成未完成', body: error instanceof Error ? error.message : String(error), label: '返回', run: () => {} })
+      return
+    } finally {
+      proposalApprovals.current.delete(entryId)
+    }
     const picked: { id: string; name: string; brief?: string }[] = []
     const pick = (id: string) => {
       if (!id || picked.some((seat) => seat.id === id)) return
       const role = roleList.find((item) => item.id === id) ?? additions.find((item) => item.id === id)
-      picked.push({ id, name: role?.name ?? id, brief: role?.description })
+      if (role && (role.id !== 'host' || proposal.kind === 'workflow')) picked.push({ id, name: role.name, brief: role.description })
     }
 
     proposal.roleIds.slice(0, 4).forEach(pick)
 
     for (const gap of proposal.gaps) {
-      /* 分类名做宽松匹配：模型可能写「工程」，也可能写「工程组」「后端」 */
-      const group = roleGroups.find((item) =>
-        item.name === gap.group || item.id === gap.group
-        || gap.group.includes(item.name) || item.name.includes(gap.group))
-      if (!group) continue
-      const existing = [...roleList, ...additions].find((item) => (item.groupId ?? groupOfRole[item.id]) === group.id)
-      if (existing) {
-        pick(existing.id)
-        continue
-      }
-      const template = seedRoles.find((item) => (item.groupId ?? groupOfRole[item.id]) === group.id)
-      if (!template) continue
-      const created: Role = { ...template, id: `${template.id}-${Math.random().toString(36).slice(2, 5)}` }
-      additions.push(created)
-      picked.push({ id: created.id, name: created.name, brief: created.description })
+      const match = [...additions, ...roleList].find((item) => item.name === gap.group)
+      if (match) pick(match.id)
     }
-
-    if (!picked.length) {
-      roleList.filter((role) => role.id !== 'host').slice(0, 3).forEach((role) => pick(role.id))
+    if (picked.length < (proposal.kind === 'meeting' ? 2 : 1)) {
+      roleList.filter((item) => item.id !== 'host').slice(0, 3).forEach((item) => pick(item.id))
     }
-    if (additions.length) setRoleList((current) => [...current, ...additions])
+    if (additions.length) setRoleList((current) => [...current, ...additions.filter((item) => !current.some((saved) => saved.id === item.id))])
 
     markProposal(entryId)
-    const chosen = picked.map((seat) => seat.id)
 
     if (proposal.kind === 'meeting') {
       setMode('meeting')
@@ -665,54 +775,47 @@ export function App() {
       return
     }
 
-    /* 先按目标拆：固定四段线对多步任务太粗，一个「实现」节点背不动九步。
-       拆不出来（模型没配 / 结构不合法）才退回四段线。 */
-    const fallback = () => {
-      const plan = {
-        blocks: [
-          { id: 'auto-1', kind: 'input' as const, label: '目标', x: 80, y: 160 },
-          { id: 'auto-2', kind: 'agent' as const, roleId: chosen[0], label: '实现', x: 320, y: 160 },
-          { id: 'auto-3', kind: 'review' as const, roleId: chosen[1] ?? chosen[0], label: '检查', x: 560, y: 160 },
-          { id: 'auto-4', kind: 'output' as const, label: '交付', x: 800, y: 160 },
-        ],
-        edges: [
-          { id: 'auto-e1', from: 'auto-1', to: 'auto-2' },
-          { id: 'auto-e2', from: 'auto-2', to: 'auto-3' },
-          { id: 'auto-e3', from: 'auto-3', to: 'auto-4' },
-        ],
-        startId: 'auto-1',
-      }
-
-      updateFlow((current) => ({ ...current, ...plan, log: [], outputs: {}, doneIds: [], activeIds: [] }))
-      setMode('flow')
-      startWorkflow(proposal.topic, plan)
-    }
-
+    const generation = ++flowPlanning.current
     setMode('flow')
     updateFlow((current) => ({ ...current, progress: '正在按目标拆解节点…' }))
     void api.planWorkflow({
       goal: proposal.topic,
-      roles: picked.map((seat) => ({ id: seat.id, name: seat.name, brief: seat.brief })),
+      roles: [...picked, ...roleList.filter((item) => !picked.some((seat) => seat.id === item.id))
+        .map((item) => ({ id: item.id, name: item.name, brief: item.description }))],
+      providerId: roleProvider?.id,
+      model: roleProvider?.defaultModel,
     }).then(({ plan }) => {
+      if (!isCurrentFlowPlan(origin, generation)) return
       const blocks = plan.blocks.map((block, index) => ({
-        id: block.id,
+        ...block,
         kind: block.kind as BlockKind,
-        roleId: block.roleId,
-        label: block.label,
         x: 80 + index * 240,
         y: 160,
       }))
-      const edges = plan.edges.map((edge, index) => ({ id: `e-${index}`, from: edge.from, to: edge.to, loop: edge.loop }))
+      const edges = plan.edges.map((edge, index) => ({ ...edge, id: `e-${index}` }))
       const draft = { blocks, edges, startId: plan.startId }
       updateFlow((current) => ({
         ...current, ...draft, log: [], outputs: {}, doneIds: [], activeIds: [],
-        progress: `已按目标拆成 ${blocks.length} 步`,
+        goal: proposal.topic, workspaceId: origin.wsId, sourceConversationId: origin.convId, rounds: plan.rounds,
+        roleGaps: plan.roleGaps,
+        progress: `已搭建 ${blocks.length} 个节点，请审阅后确认执行`,
       }))
-      startWorkflow(proposal.topic, draft)
-    }).catch(fallback)
+      setDraft('')
+    }).catch((error: unknown) => {
+      if (!isCurrentFlowPlan(origin, generation)) return
+      const message = error instanceof Error ? error.message : String(error)
+      updateEntry(origin.wsId, origin.convId, entryId, (entry) => ({
+        ...entry, proposal: entry.proposal ? { ...entry.proposal, dismissed: false } : undefined,
+      }))
+      updateFlow((current) => ({ ...current, progress: `搭建失败：${message}。可以返回重试，或从工具栏选择模板` }))
+    })
   }
 
-  const dismissProposal = (entryId: string) => markProposal(entryId)
+  const dismissProposal = (entryId: string) => {
+    if (running) return
+    markProposal(entryId)
+    sendMessage('直接做。留在当前对话处理上面的需求，无需开会或搭建工作流。')
+  }
 
   /** 技能卡收起：只改本地状态，不告诉服务端 —— 提议本来就不产生任何副作用 */
   const dismissSkillProposal = (entryId: string) => {
@@ -817,34 +920,162 @@ export function App() {
     const controller = new AbortController()
     workflowAbort.current = controller
     workflowRunId.current = runId
+    if (workflowCursor.current.runId !== runId) workflowCursor.current = { runId, seq: 0 }
+    setWorkflowDetached(false)
 
     void (async () => {
       let finished = false
       try {
-        for await (const frame of workflowClient.events(runId, 0, controller.signal)) {
+        for await (const frame of workflowClient.events(runId, workflowCursor.current.seq, controller.signal, async () => {
+          const checkpoint = await workflowClient.checkpoint(workflowCheckpointId.current).catch(() => null)
+          if (!controller.signal.aborted && checkpoint) {
+            updateFlow((current) => ({
+              ...current, outputs: checkpoint.outputs ?? current.outputs, progress: '已从检查点同步已完成产出',
+            }))
+          }
+        })) {
           if (frame.kind !== 'run') continue
-          const { seq: _seq, ts: _ts, runId: _run, ...event } = frame.event
+          const { seq, ts: _ts, runId: _run, ...event } = frame.event
+          workflowCursor.current.seq = seq
           if (event.type === 'run.finished') finished = true
+          if (event.type === 'workflow.resulted') {
+            upsertWorkflowDelivery(event.workflowId, event.workspaceId, event.conversationId, event.outcome)
+          }
           updateFlow((current) => applyWorkflowEvent(current, event))
         }
       } catch (error) {
         if (controller.signal.aborted) return
         const message = error instanceof Error ? error.message : String(error)
-        updateFlow((current) => ({ ...current, running: false, activeIds: [], progress: `连接中断：${message}` }))
-        return
+        setWorkflowDetached(true)
+        updateFlow((current) => ({ ...current, progress: `连接中断：${message}` }))
       }
 
-      if (!finished) return
-      const checkpoint = await workflowClient.checkpoint(runId).catch(() => null)
-      if (checkpoint && checkpoint.status !== 'done') {
-        setResumable({ id: runId, done: checkpoint.done, budget: checkpoint.budget, tokens: checkpoint.tokens })
+      if (controller.signal.aborted) return
+      const id = workflowCheckpointId.current
+      const checkpoint = await workflowClient.checkpoint(id).catch(() => null)
+      if (controller.signal.aborted || !checkpoint) return
+      publishWorkflowCheckpoint(checkpoint)
+      if (checkpoint.status !== 'running') {
+        setWorkflowDetached(false)
+        if (canResumeWorkflow(checkpoint)) setResumable({ ...checkpoint, id })
       }
+      updateFlow((current) => ({
+        ...current,
+        outputs: { ...current.outputs, ...checkpoint.outputs },
+        ...(finished || checkpoint.status === 'running' ? {} : {
+          running: false, activeIds: [], progress: `已恢复 ${checkpoint.done} 个节点的检查点`,
+        }),
+      }))
     })()
   }
 
+  const canResumeWorkflow = (checkpoint: WorkflowCheckpointView) =>
+    checkpoint.status === 'failed' || checkpoint.status === 'interrupted'
+
+  const publishWorkflowCheckpoint = (checkpoint: WorkflowCheckpointView) => {
+    setWorkflowDetails(checkpoint)
+    if (checkpoint.skippedIds) updateFlow((current) => ({ ...current, skippedIds: checkpoint.skippedIds }))
+    const plan = checkpoint.plan
+    if (checkpoint.revision && plan) updateFlow((current) => {
+      if (current.blocks.length === plan.blocks.length && plan.blocks.every((block) => current.blocks.some((item) => item.id === block.id))) return current
+      const byId = new Map(current.blocks.map((block) => [block.id, block]))
+      return {
+        ...current, edges: plan.edges.map((edge, index) => ({ ...edge, id: `e-${index}` })),
+        blocks: plan.blocks.map((block, index) => ({
+          ...block, kind: block.kind as BlockKind, x: byId.get(block.id)?.x ?? 80 + index * 240, y: byId.get(block.id)?.y ?? 160,
+        })),
+      }
+    })
+    const outcome = checkpoint.terminal
+    const source = checkpoint.source
+    if (!outcome || !source || !checkpoint.workspaceId) return
+    upsertWorkflowDelivery(checkpoint.runId, checkpoint.workspaceId, source.conversationId, outcome)
+  }
+
+  const upsertWorkflowDelivery = (id: string, workspaceId: string, conversationId: string, outcome: RunOutcome) => {
+    const entry = workflowDeliveryEntry(id, outcome)
+    setSpaces((current) => current.map((space) => space.id !== workspaceId ? space : {
+      ...space, conversations: space.conversations.map((chat) => chat.id !== conversationId ? chat : {
+        ...chat,
+        entries: chat.entries.some((item) => item.id === entry.id)
+          ? chat.entries.map((item) => item.id === entry.id ? entry : item)
+          : [...chat.entries, entry],
+      }),
+    }))
+  }
+
+  const decideWorkflow = async (decision: WorkflowDecision) => {
+    const details = workflowDetails
+    if (!details?.gate || flowStarting.current || flow.running) return
+    flowStarting.current = true
+    updateFlow((current) => ({ ...current, running: true, progress: '正在提交决策' }))
+    try {
+      const response = await workflowClient.decide(details.runId, details.gate.id, decision)
+      const checkpoint = await workflowClient.checkpoint(details.runId)
+      publishWorkflowCheckpoint(checkpoint)
+      if (checkpoint.status === 'running') {
+        workflowCheckpointId.current = details.runId
+        saveJson('sagent-workflow-run', { checkpointId: details.runId, workspaceId: checkpoint.workspaceId ?? wsId })
+        attachWorkflow(response.runId)
+      }
+      else updateFlow((current) => ({ ...current, running: false, progress: checkpoint.status === 'done' ? '执行完成' : '人工决策已记录' }))
+    } catch (error) {
+      updateFlow((current) => ({ ...current, running: false, progress: error instanceof Error ? error.message : String(error) }))
+    } finally {
+      flowStarting.current = false
+    }
+  }
+
+  useEffect(() => {
+    const details = workflowDetails
+    const expiresAt = details?.gate?.expiresAt
+    if (!details || !expiresAt) return
+    let cancelled = false
+    let timer: number
+    const poll = async () => {
+      const latest = await workflowClient.checkpoint(details.runId).catch(() => null)
+      if (cancelled) return
+      if (!latest || (latest.status === 'waiting_input' && latest.gate?.id === details.gate?.id)) {
+        timer = window.setTimeout(poll, 1000)
+        return
+      }
+      publishWorkflowCheckpoint(latest)
+      updateFlow((current) => ({ ...current, running: latest.status === 'running', progress: latest.status === 'running' ? '正在执行超时分支' : '超时关卡已处理' }))
+      if (latest.status === 'running') attachWorkflow(latest.activeRunId)
+      else if (canResumeWorkflow(latest)) setResumable({ ...latest, id: details.runId })
+    }
+    timer = window.setTimeout(poll, Math.max(100, expiresAt - Date.now() + 200))
+    return () => { cancelled = true; window.clearTimeout(timer) }
+  }, [workflowDetails?.gate?.id, workflowDetails?.gate?.expiresAt])
+
+  useEffect(() => {
+    if (!storeReady) return
+    const savedRun = loadJson<{ checkpointId: string; workspaceId: string } | null>('sagent-workflow-run', null)
+    if (!savedRun) return
+    let cancelled = false
+    void workflowClient.checkpoint(savedRun.checkpointId).then((checkpoint) => {
+      if (cancelled) return
+      workflowCheckpointId.current = savedRun.checkpointId
+      publishWorkflowCheckpoint(checkpoint)
+      updateFlow((current) => ({
+        ...current,
+        running: checkpoint.status === 'running',
+        outputs: checkpoint.outputs ?? {},
+        progress: checkpoint.status === 'done' ? '已从检查点恢复交付' : `已恢复 ${checkpoint.done} 个节点的检查点`,
+      }))
+      if (checkpoint.status === 'running') attachWorkflow(checkpoint.activeRunId)
+      else if (canResumeWorkflow(checkpoint)) setResumable({ ...checkpoint, id: savedRun.checkpointId })
+    }).catch(() => {})
+    return () => { cancelled = true }
+  }, [storeReady])
+
   /** 从检查点继续：只跑剩下的节点，已完成的不再花钱 */
   const resumeWorkflow = () => {
-    if (!resumable || flow.running) return
+    if (!resumable || flow.running || flowStarting.current) return
+    const savedRun = loadJson<{ checkpointId: string; workspaceId: string } | null>('sagent-workflow-run', null)
+    if (savedRun?.workspaceId !== wsId) return
+    const writes = Object.values(resumable.pendingWrites ?? {}).flat()
+    if (writes.length && !window.confirm(`这些节点曾执行或准备执行写操作。请先核对工作区，再确认允许未完成节点重新执行。\n\n${writes.join('\n')}`)) return
 
     /* 上次是因为预算被挡住的？续跑就再给一份同等额度 ——
        不给的话服务端会沿用旧用量，一上来又中止，用户会以为「继续」坏了。
@@ -852,9 +1083,11 @@ export function App() {
     const used = resumable.tokens ?? 0
     const cap = resumable.budget
     const topped = cap && used >= cap ? cap * 2 : undefined
+    if (topped && !window.confirm(`本次继续需要重新授权 ${topped.toLocaleString('zh-CN')} token。确认继续吗？`)) return
+    flowStarting.current = true
     updateFlow((current) => ({ ...current, running: true, activeIds: [], log: [], progress: '从检查点继续' }))
     void workflowClient
-      .resume(resumable.id, topped)
+      .resume(resumable.id, topped, writes.length ? resumable.at : undefined)
       .then(({ runId, done }) => {
         setResumable(null)
         updateFlow((current) => ({
@@ -871,15 +1104,17 @@ export function App() {
         const message = error instanceof Error ? error.message : String(error)
         updateFlow((current) => ({ ...current, running: false, progress: `无法继续：${message}` }))
       })
+      .finally(() => { flowStarting.current = false })
   }
 
   const stopWorkflow = () => {
     /* 取消走 run 的接口：工作流的一次执行就是一个 run */
     if (workflowRunId.current) {
-      void fetch(`/api/runs/${encodeURIComponent(workflowRunId.current)}/cancel`, { method: 'POST' }).catch(() => {})
+      void workflowClient.cancel(workflowRunId.current).catch((error: unknown) => {
+        updateFlow((current) => ({ ...current, progress: `取消未确认：${error instanceof Error ? error.message : String(error)}` }))
+      })
+      updateFlow((current) => ({ ...current, progress: '正在取消…' }))
     }
-    workflowAbort.current?.abort()
-    updateFlow((current) => ({ ...current, running: false, activeIds: [], progress: '已停止' }))
   }
 
   const regenerate = (entryId: string) => {
@@ -927,7 +1162,7 @@ export function App() {
     }
     if (mode === 'flow') {
       setDraft('')
-      startWorkflow(body)
+      updateFlow((current) => ({ ...current, goal: body, progress: '已更新任务目标，请审阅后确认执行' }))
       return
     }
     if (mode !== 'chat') return
@@ -956,6 +1191,23 @@ export function App() {
     setDraft('')
     startRun(wsId, targetId, replyId, goal, conversation.entries, images)
   }
+
+  /* 产物落库：回答里出现 :::artifact 就同步一次。接口幂等，重复调用不会刷版本号 */
+  const capturedArtifacts = useRef<Set<string>>(new Set())
+  useEffect(() => {
+    if (!conversation?.entries) return
+    for (const entry of conversation.entries) {
+      if (entry.kind !== 'reply') continue
+      const text = 'text' in entry && typeof entry.text === 'string' ? entry.text : ''
+      if (!text.includes(':::artifact')) continue
+      if (capturedArtifacts.current.has(entry.id)) continue
+      capturedArtifacts.current.add(entry.id)
+      void artifactApi.capture(convId, entry.id, text).catch(() => {
+        /* 失败就允许下次重试，不要把 id 卡死 */
+        capturedArtifacts.current.delete(entry.id)
+      })
+    }
+  }, [conversation, convId])
 
   /* Ctrl/Cmd + , 打开设置；工作流里 Ctrl/Cmd + Z 撤销 */
   useEffect(() => {
@@ -1045,10 +1297,33 @@ export function App() {
                   onEditUser={editUserEntry}
                   onRewind={rewindTo}
                   onPickSample={(text) => { setDraft(text); setComposerFocus((value) => value + 1) }}
+                  onOpenArtifact={(slug) => setDesk({ slug })}
+                  onSend={sendMessage}
                   onProposal={acceptProposal}
                   onDismissProposal={dismissProposal}
                   onEditRoles={() => openSettings('roles')}
                   onPlanMeeting={planMeetingIntoFlow}
+                  onOpenWorkflow={(id) => {
+                    setMode('flow')
+                    void workflowClient.checkpoint(id).then((checkpoint) => {
+                      publishWorkflowCheckpoint(checkpoint)
+                      const plan = checkpoint.plan
+                      if (plan && !flow.running) updateFlow((current) => ({
+                        ...current, goal: plan.goal, startId: plan.startId, rounds: plan.rounds,
+                        workspaceId: checkpoint.workspaceId, sourceConversationId: checkpoint.source?.conversationId,
+                        blocks: plan.blocks.map((block, index) => ({ ...block, kind: block.kind as BlockKind, x: 80 + index * 240, y: 160 })),
+                        edges: plan.edges.map((edge, index) => ({ ...edge, id: `e-${index}` })),
+                        outputs: checkpoint.outputs ?? {}, activeIds: [], doneIds: [], log: [],
+                        progress: checkpoint.status === 'waiting_input' ? '等待人工决策' : '工作流记录',
+                      }))
+                      if (!flow.running && canResumeWorkflow(checkpoint)) {
+                        workflowCheckpointId.current = id
+                        saveJson('sagent-workflow-run', { checkpointId: id, workspaceId: checkpoint.workspaceId ?? wsId })
+                        setResumable({ ...checkpoint, id })
+                      }
+                    })
+                      .catch((error: unknown) => updateFlow((current) => ({ ...current, progress: String(error) })))
+                  }}
                   onApprove={approveCommand}
                   onSkillProposal={acceptSkillProposal}
                   onDismissSkill={dismissSkillProposal}
@@ -1063,12 +1338,22 @@ export function App() {
                   onPlan={planMeetingIntoFlow} />
               )}
               {mode === 'flow' && (
-                <FlowView state={flow} onChange={updateFlow} roles={roleList}
+                <FlowView state={flow} onChange={updateFlow} roles={roleList} executionGoal={draft || flow.goal}
+                  onResolveRoleGaps={resolveDraftRoles}
                   canUndo={canUndo()} onUndo={undoFlow}
                   readOnly={!workspace.fullAccess}
                   onOpenLibrary={() => setInspector(true)}
-                  onRun={() => startWorkflow(draft || '按画布结构执行')}
+                  onRun={() => startWorkflow(draft || flow.goal || '按画布结构执行')}
                   onStop={stopWorkflow}
+                  onReconnect={workflowDetached ? () => attachWorkflow(workflowRunId.current) : undefined}
+                  details={workflowDetails}
+                  onDecision={(decision) => void decideWorkflow(decision)}
+                  onArtifact={(id) => {
+                    const runId = workflowDetails?.runId
+                    if (runId) void workflowClient.artifact(runId, id).then((artifact) => setArtifactPreview(artifact.content))
+                      .catch((error: unknown) => setArtifactPreview(error instanceof Error ? error.message : String(error)))
+                  }}
+                  artifactPreview={artifactPreview}
                   resume={resumable}
                   onResume={resumeWorkflow} />
               )}
@@ -1158,6 +1443,13 @@ export function App() {
         <aside className="inspector">
           <RolePalette roles={roleList} groups={roleGroups} onAdd={addFlowBlock} onCollapse={() => setInspector(false)} />
         </aside>
+      )}
+
+      {desk && !settings && (
+        <>
+          <div className="desk-backdrop" onClick={() => setDesk(null)} />
+          <DeskView conversationId={convId} slug={desk.slug} onClose={() => setDesk(null)} />
+        </>
       )}
 
     </div>

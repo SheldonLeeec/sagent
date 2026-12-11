@@ -311,10 +311,103 @@ test('记忆接口：说「改成…」时旧说法自动失效', async () => {
   assert.match(second.body.superseded.text, /pnpm/)
 })
 
+test('人工关卡持久化，重复批准只继续一次，拒绝后终止', async () => {
+  const { getProvider, setSecret, clearSecret } = await import('../server/config.ts')
+  const { createCheckpointStore } = await import('../server/checkpoint.ts')
+  const { saveConversation, saveWorkspaces } = await import('../server/state.ts')
+  const provider = getProvider('deepseek')
+  setSecret(provider.id, 'sk-workflow-test-only')
+  const runId = 'wf-approval-api'
+  const root = `/api/workflows/${runId}`
+  /* 按时间等，不按次数：全量跑的时候这台机器同时在跑别的测试，
+     100 次 × 10ms 的一秒预算会让这条用例偶发超时（单独跑 300ms 就过） */
+  const wait = async (predicate) => {
+    const deadline = Date.now() + 8_000
+    while (Date.now() < deadline) {
+      const { body } = await json(`${root}/checkpoint`)
+      if (predicate(body)) return body
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+    assert.fail('等待关卡超时')
+  }
+  const decide = (gateId, decision) => json(`${root}/decide`, { method: 'POST', body: JSON.stringify({ gateId, decision }) })
+  try {
+    saveWorkspaces([{ id: 'test', name: '测试工作区', directory: '' }])
+    saveConversation('workflow-origin', 'test', { id: 'workflow-origin', entries: [] })
+    const created = await json('/api/workflows', { method: 'POST', body: JSON.stringify({
+      protocol: 1, runId, workflowId: runId, workspaceId: 'test', goal: '检查两个审批环节',
+      source: { conversationId: 'workflow-origin' },
+      blocks: [{ id: 'a', kind: 'approval', label: '第一次' }, { id: 'b', kind: 'approval', label: '第二次' }],
+      edges: [{ from: 'a', to: 'b' }], startId: 'a', rounds: 1,
+      roles: [], providerId: provider.id, model: provider.defaultModel, fullAccess: false, workspaceDir: '',
+    }) })
+    assert.equal(created.status, 202)
+    const first = await wait((body) => body.gate?.taskId === 'a@1')
+    assert.equal(first.terminal.type, 'interrupt')
+    const reopened = createCheckpointStore()
+    await reopened.markInterrupted()
+    assert.equal((await reopened.load(runId)).gate.id, first.gate.id)
+    assert.equal((await json(`${root}/resume`, { method: 'POST', body: '{}' })).status, 409)
+    const [a, b] = await Promise.all([decide(first.gate.id, 'approve'), decide(first.gate.id, 'approve')])
+    assert.ok([a.status, b.status].includes(202))
+    assert.equal(a.body.runId, b.body.runId)
+    const second = await wait((body) => body.gate?.taskId === 'b@1')
+    assert.match(second.outputs['a@1'], /用户已批准/)
+    assert.equal((await decide(first.gate.id, 'reject')).status, 409)
+    assert.equal((await decide(second.gate.id, 'reject')).status, 200)
+    assert.equal((await decide(second.gate.id, 'reject')).status, 200)
+    const cancelled = await wait((body) => body.status === 'cancelled')
+    assert.equal(cancelled.terminal.type, 'cancelled')
+    assert.equal(cancelled.outputs['b@1'], undefined)
+    const { body: state } = await json('/api/state')
+    const entries = state.workspaces.find((workspace) => workspace.id === 'test').conversations[0].entries
+    assert.equal(entries.filter((entry) => entry.workflow?.id === runId).length, 1)
+    assert.match(entries[0].text, /用户拒绝/)
+  } finally {
+    clearSecret(provider.id)
+  }
+})
+
+test('限时人工关卡无需浏览器提交，自动进入超时分支', async () => {
+  const { getProvider, setSecret, clearSecret } = await import('../server/config.ts')
+  const provider = getProvider('deepseek')
+  setSecret(provider.id, 'sk-workflow-test-only')
+  try {
+    const runId = 'wf-expiring-api'
+    const response = await json('/api/workflows', { method: 'POST', body: JSON.stringify({
+      protocol: 1, runId, workflowId: runId, workspaceId: 'test', goal: '检查超时分支',
+      blocks: [
+        { id: 'first', kind: 'approval', label: '限时确认', approvalTimeoutMs: 1000 },
+        { id: 'normal', kind: 'approval', label: '正常路径' },
+        { id: 'expired', kind: 'approval', label: '超时路径' },
+      ],
+      edges: [{ from: 'first', to: 'normal', when: 'approve' }, { from: 'first', to: 'expired', when: 'timeout' }],
+      startId: 'first', rounds: 1, roles: [], providerId: provider.id, model: provider.defaultModel, fullAccess: false, workspaceDir: '',
+    }) })
+    assert.equal(response.status, 202)
+    const { localCheckpoints } = await import('../server/checkpoint.ts')
+    // Poll the files directly so the public checkpoint endpoint cannot schedule this timeout for us.
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const checkpoint = await localCheckpoints.load(runId)
+      if (checkpoint?.gate?.taskId === 'expired@1') {
+        assert.equal(checkpoint.decisions[`${runId}:first@1`], 'timeout')
+        assert.equal(checkpoint.outcomes.find((item) => item.nodeId === 'normal').summary, '分支未选中')
+        return
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+    assert.fail('超时分支没有启动')
+  } finally {
+    clearSecret(provider.id)
+  }
+})
+
 test('收尾：关服务并清临时目录', async () => {
   /* fetch 会保持 keep-alive 连接，不主动断开的话进程不会退出 */
   app.closeAllConnections?.()
   await new Promise((resolve) => app.close(resolve))
+  const { closeState } = await import('../server/state.ts')
+  closeState()
   await rm(dataDir, { recursive: true, force: true })
   await rm(skillRoot, { recursive: true, force: true })
 })
