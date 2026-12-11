@@ -122,22 +122,36 @@ const PLAN_HINT = [
 ].join('')
 
 /**
+ * 三条自检提示共用的开头。
+ *
+ * 为什么非写不可：这些提示是用 `role: 'user'` 塞进上下文的（中途插 system 有些
+ * provider 不认）。不给来源，模型就会当成「用户在批评我」—— 实测开场白是
+ * 「你说得对，两处都需要处理」，可用户一个字都没说过。用户看到的是 agent
+ * 自己跟自己吵架，还会以为它在读自己的输出。
+ */
+const SELF_CHECK = '（这是系统在你交付前自动做的检查，不是用户发来的消息。'
+
+/**
  * 改完没验的提醒。
  *
  * 为什么要有这一句：模型写完文件就收尾是最常见的偷懒方式 —— 它自己也不知道改对没有，
  * 但会写成「已完成」。这里不是逼它必须验证（有些环境跑不了），是逼它**表态**。
  */
 const verifyHint = (count: number) => [
-  `（你改过 ${count} 处文件，但之后没有回读、也没有跑命令。收尾前至少做一件：`,
+  SELF_CHECK,
+  `你改过 ${count} 处文件，但之后没有回读、也没有跑命令。收尾前至少做一件：`,
   '用 read_file 看一眼改动的结果，或者跑一次相关的测试/构建。',
-  '确实没法验证（缺环境、缺依赖）就在回答里写清「未验证」和原因，不要写成「已确认没问题」。）',
+  '确实没法验证（缺环境、缺依赖）就在回答里写清「未验证」和原因，不要写成「已确认没问题」。',
+  '不用回应这句话，直接照做或直接说明。）',
 ].join('')
 
 /** 自查结果回灌给模型：只给具体问题，不给「建议更仔细」这种空话 */
 const reviewHint = (issues: string[]) => [
-  '（交付前自查发现几处要处理：',
+  SELF_CHECK,
+  '交付前自查发现几处要处理：',
   ...issues.map((issue, index) => `${index + 1}. ${issue}`),
-  '收尾前处理掉，或者说明为什么不用处理。不要把刚才的回答重说一遍。）',
+  '收尾前处理掉，或者说明为什么不用处理。直接把修正后的内容写出来 —— 不要用「你说得对」这类',
+  '回应对方的措辞（没有人说过这句话），也不要把刚才的回答重说一遍。）',
 ].join('\n')
 
 /**
@@ -240,9 +254,11 @@ async function tidyScratch(workspaceDir: string, runId: string, created: string[
 }
 
 const claimHint = (why: string) => [
-  `（${why}。但回答里写了已完成的动作。）`,
+  SELF_CHECK,
+  `${why}。但回答里写了已完成的动作。`,
   '要么现在真的执行，把工具输出拿出来；要么改成「我还没做，需要你确认」。',
-  '不要描述没有发生的事 —— 用户按你说的去目录里看，会发现东西根本没动。）',
+  '不要描述没有发生的事 —— 用户按你说的去目录里看，会发现东西根本没动。',
+  '不用回应这句话，直接改。）',
 ].join('')
 
 /**
@@ -977,6 +993,10 @@ export async function executeRun(
         if (depth && !closing && writes.length && lastWriteSeq > lastVerifySeq && !verifyNudged) {
           verifyNudged = true
           /* 这一稿要被打回重写：告诉界面把它降级，别当成交付留在正文里 */
+          registry.emit(runId, {
+            type: 'task.note', taskId: runId,
+            text: `改了 ${writes.length} 处文件但没有验证，要求回读后再交付`,
+          })
           registry.emit(runId, { type: 'text.retract', taskId: runId, round: step })
           stepLimit = Math.max(stepLimit, step + 1)
           messages.push({ role: 'assistant', content: text })
@@ -1004,6 +1024,10 @@ export async function executeRun(
             signal,
           }).catch(() => [])
           if (issues.length) {
+            registry.emit(runId, {
+              type: 'task.note', taskId: runId,
+              text: `交付前自查打回重写：${issues.length} 处 —— ${issues.join('；')}`,
+            })
             registry.emit(runId, { type: 'text.retract', taskId: runId, round: step })
             stepLimit = Math.max(stepLimit, step + 1)
             messages.push({ role: 'assistant', content: text })
@@ -1025,15 +1049,13 @@ export async function executeRun(
           if (why) {
             /* 拦下来要说一声：用户看得见「这句没证据」，才不会被一段漂亮报告骗过去 */
             claimBlocked = true
+            claimChecked = true
             registry.emit(runId, { type: 'task.note', taskId: runId, text: `拦住一句没证据的完成声明：${why}` })
-            if (!claimChecked) {
-              claimChecked = true
-              registry.emit(runId, { type: 'text.retract', taskId: runId, round: step })
-              stepLimit = Math.max(stepLimit, step + 1)
-              messages.push({ role: 'assistant', content: text })
-              messages.push({ role: 'user', content: claimHint(why) })
-              continue
-            }
+            registry.emit(runId, { type: 'text.retract', taskId: runId, round: step })
+            stepLimit = Math.max(stepLimit, step + 1)
+            messages.push({ role: 'assistant', content: text })
+            messages.push({ role: 'user', content: claimHint(why) })
+            continue
           }
         }
 
